@@ -8,7 +8,7 @@
 # Usage: powershell -ExecutionPolicy Bypass -File tools\make_menu_icons.ps1 [sheet.png]
 #   sheet.png (optional): all icons on the menu's dark plate, big and at menu size, to look at.
 
-param([string]$sheet)
+param([string]$sheet, [string[]]$Only)
 $ErrorActionPreference = "Stop"
 Add-Type -AssemblyName System.Drawing
 $dir = Join-Path (Resolve-Path (Join-Path $PSScriptRoot "..")).Path "42\media\ui\knoxicons"
@@ -92,6 +92,7 @@ function Badge($g, [scriptblock]$b) {
     & $b
 }
 function Icon($name, [scriptblock]$draw) {
+    if ($Only -and $name -notin $Only) { return }
     $bmp = New-Object System.Drawing.Bitmap $N, $N
     $g = [System.Drawing.Graphics]::FromImage($bmp)
     $g.SmoothingMode = [System.Drawing.Drawing2D.SmoothingMode]::AntiAlias
@@ -522,6 +523,12 @@ Icon "rename" {
     Shape $g @(16, -7, 28, 0, 16, 7)
     Line $g -10 -7 -10 7
     $g.Restore($st)
+}
+Icon "terminal" {
+    param($g)
+    Shape $g @(4, 12, 60, 12, 60, 52, 4, 52)
+    Lines $g @(15, 23, 27, 31, 15, 39)
+    Line $g 33 39 47 39
 }
 Icon "star" {
     param($g)

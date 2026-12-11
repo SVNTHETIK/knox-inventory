@@ -40,6 +40,7 @@ end
 function K.apply(menu)
     T.ensure()
     local c, s = T.cell, sizeScale()
+    c = c * (menu.knoxPreviewScale or 1)
     if T.javaFonts then
         menu.knoxFont = T.makeFont("body", c * 0.31 * s)
     else
@@ -53,7 +54,7 @@ function K.apply(menu)
     menu.knoxGap = math.floor(c * 0.21 + 0.5)
     menu.knoxArrow = math.max(3, math.floor(menu.fontHgt / 5))
     menu.scrollIndicatorHgt = math.max(14, math.floor(c * 0.3))
-    menu.knoxCell = c
+    menu.knoxCell = T.cell
 end
 
 local function ensure(menu)
@@ -728,7 +729,7 @@ local function headOf(menu)
     local t = menu.knoxTarget
     local list = t and t.list
     local item = list and list[1]
-    if menu.parent or not item or not instanceof(item, "InventoryItem") then return nil end
+    if (menu.parent and not menu.knoxPreview) or not item or not instanceof(item, "InventoryItem") then return nil end
     if not (T.javaFonts and KnoxTooltip and KnoxTooltip.header) then return nil end
     local same = true
     for _, it in ipairs(list) do
@@ -787,6 +788,7 @@ local function nameOf(o) return o.knoxName or o.name end
 
 --- Is this one of Knox's item menus (it, or the menu it hangs from, is about Knox's items)?
 local function itemMenuOf(menu)
+    if menu.knoxPreview then return true end
     local m, n = menu, 0
     while m.parent and n < 8 do m, n = m.parent, n + 1 end
     return m.knoxTarget ~= nil
@@ -1369,7 +1371,7 @@ function ISContextMenu:calcHeight()
     -- (asked by every addOption, and by prerender after it laid the menu out anew)
     if not sameLayout(self, self.knoxL) then self.knoxL = layout(self) end
     local itemsHgt = self.knoxL.h
-    local screenHgt = getCore():getScreenHeight()
+    local screenHgt = self.knoxPreviewLimit or getCore():getScreenHeight()
     if itemsHgt + self.padTopBottom * 2 > screenHgt then
         self.scrollAreaHeight = screenHgt - self.padTopBottom * 2 - self.scrollIndicatorHgt * 2
         self:setHeight(self.scrollAreaHeight + self.padTopBottom * 2 + self.scrollIndicatorHgt * 2)
@@ -1499,7 +1501,7 @@ function ISContextMenu:prerender()
     local want = self.knoxOtherWant and 1 or 0
     local lin = self.knoxOtherLin or 0
     if lin ~= want then
-        local step = (T.animOn and not T.animOn()) and 1 or math.min(100, now - (self.knoxOtherMs or now)) / FOLD_MS
+        local step = (T.animOn and not T.animOn("anim.rmb")) and 1 or math.min(100, now - (self.knoxOtherMs or now)) / FOLD_MS
         lin = want > lin and math.min(want, lin + step) or math.max(want, lin - step)
         self.knoxOtherLin = lin
     end
@@ -1640,7 +1642,7 @@ local function renderMenu(self, visH, plateA, rowsA)
 
     -- a new menu fades in (one coming from a tooltip turns from it instead)
     local a0 = 1
-    if not visH and self.knoxOpenMs and (not T.animOn or T.animOn()) then
+    if not visH and self.knoxOpenMs and (not T.animOn or T.animOn("anim.rmb")) then
         a0 = math.min(1, math.max(0, (getTimestampMs() - self.knoxOpenMs) / 110))
     end
     local aP = plateA or a0   -- the plate, its frame and the header
@@ -1683,7 +1685,7 @@ local function renderMenu(self, visH, plateA, rowsA)
     if tr and tr.h < 1 then tr = nil end
     local hb = self.knoxHB or {y = 0, h = ih, a = 0, ms = now}
     self.knoxHB = hb
-    local s = (T.animOn and not T.animOn()) and 1 or (1 - math.exp(-math.min(100, now - hb.ms) / 38))
+    local s = (T.animOn and not T.animOn("anim.rmb")) and 1 or (1 - math.exp(-math.min(100, now - hb.ms) / 38))
     hb.ms = now
     if tr then
         if hb.a < 0.05 then hb.y, hb.h = tr.y, tr.h end
@@ -1899,8 +1901,10 @@ local function renderMenu(self, visH, plateA, rowsA)
         end
     end
 
-    self:checkHighlightedOption(highlightedOption)
-    if not showTooltip and self.player == 0 then self:hideToolTip() end
+    if not self.knoxPreview then
+        self:checkHighlightedOption(highlightedOption)
+        if not showTooltip and self.player == 0 then self:hideToolTip() end
+    end
 end
 
 local SUB_MS = 140
@@ -1908,7 +1912,7 @@ local SUB_MS = 140
 --- A sub menu just shown (no frame drawn of it a moment ago): its height so
 --- far, its plate's and its options' alpha; nil when out.
 local function subOpenOf(menu)
-    if T.animOn and not T.animOn() then return nil end
+    if T.animOn and not T.animOn("anim.rmb") then return nil end
     local now = getTimestampMs()
     if not menu.knoxSubLast or now - menu.knoxSubLast > 120 then menu.knoxSubMs = now end
     menu.knoxSubLast = now
@@ -1929,6 +1933,97 @@ function ISContextMenu:render()
     if visH then self:setStencilRect(0, 0, self.width + 8, visH) end
     renderMenu(self, visH, plateA, rowsA)
     if visH then self:clearStencilRect() end
+end
+
+-- Settings preview, 2026-11-23: feed the real menu/layout renderer the
+-- option list from a_controls_menu.lua and a_rmb.lua. The action functions are
+-- used solely as keys for Knox's icons and groups, never dispatched.
+local function previewNoInput() return false end
+local function renderPreview(menu)
+    renderMenu(menu, nil, menu.previewAlpha or 1, menu.previewAlpha or 1)
+end
+
+-- A detached menu sizes to its preview rather than to the full game screen.
+function K.fitPreview(menu, height)
+    if not menu or height < 64 then return false end
+    if menu.knoxPreviewLimit ~= height or menu.knoxCell ~= T.cell then
+        menu.knoxPreviewLimit, menu.knoxPreviewScale = nil, nil
+        K.apply(menu)
+        menu.knoxL = nil
+        menu:calcHeight()
+        if menu:getHeight() > height then
+            menu.knoxPreviewScale = math.max(0.55, (height - 16) / menu:getHeight())
+            K.apply(menu)
+        end
+        menu.knoxPreviewLimit, menu.knoxL = height, nil
+        menu:calcHeight()
+        menu:setWidth(menu:calcWidth())
+    end
+    return true
+end
+
+-- The module card shows the options recorded from the game's item menus.
+-- Build them on a detached menu: the full vanilla builder needs a player and opens the world's menu.
+local function moduleOptions(menu, item, profile)
+    local actions = ISInventoryPaneContextMenu
+    local items = menu.knoxTarget.list
+    if profile == "food" then
+        local eat = menu:addOption(getText("ContextMenu_Eat"))
+        local portions = ISContextMenu:new(0, 0, 1, 1, 1)
+        portions:addOption(getText("ContextMenu_Eat_All"), items, actions.onEatItems, 1, 0, nil, 100)
+        portions:addOption(getText("ContextMenu_Eat_Half"), items, actions.onEatItems, .5, 0, nil, 50)
+        portions:addOption(getText("ContextMenu_Eat_Quarter"), items, actions.onEatItems, .25, 0, nil, 25)
+        eat.subOption = 1
+        menu.getSubMenu = function(_, id) if id == 1 then return portions end end
+    elseif profile == "jacket" then
+        menu:addOption(getText("IGUI_invpanel_Inspect"), nil, actions.onInspectClothing, item)
+        menu:addOption(getText("ContextMenu_Wear"), items, actions.onWearItems, 0)
+    else
+        if profile == "medicine" then
+            menu:addOption(getText("ContextMenu_Take_pills"), items, actions.onPillsItems, 0)
+        elseif profile == "weapon" and item:isContainsClip() then
+            menu:addOption(getText("ContextMenu_EjectMagazine"), nil, actions.onEjectMagazine, item)
+        end
+        menu:addOption(getText("ContextMenu_Equip_Primary"), item, actions.OnPrimaryWeapon, 0)
+        menu:addOption(getText("ContextMenu_Equip_Secondary"), item, actions.OnSecondWeapon, 0)
+    end
+    menu:addOption(getText("ContextMenu_Grab"), items, actions.onGrabItems, 0)
+    menu:addOption(getText("ContextMenu_Drop"), items, actions.onDropItems, 0)
+    menu.knoxModuleOptions = true
+end
+
+function K.newPreview(host, item, jacket, profile)
+    if not item then return end
+    local actions = ISInventoryPaneContextMenu
+    local menu = ISContextMenu:new(0, 0, 10, 10, 1)
+    menu.parent, menu.knoxPreview = nil, true
+    menu.knoxTarget = {list = {item}}
+    menu:initialise()
+    menu:instantiate()
+    K.apply(menu)
+    if profile then
+        moduleOptions(menu, item, profile)
+    else
+        if jacket then
+            menu:addOption(getText("ContextMenu_Wear"), item, actions.onWearItems, 0)
+            menu:addOption(getText("IGUI_invpanel_Inspect"), nil, actions.onInspectClothing, item)
+        else
+            menu:addOption(getText("ContextMenu_Equip_Primary"), item, actions.OnPrimaryWeapon, 0)
+            menu:addOption(getText("ContextMenu_Equip_Secondary"), item, actions.OnSecondWeapon, 0)
+            menu:addOption(getText("ContextMenu_RenameBag"), item, actions.onRenameBag, 0)
+        end
+        menu:addOption(getText("IGUI_CraftUI_Favorite"), item, actions.onFavorite, item, true)
+        menu:addOption(getText("ContextMenu_Grab"), item, actions.onGrabItems, 0)
+        menu:addOption(getText("ContextMenu_Drop"), item, actions.onDropItems, 0)
+    end
+    menu:setWidth(menu:calcWidth())
+    menu:calcHeight()
+    menu.prerender, menu.onMouseDownOutside, menu.onMouseUpOutside = previewNoInput, previewNoInput, previewNoInput
+    menu.onMouseMove, menu.onMouseMoveOutside, menu.onJoypadDown = previewNoInput, previewNoInput, previewNoInput
+    menu.render = renderPreview
+    menu.mouseOver, menu.forceVisible, menu.keepOnScreen = -1, false, false
+    host:addChild(menu)
+    return menu
 end
 
 -- the author's order of item menus (KnoxMenuOrder writes it; read once at load)

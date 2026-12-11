@@ -406,7 +406,7 @@ function L.sync()
     local on = L.lit ~= EMPTY and not L.picking
     if on then L.shown = L.lit end
     -- (the animations off: at once - overhaul, 2026-11-04)
-    local step = T.animOn() and math.max(0, math.min(100, now - fadeMs)) / FADE_MS or 1
+    local step = T.animOn("anim.tips") and math.max(0, math.min(100, now - fadeMs)) / FADE_MS or 1
     fadeMs = now
     if on then
         L.litA = math.min(1, L.litA + step)

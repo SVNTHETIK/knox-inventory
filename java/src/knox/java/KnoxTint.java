@@ -34,9 +34,12 @@ public class KnoxTint {
 
     /** inspect scene -> {r, g, b, hue} */
     public static final Map<UI3DScene, float[]> TINTS = Collections.synchronizedMap(new WeakHashMap<>());
+    public static final Map<UI3DScene, Float> OPACITIES = Collections.synchronizedMap(new WeakHashMap<>());
 
     /** color of the model being drawn right now (render thread), or null */
     public static final ThreadLocal<float[]> CURRENT = new ThreadLocal<>();
+    public static final ThreadLocal<Float> CURRENT_OPACITY = new ThreadLocal<>();
+    public static volatile boolean OPACITY_ARMED;
     /**
      * Is a color armed at all? Shader.setTint / setHueShift run for every model
      * the game draws - every zombie, every frame: without a color waiting they
@@ -59,6 +62,14 @@ public class KnoxTint {
     @LuaMethod(name = "knoxSceneTintClear", global = true)
     public static void knoxSceneTintClear(UI3DScene scene) {
         if (scene != null) TINTS.remove(scene);
+    }
+
+    /** Opacity of the detached inspect scene while settings fades, 2026-11-24. */
+    @LuaMethod(name = "knoxInspectSceneAlpha", global = true)
+    public static void knoxInspectSceneAlpha(UI3DScene scene, double alpha) {
+        if (scene == null) return;
+        if (alpha >= 1) OPACITIES.remove(scene);
+        else OPACITIES.put(scene, (float) Math.max(0, alpha));
     }
 
     /** Is the caller of stateDataRender a model's drawer (not the grid's, the overlays'...)? */
@@ -99,23 +110,43 @@ public class KnoxTint {
     /** Called at the start of every drawer of every 3D scene while any color is registered. */
     public static void arm(UI3DScene scene) {
         float[] t = TINTS.get(scene);
-        if (t == null || !fromModelDrawer() || !modelReady(scene)) {
+        Float opacity = OPACITIES.get(scene);
+        if ((t != null || opacity != null) && fromModelDrawer() && modelReady(scene)) {
+            CURRENT.set(t);
+            CURRENT_OPACITY.set(opacity);
+        } else {
+            t = null;
+            opacity = null;
             CURRENT.remove();
-            return;
+            CURRENT_OPACITY.remove();
         }
-        if (!told) {
+        if (t != null && !told) {
             told = true;
             System.out.println("[Knox] inspect window: item color hook is working");
         }
-        CURRENT.set(t);
-        ARMED = true;
+        ARMED = t != null;
+        OPACITY_ARMED = opacity != null;
     }
 
     @Patch(className = "zombie.vehicles.UI3DScene", methodName = "stateDataRender")
     public static class SceneRender {
         @Patch.OnEnter
         public static void enter(@Patch.This UI3DScene self) {
-            if (!TINTS.isEmpty()) arm(self);
+            if (!TINTS.isEmpty() || !OPACITIES.isEmpty() || ARMED || OPACITY_ARMED) arm(self);
+        }
+    }
+
+    // ModelDrawer sets alpha right after hue and tint. Its alpha belongs to the
+    // 3D shader, so the ordinary UI sprite fade does not reach it.
+    @Patch(className = "zombie.core.skinnedmodel.shader.Shader", methodName = "setAlpha")
+    public static class ShaderAlpha {
+        @Patch.OnEnter
+        public static void enter(@Patch.Argument(value = 0, readOnly = false) float alpha) {
+            if (!OPACITY_ARMED) return;
+            Float opacity = CURRENT_OPACITY.get();
+            CURRENT_OPACITY.remove();
+            OPACITY_ARMED = false;
+            if (opacity != null) alpha *= opacity;
         }
     }
 

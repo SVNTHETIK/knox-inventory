@@ -360,7 +360,7 @@ function MapSpawnSelect:prerender(...)
     if item then
         if self.knoxDescFor ~= item then
             -- another town: its file comes up (not the first one shown)
-            self.knoxFileT0 = (self.knoxDescFor ~= nil and T.animOn()) and getTimestampMs() or nil
+            self.knoxFileT0 = (self.knoxDescFor ~= nil and T.animOn("anim.newgame")) and getTimestampMs() or nil
             self.knoxDescFor = item
             self.knoxScroll = 0
             self.knoxDesc = {}

@@ -43,6 +43,7 @@ $want = [ordered]@{
     rag = "Item_Rag"; sheetrope = "Item_SheetRope"
     toiletpaper = "Item_ToiletPaper"; magazine = "Item_Magazine"; clip9 = "Item_BerettaClip"; oatmeal = "Item_Oatmeal"; ammobox9 = "Item_HandgunAmmoBox"; whiskey = "Item_Whiskey"; book_skill = "Item_Book8"
     alice = "Item_AliceBag"; chestrig = "Item_ChestRig"; firstaid = "Item_FirstAid"; toolbox = "Item_Toolbox"; walkie2 = "Item_WalkieTalkieCivilian2"
+    belt = "Item_Belt"; holster = "Item_Holster_Black"; bedroll = "Item_Bedroll"
     wrench = "Item_Wrench"; pipewrench = "Item_PipeWrench"; ratchet = "Item_Ratchet"; multitool = "Item_MultiTool"; hacksaw = "Item_Hacksaw"; scrap = "Item_ElectronicsScrap"
 }
 $regex = "^(" + (($want.Values | ForEach-Object { [regex]::Escape($_) }) -join "|") + ")$"

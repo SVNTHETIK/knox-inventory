@@ -256,7 +256,7 @@ function KnoxInventoryPanel:relayout()
     for i = 1, #self.sections + 1 do
         for _, g in ipairs(self.ghosts or {}) do
             if g.at == i then
-                local t = T.anim((now - g.ms) / SECTION_MS)
+                local t = T.anim((now - g.ms) / SECTION_MS, "anim.fold")
                 if t < 1 then
                     local k = (1 - t) * (1 - t)
                     g.y, g.shown, g.k = y, math.floor(g.h * k + 0.5), k
@@ -275,7 +275,7 @@ function KnoxInventoryPanel:relayout()
             if s.foldMs then
                 -- folding or unfolding (toggleCollapsed): the grid shown as an empty
                 -- one rolling, the real one back when it is out
-                local t = T.anim((now - s.foldMs) / SECTION_MS)
+                local t = T.anim((now - s.foldMs) / SECTION_MS, "anim.fold")
                 if t >= 1 then
                     s.foldMs, s.foldFrom = nil, nil
                     s.view:setVisible(not s.collapsed)
@@ -286,7 +286,7 @@ function KnoxInventoryPanel:relayout()
                     busy = true
                 end
             elseif s.appearMs then
-                local t = T.anim((now - s.appearMs) / SECTION_MS)
+                local t = T.anim((now - s.appearMs) / SECTION_MS, "anim.fold")
                 if t >= 1 then
                     s.appearMs = nil
                     s.view:setVisible(not s.collapsed)
@@ -300,7 +300,7 @@ function KnoxInventoryPanel:relayout()
             s.shown = shown
             -- changed places (the player moved a section): it slides to the new one
             if s.moveMs then
-                local t = T.anim((now - s.moveMs) / SECTION_MS)
+                local t = T.anim((now - s.moveMs) / SECTION_MS, "anim.fold")
                 if t >= 1 or s.fromY == y then
                     s.moveMs = nil
                 else
@@ -365,7 +365,7 @@ local function shownLit(st, key, lit)
     local was = st[key]
     local ms = st[key .. "Ms"] or now
     st[key .. "Ms"] = now
-    if not T.animOn() then
+    if not T.animOn("anim.bars") then
         st[key] = lit
         return lit
     end

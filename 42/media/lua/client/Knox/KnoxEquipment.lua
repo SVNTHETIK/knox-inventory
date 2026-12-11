@@ -20,6 +20,8 @@ require "Knox/KnoxTooltip"
 local T = KnoxTheme
 local DRAG_START_PX = 5
 local DOUBLE_CLICK_MS = 350
+local BACK_ICON = "media/ui/knoxsettings/back_slung_v2.png"
+local BOTH_HANDS_ICON = "media/ui/knoxsettings/hands_pair.png"
 
 KnoxEquip = KnoxEquip or {}
 local E = KnoxEquip
@@ -620,7 +622,14 @@ local function drawSlotBody(self, w, h, items, idx, item, alpha, cat, hl, over, 
             KnoxGridView.slotParts(self, self.partsD, item, 0, dy, w, h, alpha * da)
         end
     end
-    if self.label then
+    if self.emptyIcon and not item then
+        local size = math.floor(math.min(w, h - T.fontH(T.fontCaps)) * 0.80)
+        -- Match the 97 px silhouette of a single hand to each 65 px silhouette in the pair (2026-12-11).
+        if self.kind == "both" then size = math.min(w, math.floor(size * 97 / 65 + 0.5)) end
+        local c = T.color.tileEdge
+        self:drawTextureScaledAspect(self.emptyIcon, math.floor((w-size)/2), math.floor((h-size)/2), size, size, 1, c.r, c.g, c.b)
+    end
+    if self.label and not self.emptyIcon then
         -- the name leaves room for the layer counter ("1/2") in the corner
         local room = w - 8
         if #items > 1 and not leaving then room = room - T.measure(T.fontTile, idx .. "/" .. #items) - 6 end
@@ -1016,29 +1025,46 @@ function KnoxEquipmentPanel:createChildren()
     self:addChild(av)
     self.model = av
 
-    -- under the model: the hotbar's back slot (a bat, a rifle slung on the
-    -- back; wide, two rows high), left hand above right hand beside it
+    -- The approved equipment study (2026-12-06). Keep the original bottom edge on short screens.
     local hy = top + mh + gm
     local full = self:getWidth() - pad * 2
-    local bw = math.floor((full - g) * 2 / 3)
-    local hx, hw = pad + bw + g, full - bw - g
+    local height = math.min(3 * S + 2 * g, self:getHeight() - pad - hy)
+    local topH = math.max(1, math.floor((height - g) / 2))
+    local handH = math.max(1, height - topH - g)
+    local handW = math.floor((full - 2 * g) * 0.28)
+    local by = hy + topH + g
     local back = KnoxQuickSlot:new(self.screen, 0, getText("IGUI_Knox_Slot_backAttach"), "Back")
     back:initialise()
     back:setX(pad)
     back:setY(hy)
-    back:setWidth(bw)
-    back:setHeight(S * 2 + g)
+    back:setWidth(full)
+    back:setHeight(topH)
+    back.emptyIcon = getTexture(BACK_ICON)
+    back.emptyIconScale = 0.84
     self:addChild(back)
     self.backSlot = back
-    -- switched: left hand (secondary) on top, right hand (primary) on bottom
-    addSlot(self, KnoxEquipSlot:new(self, "hand", false, getText("IGUI_Knox_Slot_secondary")), hx, hy, hw, S)
-    addSlot(self, KnoxEquipSlot:new(self, "hand", true, getText("IGUI_Knox_Slot_primary")), hx, hy + S + g, hw, S)
-    -- under them all, the full width: both hands (both_hands.html, the author 2026-11-14); a short
-    -- column (a small screen) gives it less height, the rest stays as it is
-    local by = hy + S * 2 + g * 2
-    local bh = math.min(S, self:getHeight() - pad - by)
-    if bh >= math.floor(S / 2) then
-        addSlot(self, KnoxEquipSlot:new(self, "both", nil, getText("IGUI_Knox_Slot_both")), pad, by, full, bh)
+    local left = addSlot(self, KnoxEquipSlot:new(self, "hand", false, getText("IGUI_Knox_Slot_secondary")), pad, by, handW, handH)
+    local right = addSlot(self, KnoxEquipSlot:new(self, "hand", true, getText("IGUI_Knox_Slot_primary")), pad + full - handW, by, handW, handH)
+    local both = addSlot(self, KnoxEquipSlot:new(self, "both", nil, getText("IGUI_Knox_Slot_both")),
+        pad + handW + g, by, full - 2 * (handW + g), handH)
+    left.emptyIcon = getTexture("media/ui/knoxsettings/hand_view_left.png")
+    right.emptyIcon = getTexture("media/ui/knoxsettings/hand_view_right.png")
+    both.emptyIcon = getTexture(BOTH_HANDS_ICON)
+end
+
+function E.knoxHotReload()
+    local screen = KnoxScreen and KnoxScreen.instance
+    local equipment = screen and screen.equipment
+    if not equipment then return end
+    if equipment.backSlot then
+        equipment.backSlot.emptyIcon = getTexture(BACK_ICON)
+        equipment.backSlot.emptyIconScale = 0.84
+    end
+    for _, slot in ipairs(equipment.slots) do
+        if slot.kind == "both" then
+            slot.emptyIcon = getTexture(BOTH_HANDS_ICON)
+            return
+        end
     end
 end
 

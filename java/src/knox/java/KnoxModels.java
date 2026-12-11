@@ -120,7 +120,14 @@ public class KnoxModels {
     /** Version of the Java part, for the Lua side to check it is loaded. */
     @LuaMethod(name = "knoxJavaVersion", global = true)
     public static String knoxJavaVersion() {
-        return "168";   // 168: KnoxViewpoint.VpScreenCursor - after Knox's screen opened by Tab the cursor goes back to looking (Viewpoint 0.1.7 kept it out, the author 2026-11-16)
+        return "176";   // 176: the equipment model fades behind the Transparency card (2026-12-11)
+                        // 174: ZombieBuddy watermark opacity follows menu hover (2026-12-08)
+                        // 173: smooth sampling of recorded menu previews (2026-12-07)
+                        // 172: settings preview atlas playback (2026-12-07)
+                        // 171: scaled Knox fonts follow the same UI fade as the window (2026-11-24)
+                        // 170: knoxInspectSceneAlpha - the detached 3D inspect view follows the settings transition (2026-11-24)
+                        // 169: KnoxFirstRun.knoxBrushPass - the first run's logo: its X painted in two brush strokes (the author 2026-11-17)
+                        // 168: KnoxViewpoint.VpScreenCursor - after Knox's screen opened by Tab the cursor goes back to looking (Viewpoint 0.1.7 kept it out, the author 2026-11-16)
                         // 167: KnoxViewpoint.take - the window key on a thing without containers dropped (Viewpoint 0.1.7 turned its loot menu off on it, the author 2026-11-16)
                         // 166: KnoxViewpoint - the containers' titles from ContainerMarks (Viewpoint 0.1.7 release: Knox's crosshair panel was off, the author 2026-11-16)
                         // 165: knoxHatchStripes - stripes of a given period and width (the free grid's zone, the author 2026-11-15)

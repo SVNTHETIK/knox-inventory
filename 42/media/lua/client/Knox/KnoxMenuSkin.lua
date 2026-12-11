@@ -11,12 +11,13 @@
 -- walked when it is shown and now and then while it is, for what it builds late.
 
 require "ISUI/ISButton"
+require "ISUI/ISVersionWaterMark"
 require "OptionScreens/MainScreen"
 require "Knox/KnoxTheme"
 
 local T = KnoxTheme
 
-KnoxMenuSkin = {}
+KnoxMenuSkin = KnoxMenuSkin or {}
 local S = KnoxMenuSkin
 
 -- how dark the veil over the camp is under a screen (as under an opened news post)
@@ -27,18 +28,37 @@ S.VEIL = 0.66
 local vanillaMainPrerender = MainScreen.prerender
 function MainScreen:prerender(...)
     local panel = self.bottomPanel
-    if not (T.on("menu") or T.on("newgame")) or self.inGame or not panel then
+    local menuOn = T.on("menu")
+    if not (menuOn or T.on("newgame")) or self.inGame or not panel then
         return vanillaMainPrerender(self, ...)
     end
     local logo = self.logoTexture
-    local draw = self.drawTextureScaled
-    if panel:getIsVisible() then
+    local original, ownDraw = self.drawTextureScaled, rawget(self, "drawTextureScaled")
+    local draw = original
+    local shown = panel:getIsVisible()
+    local mode = menuOn and T.choice("menu.logo") or "show"
+    self.knoxLogoOpacity = 0
+    if not shown or mode ~= "hover" then self.knoxLogoHover = nil end
+    if not shown or mode ~= "show" then
+        local opacity
+        draw = function(el, tex, x, y, w, h, a, ...)
+            if tex ~= logo then return original(el, tex, x, y, w, h, a, ...) end
+            if not shown or mode == "hide" then return end
+            if opacity == nil then
+                el.knoxLogoHover = el.knoxLogoHover or {}
+                local near = T.menuItemHovered(el:getAbsoluteX() + x, el:getAbsoluteY() + y, w, h)
+                opacity = T.menuHoverAlpha(el.knoxLogoHover, near, getTimestampMs())
+                el.knoxLogoOpacity = opacity
+            end
+            if opacity > 0 then return original(el, tex, x, y, w, h, (a or 1) * opacity, ...) end
+        end
+    end
+    local scene = KnoxMenuScene and KnoxMenuScene.instance
+    local card = scene and scene.card
+    if shown and mode ~= "hide" and card and card:getIsVisible() then
         -- The logo is drawn over the camp and everything of it: where a hero's
         -- card comes up under the logo (the left hero on a small screen), the
         -- logo fades out for as long as the card is shown.
-        local scene = KnoxMenuScene and KnoxMenuScene.instance
-        local card = scene and scene.card
-        if not (card and card:getIsVisible()) then return vanillaMainPrerender(self, ...) end
         -- (The logo used to fade as a whole to a tenth: it still showed through the
         -- card, which then looked see-through. Now the logo stays as it is and only
         -- the card's own rectangle is cut out of it: it is drawn in the four pieces
@@ -85,12 +105,11 @@ function MainScreen:prerender(...)
             end
         end
     else
-        self.drawTextureScaled = function(el, tex, ...)
-            if tex ~= logo then return draw(el, tex, ...) end
-        end
+        if draw == original then return vanillaMainPrerender(self, ...) end
+        self.drawTextureScaled = draw
     end
     local ok, err = pcall(vanillaMainPrerender, self, ...)
-    self.drawTextureScaled = nil
+    self.drawTextureScaled = ownDraw
     if not ok then error(err, 0) end
 end
 
@@ -295,7 +314,7 @@ function S.glideTo(el, to)
     local most = math.max(0, el:getScrollHeight() - el:getHeight())
     to = math.floor(math.max(0, math.min(most, to)) + 0.5)
     el.smoothScrollTargetY, el.smoothScrollY = nil, nil   -- (the game's own glide of a list)
-    if not T.animOn() then
+    if not T.animOn("anim.newgame") then
         el.knoxGlide = nil
         el:setYScroll(-to)
         return
@@ -402,7 +421,7 @@ end
 
 --- How far a slide that started at `t0` is: 0..1, eased; 1 when done.
 function S.slideK(t0)
-    local t = T.anim(math.min(1, (getTimestampMs() - t0) / S.MARK_MS))
+    local t = T.anim(math.min(1, (getTimestampMs() - t0) / S.MARK_MS), "anim.newgame")
     return 1 - (1 - t) * (1 - t), t >= 1
 end
 
@@ -412,7 +431,7 @@ function S.slideMark(list, index, x, y, w, h)
     if not m or m.index ~= index then
         -- (from where the card chosen before was drawn last)
         local was = m and m.rect
-        list.knoxMark = {index = index, t0 = getTimestampMs(), from = (was and was[2] ~= y and T.animOn()) and was or nil}
+        list.knoxMark = {index = index, t0 = getTimestampMs(), from = (was and was[2] ~= y and T.animOn("anim.newgame")) and was or nil}
         m = list.knoxMark
     end
     m.rect = rect
@@ -790,6 +809,340 @@ local function walk(e, root, depth)
     if type(e.children) == "table" then
         for _, child in pairs(e.children) do walk(child, false, depth + 1) end
     end
+end
+
+-- Vanilla updates version visibility in render and the corner buttons when it changes its bottom panel.
+local renderMain = MainScreen.render
+S.menuHover = S.menuHover or setmetatable({}, {__mode = "k"})
+S.menuHoverRender = S.menuHoverRender or setmetatable({}, {__mode = "k"})
+local menuHover, menuHoverRender = S.menuHover, S.menuHoverRender
+
+local function wrapMenuDraw(original, state)
+    return function(e, ...)
+        local a = state.k
+        if a == nil or a >= 1 then return original(e, ...) end
+        T.uiPartAlpha(a)
+        local ok, err = pcall(original, e, ...)
+        T.uiPartAlpha(1)
+        if not ok then error(err) end
+    end
+end
+
+-- A custom menu card can have a drawing panel and separate children.
+local function fadeMenuDraw(e, state)
+    if menuHoverRender[e] ~= state then
+        menuHoverRender[e] = state
+        if e.prerender then e.prerender = wrapMenuDraw(e.prerender, state) end
+        if e.render then e.render = wrapMenuDraw(e.render, state) end
+    end
+    if e.children then
+        for _, child in pairs(e.children) do fadeMenuDraw(child, state) end
+    end
+end
+
+local function hoverMenuVisible(e, key, mode, shown, now)
+    local state = menuHover[e]
+    if mode ~= "hover" or not shown or not knoxUiPartAlpha then
+        if state then state.k, state.ms, state.untilMs = nil, nil, nil end
+        return shown and mode ~= "hide" and (mode ~= "hover"
+            or T.menuItemVisible(key, e:getAbsoluteX(), e:getAbsoluteY(), e:getWidth(), e:getHeight()))
+    end
+    if not state then state = {key = key} menuHover[e] = state end
+    local near = T.menuItemVisible(key, e:getAbsoluteX(), e:getAbsoluteY(), e:getWidth(), e:getHeight())
+    local a = T.menuHoverAlpha(state, near, now)
+    if a > 0 and a < 1 then fadeMenuDraw(e, state) end
+    return a > 0
+end
+
+local function cornerVisibility(b, key, shown, now)
+    if not b then return end
+    local visible = hoverMenuVisible(b, key, T.choice(key), shown, now)
+    if b:getIsVisible() ~= visible then b:setVisible(visible) end
+end
+-- The game uses a separate version button in the HUD (the author, 2026-12-11).
+-- Leave the watermark panel running: it also draws multiplayer and debug info.
+if WaterMarkUI then
+    local renderWatermark = WaterMarkUI.render
+    function WaterMarkUI:render(...)
+        renderWatermark(self, ...)
+        if T.on("menu") then
+            local mode = T.choice("menu.version")
+            cornerVisibility(self.revButton, "menu.version", self.chr ~= nil,
+                mode == "hover" and getTimestampMs() or 0)
+        end
+    end
+end
+
+local stockMenuItems = {
+    DEBUG = true, APOCALYPSE = true, TUTORIAL = true, LATESTSAVE = true, LOAD = true,
+    SOLO = true, MULTIPLAYER = true, COOP = true, OPTIONS = true, MODS = true, WORKSHOP = true,
+    CREDITS = true, RETURN = true, SCOREBOARD = true, INVITE = true, EXIT = true,
+    QUIT_TO_DESKTOP = true, ADMINPANEL = true, USERPANEL = true,
+}
+local stockMenuFields = {
+    "bottomPanel", "scoreboard", "inviteFriends", "charCreationMain", "charCreationProfession",
+    "sandOptions", "onlineCoopScreen", "soloScreen", "creditsScreen", "loadScreen", "worldSelect",
+    "mapSpawnSelect", "modSelect", "bootstrapConnectPopup", "connectToServer", "serverConnectPopup",
+    "multiplayer", "workshopSubmit", "serverWorkshopItem", "serverSettingsScreen", "mainOptions",
+    "resetLua", "reportBug", "modListDetail", "termsOfService", "versionBtn", "seedLabel", "threeD",
+    "demoMessagePanel", "knoxSettingsTab", "alifeAliveMark",
+}
+local stockMenuRoots = {}
+S.modMenuHidden = S.modMenuHidden or setmetatable({}, {__mode = "k"})
+S.logoMarksHidden = S.logoMarksHidden or setmetatable({}, {__mode = "k"})
+local modMenuHidden = S.modMenuHidden
+local logoMarksHidden = S.logoMarksHidden
+
+-- A mod can put a regular button here or draw a whole card around a hit target.
+local function hasMenuButton(e, depth)
+    local down, up = e.onMouseDown, e.onMouseUp
+    if e.Type == "ISButton" or e.pzoptSubline or e.onclick
+        or (down and down ~= ISPanel.onMouseDown and down ~= ISUIElement.onMouseDown)
+        or (up and up ~= ISPanel.onMouseUp and up ~= ISUIElement.onMouseUp) then
+        return true
+    end
+    if depth < 8 and e.children then
+        for _, child in pairs(e.children) do
+            if hasMenuButton(child, depth + 1) then return true end
+        end
+    end
+    return false
+end
+
+local function restoreMenuEntry(e, state, hidden)
+    state.blocked = false
+    if e.setVisible == state.wrapper then e.setVisible = state.ownSetVisible end
+    hidden[e] = nil
+    if e:getIsVisible() ~= state.requested then e:setVisible(state.requested) end
+end
+
+local function menuEntryVisibility(e, allowed, hidden, frame)
+    local state = hidden[e]
+    -- Older DEV sessions may already have entries hidden by the bottom-panel filter.
+    local wasSuppressed = e.knoxMenuSuppressed
+    e.knoxMenuSuppressed = nil
+    if allowed then
+        if state then restoreMenuEntry(e, state, hidden)
+        elseif wasSuppressed then e:setVisible(true) end
+        return
+    end
+    if not state then
+        local setVisible = e.setVisible
+        state = {blocked = true, requested = wasSuppressed or e:getIsVisible(),
+            ownSetVisible = rawget(e, "setVisible"), setVisible = setVisible}
+        state.wrapper = function(el, visible)
+            if not state.blocked then return setVisible(el, visible) end
+            state.requested = visible == true
+            if el:getIsVisible() then return setVisible(el, false) end
+        end
+        e.setVisible = state.wrapper
+        hidden[e] = state
+    end
+    if e:getIsVisible() then state.setVisible(e, false) end
+    state.frame = frame
+end
+
+-- A-Life's ALIVE mark is a separate child and refreshes its own visibility.
+local function syncLogoMark(main)
+    local mark = main.alifeAliveMark
+    if not mark then return end
+    local mode = T.on("menu") and T.choice("menu.logo") or "show"
+    local opacity = 1
+    if mode == "hover" then opacity = main.knoxLogoOpacity or 0
+    elseif mode == "hide" then opacity = 0 end
+    local fade = main.knoxLogoMarkFade
+    if opacity > 0 and opacity < 1 then
+        if not fade then fade = {} main.knoxLogoMarkFade = fade end
+        fadeMenuDraw(mark, fade)
+    end
+    if fade then fade.k = opacity end
+    menuEntryVisibility(mark, opacity > 0, logoMarksHidden)
+end
+
+local filterFrame = 0
+local function filterMenuEntry(e, mode, shown, now)
+    if e.knoxMenuSuppressed or hasMenuButton(e, 0) then
+        local allowed = hoverMenuVisible(e, "menu.mods", mode, shown, now)
+        menuEntryVisibility(e, allowed, modMenuHidden, filterFrame)
+    end
+end
+
+local function placeMenuRow(row, y, previousY)
+    if row.pzoptFitY == previousY then row.pzoptFitY = y end
+    row:setY(y)
+end
+
+local function placeTutorial(main)
+    if main.inGame or not T.on("menu") then return end
+    local tutorial, solo, online, coop = main.tutorialOption, main.survivalOption, main.onlineOption, main.onlineCoopOption
+    if not (tutorial and solo and online and coop) then return end
+    local ty, sy, oy, cy = tutorial:getY(), solo:getY(), online:getY(), coop:getY()
+    if ty >= sy then return end
+    -- Reuse the four slots so the gaps before and after the group stay put.
+    placeMenuRow(solo, ty, sy)
+    placeMenuRow(online, sy, oy)
+    placeMenuRow(coop, oy, cy)
+    placeMenuRow(tutorial, cy, ty)
+end
+
+local function placeTutorialJoypad(main)
+    if main.inGame or not T.on("menu") then return end
+    local rows = main.joypadButtonsY
+    if not rows then return end
+    local tutorial, lastGame
+    for i, row in ipairs(rows) do
+        local item = row[1]
+        if item == main.tutorialOption then tutorial = i end
+        if item == main.survivalOption or item == main.onlineOption or item == main.onlineCoopOption then lastGame = i end
+    end
+    if not (tutorial and lastGame and tutorial < lastGame) then return end
+    local focused = rows[main.joypadIndexY]
+    table.insert(rows, lastGame, table.remove(rows, tutorial))
+    for i, row in ipairs(rows) do
+        if row == focused then main.joypadIndexY = i break end
+    end
+end
+
+local gainMenuJoypad = MainScreen.onGainJoypadFocus
+function MainScreen:onGainJoypadFocus(joypadData)
+    gainMenuJoypad(self, joypadData)
+    placeTutorialJoypad(self)
+end
+
+-- PZ Optimization inserts its row under Options and pushes the rest of the
+-- column down. Collapse that row only when it is hidden for good.
+local function fitHiddenPzoptRow(main, mode)
+    local panel, row = main.bottomPanel, main.pzoptMenuOption
+    local state = main.knoxPzoptLayout
+    local collapse = mode == "hide" and row ~= nil
+    if not collapse and not state then return end
+    if not state then
+        state = {rows = {}}
+        main.knoxPzoptLayout = state
+    end
+    local panelH = panel:getHeight()
+    local offset = collapse and row:getHeight() or 0
+    local top = collapse and row:getY() or 0
+    local refit = state.fitScale ~= panel.pzoptFitF or state.fitScreen ~= panel.pzoptFitH
+    -- In pause, PZO may also push rows apart. Anchor the stock exit rows to Options
+    -- with the same spacing as MainScreen, independent of how far PZO pushed them (2026-12-11).
+    local exitY, desktopY, pauseHeight
+    if collapse and main.inGame and main.optionsOption and main.exitOption and main.quitToDesktopOption then
+        local separator = 16
+        exitY = main.optionsOption:getBottom() + separator
+        desktopY = exitY + main.exitOption:getHeight() + (isClient() and 0 or separator)
+        pauseHeight = desktopY + main.quitToDesktopOption:getHeight()
+    end
+    if collapse and not main.inGame and not refit and state.row == row and state.top == top and state.offset == offset
+        and state.appliedHeight == panelH then return end
+
+    for _, child in pairs(panel:getChildren()) do
+        if child ~= row and child.Type == "ISLabel" then
+            local currentY = child:getY()
+            local savedY = state.rows[child]
+            local baseY = savedY and not refit and currentY == savedY.applied and savedY.base or currentY
+            local y = collapse and baseY > top and baseY - offset or baseY
+            if exitY then
+                if child == main.exitOption then y = exitY end
+                if child == main.quitToDesktopOption then y = desktopY end
+            end
+            if y ~= currentY then
+                child:setY(y)
+                -- Keep PZO's original row positions intact for its next resize.
+                if child.pzoptFitY == currentY then child.pzoptFitY = y end
+            end
+            if y ~= baseY then
+                savedY = savedY or {}
+                savedY.base, savedY.applied = baseY, y
+                state.rows[child] = savedY
+            else
+                state.rows[child] = nil
+            end
+        end
+    end
+    local baseHeight = not refit and panelH == state.appliedHeight and state.baseHeight or panelH
+    local height = pauseHeight or math.max(0, baseHeight - offset)
+    if panelH ~= height then panel:setHeight(height) end
+    if collapse then
+        state.row, state.top, state.offset = row, top, offset
+        state.baseHeight, state.appliedHeight = baseHeight, height
+        state.fitScale, state.fitScreen = panel.pzoptFitF, panel.pzoptFitH
+    else
+        main.knoxPzoptLayout = nil
+    end
+end
+
+local function modMenuVisibility(main, now)
+    local mode = T.on("menu") and T.choice("menu.mods") or "show"
+    local shown = main.bottomPanel:getIsVisible()
+    fitHiddenPzoptRow(main, mode)
+    if mode == "show" then
+        for _, state in pairs(menuHover) do
+            if state.key == "menu.mods" then state.k, state.ms, state.untilMs = nil, nil, nil end
+        end
+        if not shown then return end
+        for e, state in pairs(modMenuHidden) do restoreMenuEntry(e, state, modMenuHidden) end
+    end
+    filterFrame = filterFrame + 1
+    for _, b in pairs(main.bottomPanel:getChildren()) do
+        if b ~= main.abutton and b ~= main.alifeAliveMark and not stockMenuItems[b.internal]
+            and (mode ~= "show" or b.knoxMenuSuppressed) then
+            filterMenuEntry(b, mode, shown, now)
+        end
+    end
+    if mode == "show" then return end
+    for _, name in ipairs(stockMenuFields) do
+        local e = main[name]
+        if e then stockMenuRoots[e] = true end
+    end
+    for _, e in pairs(main:getChildren()) do
+        if not stockMenuRoots[e] then filterMenuEntry(e, mode, shown, now) end
+    end
+    for e in pairs(stockMenuRoots) do stockMenuRoots[e] = nil end
+    for e, state in pairs(modMenuHidden) do
+        if state.frame ~= filterFrame then restoreMenuEntry(e, state, modMenuHidden) end
+    end
+end
+-- A single corner button uses the lower row (the author, 2026-12-11).
+local function placeTermsInCorner(main, enabled)
+    local terms, bug = main.termsOfService, main.reportBug
+    if main.knoxCornerTerms ~= terms or main.knoxCornerBug ~= bug then
+        main.knoxCornerTerms, main.knoxCornerBug = terms, bug
+        main.knoxTermsRowShift = nil
+    end
+    if not terms or not bug then return end
+    local shift = main.knoxTermsRowShift
+    if enabled and T.choice("menu.bug") == "hide" and T.choice("menu.terms") ~= "hide" then
+        if not shift then
+            shift = bug:getY() - terms:getY()
+            main.knoxTermsRowShift = shift
+        end
+        local y = bug:getY()
+        if terms:getY() ~= y then terms:setY(y) end
+    elseif shift then
+        terms:setY(bug:getY() - shift)
+        main.knoxTermsRowShift = nil
+    end
+end
+
+function MainScreen:render(...)
+    local menuOn = T.on("menu")
+    placeTermsInCorner(self, menuOn)
+    renderMain(self, ...)
+    if not self.bottomPanel then return end
+    syncLogoMark(self)
+    placeTutorial(self)
+    if self.joyfocus then placeTutorialJoypad(self) end
+    local now = getTimestampMs()
+    modMenuVisibility(self, now)
+    if not menuOn then
+        for _, state in pairs(menuHover) do state.k, state.ms, state.untilMs = nil, nil, nil end
+        return
+    end
+    local shown = self.bottomPanel:getIsVisible()
+    cornerVisibility(self.termsOfService, "menu.terms", shown, now)
+    cornerVisibility(self.reportBug, "menu.bug", shown, now)
+    cornerVisibility(self.versionBtn, "menu.version", shown, now)
 end
 
 local nextLook = 0

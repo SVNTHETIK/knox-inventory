@@ -6,10 +6,11 @@
 
 module KnoxMenuBarVp
 {
+    /* Current pack's light round table (2026-12-07): matches the height and leg axis of the bar's tables. */
     model RoundTable
     {
-        mesh = media/voxel-studio/80cb650d-c348-4e6a-b4f6-1c6a532f4a3a/r1-1790626250635/model.obj,
-        texture = media/voxel-studio/80cb650d-c348-4e6a-b4f6-1c6a532f4a3a/r1-1790626250635/model-rp-texture.png,
+        mesh = media/voxel-studio/5d20fcce-9947-48d0-9889-d7a8ca97a546/r1-1790600368674/model.obj,
+        texture = media/voxel-studio/5d20fcce-9947-48d0-9889-d7a8ca97a546/r1-1790600368674/model-rp-texture.png,
         shader = knoxBar,
         scale = 1.0,
     }

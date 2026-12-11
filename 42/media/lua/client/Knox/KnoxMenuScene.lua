@@ -1174,7 +1174,7 @@ end
 local SWAY_DEG = 1.4          -- the lean of an average fir in a gust, degrees
 
 function M:swayTrees(t)
-    if not self.trees or (T.animOn and not T.animOn()) then return end
+    if not self.trees or (T.animOn and not T.animOn("anim.trees")) then return end
     local j = self.scene.javaObject
     -- the wind: a slow swell, and gusts every ten seconds or so
     local swell = 0.55 + 0.25 * math.sin(t * 0.13) + 0.2 * math.sin(t * 0.31 + 1.1)
@@ -1396,7 +1396,8 @@ end
 
 function M:updateCamera(t, dt)
     if not self.camShift or not self.scene or not self.scene.javaObject then return end
-    local still = T.animOn ~= nil and not T.animOn()
+    -- The camp and the bar share one camera switch (author, 2026-11-30).
+    local still = T.animOn ~= nil and not T.animOn("anim.bar")
     local wantX, wantY = 0, 0
     local main = MainScreen.instance
     local free = (self.mode == "idle" or self.mode == "out") and main ~= nil and main.bottomPanel ~= nil and main.bottomPanel:getIsVisible()
@@ -1411,13 +1412,13 @@ function M:updateCamera(t, dt)
     -- comes back to the view the mouse has, nothing left to catch up as the mouse is given back - the
     -- author, 2026-11-03: it came back a little to the left, then moved on; stopped where it was,
     -- half way to the mouse, it went on after)
-    if self.lookHeld then
+    if self.lookHeld and not still then
         if not self.heldLook then self.heldLook, self.heldX, self.heldY = true, wantX, wantY end
         wantX, wantY = self.heldX, self.heldY
     else
         self.heldLook = false
     end
-    local k = 1 - math.exp(-dt * LOOK_EASE)
+    local k = still and 1 or 1 - math.exp(-dt * LOOK_EASE)
     self.lookX = (self.lookX or 0) + (wantX - (self.lookX or 0)) * k
     self.lookY = (self.lookY or 0) + (wantY - (self.lookY or 0)) * k
     local sx, sy = 0, 0
@@ -1427,6 +1428,7 @@ function M:updateCamera(t, dt)
     end
     local shift = self.camShift
     local swing = self:swingNow(dt)
+    if still then swing = 0 end
     local ex = self.cfg.eye[1] - shift + sx - self.lookX * LOOK_EYE + swing * SWING_X
     local ey = self.cfg.eye[2] + sy + self.lookY * LOOK_EYE * 0.5
     local tx = self.cfg.target[1] - shift + sx * 0.5 + self.lookX * LOOK_X + swing * SWING_X
@@ -1540,7 +1542,13 @@ function M:hit(c, mx, my)
     return dx * dx + dy * dy <= 1
 end
 
+local function logoPlaying()
+    return KnoxFirstRunBye ~= nil and KnoxFirstRunBye.instance ~= nil
+end
+
 function M:menuIdle()
+    -- Scene hotspots poll the mouse directly, even behind the logo's UI layer.
+    if logoPlaying() then return false end
     -- (walking about the bar the mouse is the head's)
     if self.walking then return false end
     local main = MainScreen.instance
@@ -1548,6 +1556,8 @@ function M:menuIdle()
     if self.uiOff then return knoxMenuMouseFree(self.javaObject, nil) == true end
     if not main or main.inGame or not main.javaObject or not main.bottomPanel then return false end
     if not main:getIsVisible() or not main.bottomPanel:getIsVisible() then return false end
+    local tools = main.knoxSettingsTab
+    if tools and tools:getIsVisible() and tools:isMouseOver() then return false end
     return knoxMenuMouseFree(self.javaObject, main.javaObject) == true
 end
 
@@ -2043,6 +2053,8 @@ local function keepsShown(self, el)
     for _, ui in ipairs({KnoxRadioCard, KnoxBagCard, KnoxKeepDragLayer}) do
         if ui and ui.instance and ui.instance.javaObject == el then return true end
     end
+    -- (the first run's window and its logo: the menu's items go away under them - 2026-11-17)
+    if KnoxFirstRun and KnoxFirstRun.mine and KnoxFirstRun.mine(el) then return true end
     return false
 end
 
@@ -2074,6 +2086,8 @@ function M:updateUiHide()
     local press = down and not self.hWas
     self.hWas = down
     if not press or self.mode ~= "idle" or self.ctxMenu or self.tuning or self.switchK or self.walking or self.uiAway then return end
+    -- (the first run's window keeps the menu's items away till it is done - KnoxFirstRun, 2026-11-17)
+    if KnoxFirstRun and KnoxFirstRun.busy and KnoxFirstRun.busy() then return end
     if isKeyDown(Keyboard.KEY_LMENU) or isKeyDown(Keyboard.KEY_RMENU) or isKeyDown(Keyboard.KEY_LSHIFT)
         or isKeyDown(Keyboard.KEY_RSHIFT) or isKeyDown(Keyboard.KEY_LCONTROL) or isKeyDown(Keyboard.KEY_RCONTROL) then return end
     if KnoxMenuKeep and KnoxMenuKeep.drag then return end
@@ -2112,9 +2126,27 @@ function M:updateMenuFade(dt)
     if k >= 1 then self.uiBack = nil end
     -- (ZombieBuddy's line and icon at the top: the game's frame draws them past the elements -
     -- on the way they fade with everything, hidden they would be back; the author, 2026-11-01)
-    if knoxMenuWatermark and self.wmOff ~= (self.uiOff == true) then
-        self.wmOff = self.uiOff == true
-        knoxMenuWatermark(self.wmOff)
+    if knoxMenuWatermarkOpacity then
+        local mode = T.choice("menu.zb")
+        local opacity = 0
+        if not self.uiOff and mode == "hover" then
+            self.wmHover = self.wmHover or {}
+            local near = T.menuItemVisible("menu.zb", 10, 8, 240, 40)
+            opacity = T.menuHoverAlpha(self.wmHover, near, getTimestampMs())
+        else
+            self.wmHover = nil
+            if not self.uiOff and mode == "show" then opacity = 1 end
+        end
+        if opacity ~= self.wmOpacity then
+            self.wmOpacity = opacity
+            knoxMenuWatermarkOpacity(opacity)
+        end
+    elseif knoxMenuWatermark then
+        local watermarkOff = self.uiOff == true or not T.menuItemVisible("menu.zb", 10, 8, 240, 40)
+        if watermarkOff ~= self.wmOff then
+            self.wmOff = watermarkOff
+            knoxMenuWatermark(watermarkOff)
+        end
     end
     if self.uiOff then
         if self.menuFaded then knoxMenuUiAlpha(1) end
@@ -2193,7 +2225,7 @@ function M:updateSwitch(dt)
     if self.swipeIn then
         local sw = KnoxMenuScene.swipe
         knoxCampFades()
-        if not sw or knoxMenuSwipeFailed() or not T.animOn() then
+        if not sw or knoxMenuSwipeFailed() or not T.animOn("anim.place") then
             self:swipeOver()
         elseif self.frames >= SWIPE_FROM and (sw.t > 0 or self.clock >= SWIPE_WAIT or self:heroesPosed()) then
             if not sw.moved then
@@ -2208,7 +2240,7 @@ function M:updateSwitch(dt)
         return
     end
     if self.switchK then
-        self.switchK = T.animOn() and math.min(1, self.switchK + dt / SWITCH_FADE) or 1
+        self.switchK = T.animOn("anim.place") and math.min(1, self.switchK + dt / SWITCH_FADE) or 1
         if self.switchK >= 1 and not self.switchQueued then
             -- (built anew outside of drawing, as after a save is deleted)
             self.switchQueued = true
@@ -2239,14 +2271,33 @@ function M:updateSwitch(dt)
     -- (Knox's settings and the item editor leave the menu's items up: Tab can be
     -- a key being assigned there)
     if (KnoxSettings and KnoxSettings.instance) or (KnoxEditor and KnoxEditor.instance) then return end
+    -- (the first run's window chooses the menu itself - KnoxFirstRun, 2026-11-17)
+    if KnoxFirstRun and KnoxFirstRun.busy and KnoxFirstRun.busy() then return end
+    self:switchScene()
+end
+
+--- Over to the other scene: Tab, or the first run window's choice of the menu (KnoxMenuScene.goTo).
+function M:switchScene()
     if not pcall(KnoxMenuPlace.toggle) then return end
-    if T.animOn() and knoxMenuSwipeTake and not knoxMenuSwipeFailed() then
+    if T.animOn("anim.place") and knoxMenuSwipeTake and not knoxMenuSwipeFailed() then
         local ok, to = pcall(KnoxMenuPlace.current)
         KnoxMenuScene.swipe = {dir = (ok and to == "bar") and -1 or 1, t = 0}
         self.switchK = 1
     else
         self.switchK = 0
     end
+end
+
+--- The menu to `place` ("camp" or "bar"), as Tab does, if it shows the other one (the first run's window, 2026-11-17).
+--- True when it is there or on its way; false if it can't go now (busy with itself: asked again later) or at all.
+function KnoxMenuScene.goTo(place)
+    local self = KnoxMenuScene.instance
+    if not self or not KnoxMenuPlace or not KnoxMenuBar or KnoxMenuScene.barFailed then return false end
+    local ok, now = pcall(KnoxMenuPlace.current)
+    if ok and now == place then return true end
+    if self.mode ~= "idle" or self.switchK or self.swipeIn or self.ctxMenu or self.tuning or self.walking then return false end
+    self:switchScene()
+    return true
 end
 
 -- (a frame begins with neither of the two scenes drawn)
@@ -2345,6 +2396,7 @@ function M:frame()
     if DIAG then self:diagFrame() end
 
     -- mouse (nobody to point at while the camp is in the dark)
+    local logo = logoPlaying()
     local hover = nil
     if self.mode == "idle" and self.frames > 3 and not self.tuning and not self.uiAway and self:campShown() and self:menuIdle() then
         local mx, my = getMouseX(), getMouseY()
@@ -2369,18 +2421,22 @@ function M:frame()
     -- mouse is not "free", the card keeps itself up meanwhile.
     self.radioHover = false
     if KnoxRadioCard and self.revealAt then
-        local r = self:radioRect()
-        local idle = self.mode == "idle" and self.frames > 3 and not self.tuning and not self.uiAway and self:campShown()
+        local idle = not logo and self.mode == "idle" and self.frames > 3 and not self.tuning and not self.uiAway and self:campShown()
         -- (a keepsake being carried: the radio keeps quiet, it must not get in the way)
         local carrying = KnoxMenuKeep ~= nil and KnoxMenuKeep.drag ~= nil
-        if idle and not carrying and not hover and self:menuIdle() and T.inRect(getMouseX(), getMouseY(), r) then self.radioHover = true end
-        if idle and not carrying then KnoxRadioCard.track(r, self.radioHover, self.width) else KnoxRadioCard.hide() end
+        if idle and not carrying then
+            local r = self:radioRect()
+            self.radioHover = not hover and self:menuIdle() and T.inRect(getMouseX(), getMouseY(), r)
+            KnoxRadioCard.track(r, self.radioHover, self.width)
+        else
+            KnoxRadioCard.hide()
+        end
     end
     -- A hero's bag beside them: lit under the mouse, a click brings up what the
     -- hero carries (KnoxBagCard; the author, 2026-10-16: on a click, not on the
     -- mouse alone as the radio's card). See the clicks below.
     self.bagHover = nil
-    local bagIdle = KnoxBagCard ~= nil and self.revealAt ~= nil and self.mode == "idle" and self.frames > 3
+    local bagIdle = not logo and KnoxBagCard ~= nil and self.revealAt ~= nil and self.mode == "idle" and self.frames > 3
         and not self.tuning and not self.uiAway and self:campShown()
     if bagIdle and not hover and not self.radioHover and self:menuIdle() and not (KnoxMenuKeep and KnoxMenuKeep.drag) then
         local mx, my = getMouseX(), getMouseY()
@@ -2414,9 +2470,12 @@ function M:frame()
     self.wasDown, self.wasRDown = down, rdown
     -- (going dark to the other scene: nobody leaves, nothing is picked up any more; and the
     -- narrator's look: a click only cuts it short - the author, 2026-11-04)
-    if self.switchK or self.uiAway then clicked, rclicked, hover = false, false, nil end
+    if logo or self.switchK or self.uiAway then clicked, rclicked, hover = false, false, nil end
     -- keepsakes: carried, picked up, taken away - their clicks are their own
-    if self:updateKeeps(down, clicked, rclicked) or (KnoxMenuKeep and KnoxMenuKeep.drag) then
+    if logo then
+        if KnoxMenuKeep and KnoxMenuKeep.drag then self:dropKeep(nil) end
+        self.keepHover, self.keepToBag, self.keepAt, self.keepOnCard = nil, nil, nil, nil
+    elseif self:updateKeeps(down, clicked, rclicked) or (KnoxMenuKeep and KnoxMenuKeep.drag) then
         clicked, rclicked, hover = false, false, nil
     elseif self.keepHover then
         hover = nil
@@ -2916,12 +2975,8 @@ function M:updateCard()
     local r = self:rectOf(c)
     local x = math.floor(r[1] + r[3] / 2 - w / 2)
     local y = math.floor(r[2] - h - pad)
-    -- no room over the figure (a zombie far behind the fence stands high on the
-    -- screen, and the "Knox Inventory | Settings" plate is up there): the card
-    -- goes beside it, not over the plate and not over the figure itself
+    -- If the card would touch the top of the screen, try beside the figure.
     local top = pad
-    local tab = MainScreen.instance and MainScreen.instance.knoxSettingsTab
-    if tab and tab:getIsVisible() then top = tab:getY() + tab:getHeight() + pad end
     local below = false
     if y < top then
         y = math.max(top, math.floor(r[2]))

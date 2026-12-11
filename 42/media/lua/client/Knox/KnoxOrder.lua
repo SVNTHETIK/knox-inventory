@@ -59,8 +59,8 @@ function O.setCatOrder(list)
 end
 
 --- Place of a category in the player's order (1 = first).
-function O.rank(cat)
-    for i, c in ipairs(O.catOrder()) do
+function O.rank(cat, order)
+    for i, c in ipairs(order or O.catOrder()) do
         if c == cat then return i end
     end
     return 99
@@ -435,7 +435,7 @@ end
 
 --- Stacks of a kind that are not full, put together: tiles anew, each at
 --- most a full stack, each its own stack id.
-local function mergeStacks(tiles)
+local function mergeStacks(tiles, preview)
     local out, byType = {}, {}
     for _, e in ipairs(tiles) do
         if #e.items >= 1 and KnoxGrid.isStackable(e.item) then
@@ -459,7 +459,7 @@ local function mergeStacks(tiles)
             while i <= #g.items do
                 local part = {}
                 for k = i, math.min(#g.items, i + limit - 1) do table.insert(part, g.items[k]) end
-                KnoxGrid.setStackId(part, KnoxGrid.newStackId())
+                if not preview then KnoxGrid.setStackId(part, KnoxGrid.newStackId()) end
                 table.insert(tilesOut, {item = part[1], items = part, w = g.first.w, h = g.first.h})
                 i = i + limit
             end
@@ -478,7 +478,7 @@ end
 ---   big    the big things in zones first, then the small ones into the holes
 ---          next to their category (a bag nearly full)
 --- Returns the tiles that found no place.
-local function pack(fresh, tiles, rule, tpl, how)
+local function pack(fresh, tiles, rule, tpl, how, order)
     local left = {}
     for _, e in ipairs(tiles) do table.insert(left, e) end
     -- 1. the layout: each entry takes a tile of its type and size
@@ -527,7 +527,7 @@ local function pack(fresh, tiles, rule, tpl, how)
     end
     local avoid = tpl and avoidOf(fresh, tpl, true) or nil
     -- 2. the rest by the rule
-    for _, e in ipairs(left) do e.rank = O.rank(T.categoryOf(e.item)) end
+    for _, e in ipairs(left) do e.rank = O.rank(T.categoryOf(e.item), order) end
     table.sort(left, compare(rule))
     local failed = {}
     local tops = {}   -- category rank -> its first row so far
@@ -586,14 +586,11 @@ local function pack(fresh, tiles, rule, tpl, how)
 end
 
 --- Repack a grid by the rule (and its layout, if it has one).
-function O.sort(view, rule)
-    if KnoxSearch and KnoxSearch.busy(view.container) then return end   -- not while it is being searched
-    rule = rule or O.rule()
-    local L = view.layout
+local function sortedLayout(L, rule, preview, order)
     local tiles = {}
     for _, e in ipairs(L.placed) do
         -- (nor while its search waits: things not found yet would be packed too)
-        if KnoxSearch and KnoxSearch.isHidden(e.item) then return end
+        if not preview and KnoxSearch and KnoxSearch.isHidden(e.item) then return end
         if not e.ghost and not e.reserved and not KnoxActions.isLocked(e) then table.insert(tiles, e) end
     end
     local function fixed()
@@ -605,24 +602,43 @@ function O.sort(view, rule)
         return f
     end
     local tpl = O.layoutOf(L.container)
-    local merged = mergeStacks(tiles)
+    local merged = mergeStacks(tiles, preview)
+    order = order or O.catOrder()
     local fresh, failed
     for _, how in ipairs(rule == "zones" and {"shelf", "flow", "big"} or {"flow"}) do
         fresh = fixed()
-        failed = pack(fresh, merged, rule, tpl, how)
+        failed = pack(fresh, merged, rule, tpl, how, order)
         if #failed == 0 then break end
     end
     if #failed > 0 and (rule ~= "dense" or tpl) then
         -- the rule's order left things out that a tight packing takes in: tight
         fresh = fixed()
-        failed = pack(fresh, merged, "dense", nil, "flow")
+        failed = pack(fresh, merged, "dense", nil, "flow", order)
     end
+    return fresh
+end
+
+-- Keep preview positions and stack IDs out of the original layout.
+function O.previewSort(L, rule, order)
+    local copy = KnoxGrid.emptyLike(L)
+    for _, e in ipairs(L.placed) do
+        copy:occupy({item = e.item, items = e.items, w = e.w, h = e.h}, e.x, e.y, e.r)
+    end
+    return sortedLayout(copy, rule, true, order)
+end
+
+function O.sort(view, rule)
+    if KnoxSearch and KnoxSearch.busy(view.container) then return end
+    local L = view.layout
+    local fresh = sortedLayout(L, rule or O.rule(), false)
+    if not fresh then return end
     for _, e in ipairs(fresh.placed) do
         if not e.ghost and not e.reserved and not KnoxActions.isLocked(e) then
             KnoxGrid.writePlace(e, L.key, e.x, e.y, e.r)
         end
     end
     getSoundManager():playUISound("UIActivateButton")
+    view.knoxSorted = true
     view:markDirty()
 end
 

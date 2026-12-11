@@ -523,7 +523,7 @@ function KnoxLootPanel:headerLayout()
     -- between two containers the header goes from the last one's width to this one's with the grid
     local morph = self.morph
     if morph then
-        local t = T.anim(math.max(0, math.min(1, (getTimestampMs() - morph.ms) / 150)))
+        local t = T.anim(math.max(0, math.min(1, (getTimestampMs() - morph.ms) / 150)), "anim.switch")
         local e = 1 - (1 - t) * (1 - t)
         local w0 = math.min(self:getWidth() - m.gridX, math.max(morph.w, 6 * T.cell + 1))
         w = math.floor(w0 + (w - w0) * e + 0.5)
@@ -575,11 +575,13 @@ local function drawIcon(ui, r, icon, c, a)
     if icon == "eye" then
         KnoxOrder.drawEye(ui, r, c, KnoxOrder.ghostK(), a)
     elseif icon == "sort" then
-        -- three bars, each shorter than the one above
+        -- three bars, each shorter than the one above by the same step (10 / 7 / 4, not
+        -- 10 / 7 / 3 - the author 2026-11-16)
         local step = math.floor((w - u) / 2)
+        local d = math.floor(w / 3 + 0.5)
         box(x0, y0, w, u)
-        box(x0, y0 + step, math.floor(w * 0.66 + 0.5), u)
-        box(x0, y0 + step * 2, math.floor(w * 0.33 + 0.5), u)
+        box(x0, y0 + step, w - d, u)
+        box(x0, y0 + step * 2, w - d * 2, u)
     elseif icon == "take" then
         -- an arrow to the left, towards the character's bags, onto a line
         local head = math.max(3, math.floor(w * 0.36 + 0.5))
@@ -799,7 +801,7 @@ function KnoxLootPanel:prerender()
         local active = c.container == self.selected
         local hover = over and inRect(mx, my, r) and not c.locked
         -- (while the chosen row's frame is sliding to it, the row has a plain one)
-        local sliding = active and self.selMs ~= nil and T.anim((getTimestampMs() - self.selMs) / 140) < 1
+        local sliding = active and self.selMs ~= nil and T.anim((getTimestampMs() - self.selMs) / 140, "anim.switch") < 1
         if sliding then self.selRow = r end
         local dragOver = hover and KnoxDrag.isActive()
         local ix = 12
@@ -861,7 +863,7 @@ function KnoxLootPanel:prerender()
         end
         local want = (plateOff or partial) and 0 or 1
         local wantPart = partial and 1 or 0
-        local k = T.anim(math.min(1, math.min(100, nowMs - st.ms) / 140))
+        local k = T.anim(math.min(1, math.min(100, nowMs - st.ms) / 140), "anim.switch")
         st.mix = st.mix + (want - st.mix) * k
         if math.abs(want - st.mix) < 0.02 then st.mix = want end
         st.part = (st.part or 0) + (wantPart - (st.part or 0)) * k
@@ -886,10 +888,10 @@ function KnoxLootPanel:prerender()
                 and T.measure(T.fontText, c.name) <= nameW then
             local rolling
             if st.text ~= countText then
-                rolling = st.text ~= nil and st.text ~= "" and countText ~= "" and T.anim(0) < 1
+                rolling = st.text ~= nil and st.text ~= "" and countText ~= "" and T.anim(0, "anim.roll") < 1
             else
                 rolling = countText ~= "" and st.old ~= nil and st.old ~= ""
-                    and T.anim((nowMs - (st.rollMs or 0)) / 180) < 1
+                    and T.anim((nowMs - (st.rollMs or 0)) / 180, "anim.roll") < 1
             end
             if not rolling then
                 L = lists[i]
@@ -960,7 +962,7 @@ function KnoxLootPanel:prerender()
             end
             -- (just clicked: the row dips for a moment)
             if pressed then
-                local pt = T.anim((nowMs - rp.ms) / 130)
+                local pt = T.anim((nowMs - rp.ms) / 130, "anim.switch")
                 if pt < 1 then
                     self:drawRect(r[1] + 2, r[2] + 2, r[3] - 4, r[4] - 4, 0.22 * (1 - pt), 0, 0, 0)
                 else
@@ -974,7 +976,7 @@ function KnoxLootPanel:prerender()
     end
     -- the chosen row's frame on its way from the row chosen before
     if self.selRow and self.selMs and self.selFrom then
-        local t = T.anim((getTimestampMs() - self.selMs) / 140)
+        local t = T.anim((getTimestampMs() - self.selMs) / 140, "anim.switch")
         if t < 1 then
             local k = 1 - (1 - t) * (1 - t)
             local r = self.selRow
@@ -1007,7 +1009,7 @@ function KnoxLootPanel:prerender()
     -- one to the size of this one; then the real grid
     local morph = self.morph
     if morph and self.view then
-        local t = T.anim((getTimestampMs() - morph.ms) / 150)
+        local t = T.anim((getTimestampMs() - morph.ms) / 150, "anim.switch")
         if t >= 1 then
             self.morph = nil
             self.view:setVisible(true)

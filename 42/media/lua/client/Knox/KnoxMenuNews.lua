@@ -29,6 +29,40 @@ local openOpts = {primary = true}   -- (a post's button: drawn every frame, its 
 -- Menu items ------------------------------------------------------------------
 
 local vanillaLabel = MainScreen.prerenderBottomPanelLabel
+local updateBottomPanelButtons = MainScreen.updateBottomPanelButtons
+
+local function settingsOpen()
+    return KnoxSettings and KnoxSettings.instance ~= nil
+end
+
+local function menuInputBlocked()
+    return settingsOpen() or (KnoxFirstRun and KnoxFirstRun.busy())
+end
+
+function MainScreen:updateBottomPanelButtons()
+    if not menuInputBlocked() then return updateBottomPanelButtons(self) end
+    local previous = self.overBottomPanelButton
+    if previous then
+        previous.fade:setFadeIn(false)
+        self.overBottomPanelButton = nil
+    end
+end
+
+local menuJoypadDown = MainScreen.onJoypadDown
+local menuJoypadUp = MainScreen.onJoypadDirUp
+local menuJoypadNext = MainScreen.onJoypadDirDown
+
+function MainScreen:onJoypadDown(button, joypadData)
+    if not menuInputBlocked() then return menuJoypadDown(self, button, joypadData) end
+end
+
+function MainScreen:onJoypadDirUp(joypadData)
+    if not menuInputBlocked() then return menuJoypadUp(self, joypadData) end
+end
+
+function MainScreen:onJoypadDirDown(joypadData)
+    if not menuInputBlocked() then return menuJoypadNext(self, joypadData) end
+end
 
 --- Knox's font for a menu item of this height (the game's when Knox's can't write the language).
 local function menuFont(height)
@@ -94,15 +128,17 @@ end
 local function menuAlpha(focused)
     local m = menuShow
     local now = getTimestampMs()
-    if now - m.stamp > 1000 then m.alpha, m.last, m.inAt = 1, now, now end   -- the menu has just come up
-    if m.alpha <= 0 then m.inAt = nil end                                    -- (gone: comes in again next time)
-    local dt = math.min(100, now - m.stamp) / 1000
-    if KnoxMenuNewsReader and KnoxMenuNewsReader.instance then
-        -- a post is being read: the menu stays as it was, and its clock waits
-        m.last = m.last + (now - m.stamp)
+    if settingsOpen() or (KnoxMenuNewsReader and KnoxMenuNewsReader.instance) then
+        -- The menu stays as it was while a modal window is open.
+        local elapsed = now - m.stamp
+        m.last = m.last + elapsed
+        if m.inAt then m.inAt = m.inAt + elapsed end
         m.stamp = now
         return m.alpha
     end
+    if now - m.stamp > 1000 then m.alpha, m.last, m.inAt = 1, now, now end   -- the menu has just come up
+    if m.alpha <= 0 then m.inAt = nil end                                    -- (gone: comes in again next time)
+    local dt = math.min(100, now - m.stamp) / 1000
     if now ~= m.stamp then
         m.stamp = now
         local main = MainScreen.instance
@@ -126,15 +162,28 @@ end
 -- (assigned to every label of the menu when the main screen is built: this
 -- file is loaded before that)
 function MainScreen:prerenderBottomPanelLabel()
-    if not T.on("menu") then return vanillaLabel(self) end
+    local knoxMenu = T.on("menu")
+    local modal = settingsOpen()
+    local opacity = 1
+    if modal then opacity = KnoxSettings.menuBehindAlpha and KnoxSettings.menuBehindAlpha() or 0 end
+    if not knoxMenu then
+        if opacity <= 0 then return end
+        if opacity >= 1 then return vanillaLabel(self) end
+        T.uiPartAlpha(opacity)
+        vanillaLabel(self)
+        T.uiPartAlpha(1)
+        return
+    end
     -- PZ Optimization writes a small line ("Version ...") under its item after
     -- this returns: taken over, so that it fades with the rest of the menu.
     if self.pzoptVersion then
         self.knoxSubline, self.pzoptVersion = self.pzoptVersion, nil
     end
-    T.ensure()
     self.fade:update()
-    local f = self.fade:fraction()
+    local ma = menuAlpha(not modal and self.joypadFocused) * opacity
+    if ma <= 0 then return end
+    T.ensure()
+    local f = modal and 0 or self.fade:fraction()
     local big = self.font == UIFont.Large
     local text = self.translation or self.name or ""
     local w, h = self:getWidth(), self:getHeight()
@@ -143,8 +192,6 @@ function MainScreen:prerenderBottomPanelLabel()
     if fontsPending() then return end
     local font = big and menuFont(line) or T.fontTile
     if fontsPending(font) then return end
-    local ma = menuAlpha(self.joypadFocused)
-    if ma <= 0 then return end
     if self.knoxSubline and self.pzoptRowHgt then
         local c = self.pzoptEnabled and 0.75 or 0.45
         self:drawText(self.knoxSubline, 0, self.pzoptRowHgt - 6, c, c, c, ma, UIFont.Small)
@@ -154,7 +201,7 @@ function MainScreen:prerenderBottomPanelLabel()
     -- coming in: one after another, top to bottom, from a little to the left
     local dx = 0
     local inAt = menuShow.inAt
-    if inAt and (not T.animOn or T.animOn()) then
+    if inAt and (not T.animOn or T.animOn("anim.news")) then
         local order = math.floor(self:getY() / math.max(1, line) + 0.5)
         local k = ease((getTimestampMs() - inAt - order * CASCADE_STEP) / CASCADE_MS)
         dx = -math.floor(CASCADE_PX * (1 - k) + 0.5)
@@ -473,7 +520,7 @@ function R.open(post, back, fade)
     o:initialise()
     o:instantiate()
     o.back = back
-    o.fadeInAt = fade and T.animOn() and getTimestampMs() or nil
+    o.fadeInAt = fade and T.animOn("anim.news") and getTimestampMs() or nil
     -- the pinned post: its roadmap's state for this opening (a card opens its update's own
     -- post here, as the news list does - the next frame, not in the middle of this one's
     -- drawing; the author 2026-10-25); back from that post: the same state, scrolled as it was
@@ -509,7 +556,7 @@ local SWITCH_OUT, SWITCH_IN = 120, 180
 function R:switch(post, back)
     if self.switchTo then return end
     self.switchTo = {post = post, back = back}
-    self.switchAt = T.animOn() and getTimestampMs() or 0
+    self.switchAt = T.animOn("anim.news") and getTimestampMs() or 0
 end
 
 --- Esc, a click past the post, its hint: a post opened from the roadmap goes back to it,
@@ -1001,9 +1048,24 @@ end
 
 -- News: the cards in the corner -----------------------------------------------
 
-KnoxMenuNewsCards = ISPanel:derive("KnoxMenuNewsCards")
+KnoxMenuNewsCards = KnoxMenuNewsCards or ISPanel:derive("KnoxMenuNewsCards")
 local C = KnoxMenuNewsCards
 local PER_PAGE = 2
+
+function C.knoxHotReload()
+    if C.instance then C.instance.arrangedAt = nil end
+    -- MainScreen assigns this callback directly to each label when it is built.
+    local main = MainScreen.instance
+    if not main or not main.bottomPanel then return end
+    for _, child in pairs(main.bottomPanel:getChildren()) do
+        if child.fade and type(child.prerender) == "function" then
+            local path = getFilenameOfClosure(child.prerender)
+            if path and string.match(path, "[/\\]KnoxMenuNews%.lua$") then
+                child.prerender = MainScreen.prerenderBottomPanelLabel
+            end
+        end
+    end
+end
 
 function C:new()
     local o = ISPanel:new(0, 0, 10, 10)
@@ -1018,6 +1080,9 @@ end
 
 --- Size and place: the right edge, over the game's own buttons of that corner.
 function C:arrange()
+    local now = getTimestampMs()
+    if self.arrangedAt == now then return end
+    self.arrangedAt = now
     T.ensure()
     local sw, sh = getCore():getScreenWidth(), getCore():getScreenHeight()
     local cw, ch = cardSize()
@@ -1032,8 +1097,44 @@ function C:arrange()
     self:setWidth(w)
     self:setHeight(h)
     self:setX(sw - w - math.floor(40 * sw / 1920))
-    self:setY(sh - h - math.floor(125 * sh / 1080))
+    local bottom = sh - math.floor(125 * sh / 1080)
+    local main = MainScreen.instance
+    if main and T.choice("menu.terms") == "hide" then
+        local bugHidden = T.choice("menu.bug") == "hide"
+        local slot = main.termsOfService
+        if bugHidden then slot = main.reportBug end
+        local fallback = bugHidden and 16 or 56
+        bottom = slot and (slot:getAbsoluteY() + slot:getHeight()) or (sh - math.floor(fallback * sh / 1080))
+    elseif main and main.termsOfService then
+        -- Keep the same gap above the agreement in either row (the author, 2026-12-11).
+        bottom = main.termsOfService:getAbsoluteY() - T.pad
+    end
+    local target = bottom - h
+    if self.newsY == nil or not T.animOn("anim.news") then
+        self.newsY = target
+    elseif target ~= self.newsTarget then
+        self.newsFrom, self.newsAt = self.newsY, now
+    end
+    self.newsTarget = target
+    if self.newsY ~= target then
+        local k = math.min(1, (now - self.newsAt) / 260)
+        self.newsY = self.newsFrom + (target - self.newsFrom) * k * k * (3 - 2 * k)
+    end
+    self:setY(math.floor(self.newsY + 0.5))
     self.cardW, self.cardH, self.gap, self.shown = cw, ch, gap, shown
+end
+
+function C.toolbarAnchor()
+    local o = C.instance
+    if not o then return end
+    o:arrange()
+    return o:getAbsoluteX() + o.cardW, o:getAbsoluteY()
+end
+
+function C:nearPointer()
+    if settingsOpen() then return false end
+    self:arrange()
+    return T.menuItemHovered(self:getAbsoluteX(), self:getAbsoluteY(), self:getWidth(), self:getHeight())
 end
 
 function C:prerender()
@@ -1042,16 +1143,19 @@ function C:prerender()
     if fontsPending(T.fontHeader, T.fontTile) then return end
     local list = posts()
     local mx, my = self:getMouseX(), self:getMouseY()
-    local over = self:isMouseOver()
+    local over = not settingsOpen() and self:isMouseOver()
     -- A click is also looked for here: the game hands this element no mouse
     -- events once the main screen has been brought over it.
     local down = isMouseButtonDown(0) == true
     local main = MainScreen.instance
-    if down and not self.wasDown and over and R.instance == nil and main and main.javaObject
+    if down and not self.wasDown and over and R.instance == nil and (self.underK or 1) >= 1 and main and main.javaObject
             and knoxMenuMouseFree(self.javaObject, main.javaObject) == true then
         self:onMouseDown(mx, my)
     end
     self.wasDown = down
+    -- (going under the settings or back: all of it at that opacity)
+    local overallAlpha = (self.underK or 1) * (self.hoverAlpha or 1)
+    if overallAlpha < 1 and knoxUiPartAlpha then knoxUiPartAlpha(overallAlpha) end
     self.rects = {}
     -- from the top of the block (a page's only card: the upper place)
     local y = 0
@@ -1075,9 +1179,11 @@ function C:prerender()
             T.rect(self, r[1] + 2, r[2] + 2, d, d, c)
         end
     end
+    if overallAlpha < 1 and knoxUiPartAlpha then knoxUiPartAlpha(1) end
 end
 
 function C:onMouseDown(x, y)
+    if settingsOpen() then return false end
     for _, c in ipairs(self.rects or {}) do
         if T.inRect(x, y, c.rect) then
             R.open(c.post)
@@ -1094,6 +1200,7 @@ function C:onMouseDown(x, y)
 end
 
 function C:onMouseWheel(del)
+    if settingsOpen() then return false end
     if (self.pages or 1) <= 1 then return false end
     self.page = self.page + (del > 0 and 1 or -1)
     if self.page < 1 then self.page = self.pages end
@@ -1129,8 +1236,21 @@ local function showOrHide()
     if not o then return end
     local main = MainScreen.instance
     local scene = KnoxMenuScene and KnoxMenuScene.instance
-    local show = T.switch("news") and main ~= nil and not main.inGame and main.bottomPanel ~= nil and main:getIsVisible()
+    local show = T.choice("menu.knews") ~= "hide" and main ~= nil and not main.inGame and main.bottomPanel ~= nil and main:getIsVisible()
         and main.bottomPanel:getIsVisible() and R.instance == nil and (scene == nil or scene.mode == "idle")
+    -- The news and toolbar follow the same settings transition (author, 2026-12-08).
+    o.underK = settingsOpen() and KnoxSettings.menuBehindAlpha() or 1
+    if show and T.choice("menu.knews") == "hover" then
+        local tools = main.knoxSettingsTab
+        local open = settingsOpen()
+        local near = not open and (o:nearPointer() or (tools and tools.nearPointer and tools:nearPointer()))
+        o.hoverFade = o.hoverFade or {}
+        o.hoverAlpha = T.menuHoverAlpha(o.hoverFade, near, getTimestampMs(), open)
+        show = o.hoverAlpha > 0
+    else
+        o.hoverFade, o.hoverAlpha = nil, nil
+    end
+    show = show and o.underK > 0
     if show ~= o:getIsVisible() then o:setVisible(show) end
 end
 
@@ -1140,10 +1260,18 @@ end
 -- it read, so it does not come up again; the next update's post does.
 local autoTried = false
 local function openNewOnce()
-    if autoTried then return end
-    if not T.switch("news") then return end   -- the news cards switched off: no post opens by itself either
+    if autoTried or settingsOpen() then return end
+    -- (the news cards switched off: the new update's post still opens once - the author 16.11: "даже если новости
+    -- выключены, то новая всё равно всегда отобразится"; with the cards hidden it waits for the menu's own items)
     local o = C.instance
-    if not o or not o:getIsVisible() or R.instance then return end
+    if not o or R.instance then return end
+    -- (the first run's window first: the post after it - KnoxFirstRun, 2026-11-17)
+    if KnoxFirstRun and KnoxFirstRun.waits and KnoxFirstRun.waits() then return end
+    if KnoxSettingsTab and KnoxSettingsTab.returnHint then return end
+    local main = MainScreen.instance
+    if not (main and not main.inGame and main:getIsVisible() and main.bottomPanel
+        and main.bottomPanel:getIsVisible() and (not KnoxMenuScene or not KnoxMenuScene.instance
+        or KnoxMenuScene.instance.mode == "idle")) then return end
     if fontsPending(T.fontHeader, T.fontTile) then return end
     autoTried = true
     -- the newest update first, as always; with it read, the pinned post when its roadmap has
@@ -1170,3 +1298,22 @@ Events.OnGameStart.Add(C.destroy)
 Events.OnResolutionChange.Add(function()
     if C.instance then C.create() end
 end)
+
+-- The settings' picture of the news corner (KnoxSettingsPics, settings_v2 - the author 2026-11-17): the posts of the
+-- corner's first page, made ready, and what a card shows of each.
+function C.picturePosts()
+    local list = posts()
+    for i = 1, math.min(PER_PAGE, #list) do prepare(list[i]) end
+    return list, PER_PAGE
+end
+function C.picturePost(list, index)
+    local post = list[index]
+    prepare(post)
+    return post
+end
+function C.bannerOf(post)
+    return post.pinned and KnoxPinned.banner() or newsTexture(post.bannerFile, "news_banner.png")
+end
+function C.tagOf(post)
+    return tagText(post.tag), post.frameColor or tagColor(post.tag)
+end

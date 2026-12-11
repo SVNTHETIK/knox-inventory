@@ -650,10 +650,10 @@ local function slide(hb, watching)
     end
     if down then
         if p >= 1 then return end
-        p = math.min(1, p + T.anim(dt / HIDE_DOWN_MS))
+        p = math.min(1, p + T.anim(dt / HIDE_DOWN_MS, "anim.hotbar"))
     else
         if p <= 0 then return end
-        p = math.max(0, p - T.anim(dt / HIDE_UP_MS))
+        p = math.max(0, p - T.anim(dt / HIDE_UP_MS, "anim.hotbar"))
     end
     hb.knoxHideP = p
     local off = math.floor((hb.height + 2) * p * p * (3 - 2 * p) + 0.5)

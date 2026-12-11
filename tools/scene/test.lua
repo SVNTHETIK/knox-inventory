@@ -211,16 +211,27 @@ KnoxMenuNewsCards = nil
 BITE = false
 seconds(1)
 
--- the swipe off: built anew at once
+-- The camera switch blocks the narrator's view and restores the menu mid-look (author, 2026-11-30).
 s = bar(true)
-ANIM_ON = false
 tap("KEY_B")
 seconds(1)
-ok("no animations: away", s.uiOff == true)
+ok("camera on: narrator view hides the menu", s.uiOff == true)
+ANIM_ON = false
+seconds(1)
+ok("camera off during the look: menu restored", MainScreen.instance.visible == true and not s.uiOff)
+BITE = false
+
+-- The transition is immediate when all animations are off (author, 2026-11-30).
+s = bar(true)
+ANIM_ON = false
+n = BITE_STARTS
+tap("KEY_B")
+seconds(1)
+ok("no animations: no narrator view", BITE_STARTS == n and not s.uiOff)
 tap("KEY_TAB")
 BITE = false
 seconds(2)
-ok("no animations, Tab in the look: the menu back", MainScreen.instance.visible == true and not KnoxMenuScene.instance.uiOff)
+ok("no animations, Tab: the menu stays visible", MainScreen.instance.visible == true and not KnoxMenuScene.instance.uiOff)
 
 -- it doesn't start of itself over anything
 local function autoStarts(setup, teardown)

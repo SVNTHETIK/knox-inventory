@@ -57,8 +57,8 @@ M.sel = 1
 -- Sizes, from the cell ------------------------------------------------------------------
 
 local Z = {}
-local function sizes()
-    local c = T.cell
+local function sizes(cell)
+    local c = cell or T.cell
     if Z.cell == c and Z.java == T.javaFonts then return end
     local s = c / 48
     local function px(n) return math.max(1, math.floor(n * s + 0.5)) end
@@ -1135,7 +1135,7 @@ end
 
 --- The heights of the rows, the plate's, where the list and the foot are.
 local function layout(dt)
-    local kg = T.animOn() and (1 - math.exp(-dt / 60)) or 1
+    local kg = T.animOn("anim.rmenu") and (1 - math.exp(-dt / 60)) or 1
     local y, total = 0, 0
     for i, r in ipairs(M.rows) do
         local to = i == M.sel and 1 or 0
@@ -1182,7 +1182,7 @@ local function draw(ui, now)
     -- the list: the highlight glides under it
     if M.clipped then
         listClip[1], listClip[2], listClip[3], listClip[4] = ox, oy + M.viewY, W, M.viewH
-        ui:setStencilRect(ox, oy + M.viewY, W, M.viewH)
+        T.clip(ui, ox, oy + M.viewY, W, M.viewH)
     end
     local ly = oy + M.viewY - math.floor(M.scroll + 0.5)
     if M.hiA > 0.02 then
@@ -1197,7 +1197,7 @@ local function draw(ui, now)
         end
     end
     if M.clipped then
-        ui:clearStencilRect()
+        T.unclip(ui)
         scrollStrip(ui, ox, oy + M.listY, W, true, M.scroll > 1, a)
         scrollStrip(ui, ox, oy + M.listY + M.regionH - Z.STRIP, W, false, M.scroll < M.total - M.viewH - 1, a)
     end
@@ -1217,9 +1217,9 @@ local function draw(ui, now)
     T.rect(ui, ox + Z.L, oy + M.footY, W - 2 * Z.L, 1, C.border, a)
     local ky = oy + M.footY + 1 + Z.GAP
     local hk = M.hintsMs and math.min(1, (now - M.hintsMs) / HINT_MS) or 1
-    if not T.animOn() then hk = 1 end
+    if not T.animOn("anim.rmenu") then hk = 1 end
     if hk < 1 and before.lmb then
-        ui:setStencilRect(ox, ky - 2, W, Z.KH + 4)
+        T.clip(ui, ox, ky - 2, W, Z.KH + 4)
         if hk < 0.5 then
             local e = ease(hk * 2)
             drawHints(ui, ox + Z.L, ky - math.floor(e * 3 + 0.5), before, (1 - e) * a)
@@ -1227,7 +1227,7 @@ local function draw(ui, now)
             local e = ease(hk * 2 - 1)
             drawHints(ui, ox + Z.L, ky + math.floor((1 - e) * 4 + 0.5), shown, e * a)
         end
-        ui:clearStencilRect()
+        T.unclip(ui)
     else
         drawHints(ui, ox + Z.L, ky, shown, a)
     end
@@ -1276,7 +1276,7 @@ function M.frame(ui)
         state = M.state
     end
     if state == "fold" then
-        local t = math.min(1, T.anim((now - M.foldMs) / FOLD_MS))
+        local t = math.min(1, T.anim((now - M.foldMs) / FOLD_MS, "anim.rmenu"))
         local k = (1 - t) * (1 - t)
         if k > 0.01 and M.H then foldPlate(ui, k) end
         if t >= 1 then M.state = nil end
@@ -1309,7 +1309,7 @@ function M.frame(ui)
     chooseHints(now)
     layout(dt)
     -- the highlight follows the row, the scroll keeps it in sight
-    local k = T.animOn() and (1 - math.exp(-dt / 38)) or 1
+    local k = T.animOn("anim.rmenu") and (1 - math.exp(-dt / 38)) or 1
     local r0 = M.current()
     if r0 then
         local target = M.scroll
@@ -1327,14 +1327,101 @@ function M.frame(ui)
         M.hiA = M.hiA + (1 - M.hiA) * k
     end
     -- opening: the empty plate unfolds, then what is in it shows
-    local ut = T.anim((now - M.openMs) / UNFOLD_MS)
+    local ut = T.anim((now - M.openMs) / UNFOLD_MS, "anim.rmenu")
     if ut < 1 then
         foldPlate(ui, 1 - (1 - ut) * (1 - ut))
         return
     end
-    M.alpha = T.animOn() and math.min(1, (now - M.openMs - UNFOLD_MS) / SHOW_MS) or 1
+    M.alpha = T.animOn("anim.rmenu") and math.min(1, (now - M.openMs - UNFOLD_MS) / SHOW_MS) or 1
     draw(ui, now)
     if M.alpha < 1 then foldPlate(ui, 1, 1 - M.alpha) end
+end
+
+-- Settings preview, 2026-11-23. Read and draw the menu on a detached fixture.
+-- No catch layer, actions, events, or global open/close notification are used.
+local function previewRows(st, now, cell)
+    sizes(cell)
+    if not st.ready or st.previewCell ~= cell then
+        st.rows, st.sel = {}, 1
+        if not M.build(st.player, false) then return false end
+        if st.previewMagazines then
+            local n = 0
+            for _, row in ipairs(st.rows) do
+                if row.kind == "swap" or row.kind == "insert" then
+                    n = n + 1
+                    st.rows[n] = row
+                end
+            end
+            if n == 0 then return false end
+            for i = #st.rows, n + 1, -1 do st.rows[i] = nil end
+            st.strip = nil
+            fitRows()
+        end
+        st.scroll, st.hiY, st.hiH, st.hiA = 0, 0, 0, 0
+        st.lastMs, st.ready, st.previewCell = now, true, cell
+    end
+    return true
+end
+
+local function previewPaint(ui, st, x, y, w, h, now, t)
+    local cell
+    if st.previewMagazines then
+        cell = math.min(T.cell, math.floor(48 * (w - 12) / 370), math.floor(48 * (h - 12) / 224))
+        if cell < 18 then return end
+    end
+    if not previewRows(st, now, cell) then return end
+    local selected = st.moduleSelection or (t >= 3.2 and 2 or t >= 2.5 and 3 or t >= 1.8 and 2 or 1)
+    M.sel = math.min(#M.rows, selected)
+    local dt = math.max(1, math.min(100, now - st.lastMs))
+    st.lastMs = now
+    chooseHints(now)
+    layout(dt)
+    if st.previewMagazines and (M.W + 8 > w or M.H + 8 > h) then return end
+    M.ox, M.oy = x + math.floor((w - M.W) / 2), y + math.floor((h - M.H) / 2)
+    local r = M.current()
+    if r then
+        local k = T.animOn("anim.rmenu") and (1 - math.exp(-dt / 38)) or 1
+        if M.hiA < 0.05 then M.hiY, M.hiH = r.y, r.h end
+        M.hiY, M.hiH = M.hiY + (r.y - M.hiY) * k, M.hiH + (r.h - M.hiH) * k
+        M.hiA = M.hiA + (1 - M.hiA) * k
+        local target = math.max(0, math.min(M.total - M.viewH, r.y + r.h - M.viewH))
+        M.scroll = M.scroll + (target - M.scroll) * k
+    end
+    local openAt, closeAt = st.previewOpen or 0.4, st.previewClose or 4.4
+    if t >= closeAt then
+        local progress = math.min(1, T.anim(((t - closeAt) * 1000) / FOLD_MS, "anim.rmenu"))
+        if progress < 1 then foldPlate(ui, (1 - progress) ^ 2) end
+        return
+    end
+    local opened = (t - openAt) * 1000
+    local progress = T.anim(opened / UNFOLD_MS, "anim.rmenu")
+    if progress < 1 then foldPlate(ui, 1 - (1 - progress) ^ 2) return end
+    M.alpha = T.animOn("anim.rmenu") and math.min(1, (opened - UNFOLD_MS) / SHOW_MS) or 1
+    draw(ui, now)
+    if M.alpha < 1 then foldPlate(ui, 1, 1 - M.alpha) end
+end
+
+function M.preview(ui, state, player, x, y, w, h, now, t)
+    local st = state.rmenu
+    if not st then
+        st = {player = player, shown = {}, before = {}, strips = {}}
+        for key, value in pairs(M) do
+            if type(value) == "function" then st[key] = value end
+        end
+        state.rmenu = st
+    end
+    st.moduleSelection = state.moduleSelection
+    st.previewOpen, st.previewClose = state.previewOpen, state.previewClose
+    st.previewMagazines = state.previewMagazines
+    local live, liveShown, liveBefore, liveStrips, liveSizes = M, shown, before, strips, Z
+    if st.previewMagazines then
+        st.sizes = st.sizes or {}
+        Z = st.sizes
+    end
+    M, shown, before, strips = st, st.shown, st.before, st.strips
+    local ok, err = pcall(previewPaint, ui, st, x, y, w, h, now, t)
+    M, shown, before, strips, Z = live, liveShown, liveBefore, liveStrips, liveSizes
+    if not ok then error(err) end
 end
 
 -- The element it is drawn on: 0 x 0 at the screen's corner - never takes a click.

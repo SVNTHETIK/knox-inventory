@@ -10,23 +10,30 @@ function getTimestampMs() return clock end
 function getText(key, ...) return key .. " " .. key end
 SCREEN = {w = 1920, h = 1080}
 local core = {getScreenWidth = function() return SCREEN.w end, getScreenHeight = function() return SCREEN.h end,
+              isCelsius = function() return true end,
               getOptionFontSizeReal = function() return 1 end, DelayResetLua = function() end,
               getOptionLanguageName = function() return "EN" end}
 function getCore() return core end
+-- (the main menu's recordings off: the see-through pictures draw its still picture - settings_v2, 2026-11-17)
+Core = {getInstance = function() return {getOptionDoVideoEffects = function() return false end} end}
 function getPlayer() return PLAYER end
 PLAYER = {isDead = function() return false end, getPlayerNum = function() return 0 end}
 function getSpecificPlayer() return PLAYER end
 function getFileReader() return nil end
-function getFileWriter() return {write = function() end, close = function() end} end
+function getFileWriter() return {write = function() end, writeln = function() end, close = function() end} end
 function getSoundManager() return {playUISound = function() end} end
 function getTexture() return nil end
+function getItemNameFromFullType(name) return name end
 function isClient() return false end
 function isServer() return false end
 MOUSE = {down = {}}
 function isMouseButtonDown(b) return MOUSE.down[b] == true end
+-- (the screen's mouse: a click in the window's head starts moving it, KnoxWindowDrag)
+function getMouseX() return 0 end
+function getMouseY() return 0 end
 function isKeyDown() return false end
 Keyboard = {KEY_ESCAPE = 1, KEY_DELETE = 211, KEY_BACK = 14, KEY_LSHIFT = 42, KEY_RSHIFT = 54,
-            KEY_LCONTROL = 29, KEY_RCONTROL = 157, KEY_LMENU = 56, KEY_RMENU = 184, KEY_TAB = 15}
+            KEY_LCONTROL = 29, KEY_RCONTROL = 157, KEY_LMENU = 56, KEY_RMENU = 184, KEY_TAB = 15, KEY_M = 50}
 setmetatable(Keyboard, {__index = function() return 0 end})
 Translator = {getLanguage = function() return {name = function() return "EN" end} end}
 
@@ -91,14 +98,40 @@ function ISPanel:drawTextureScaled() end
 function ISPanel:drawText() DRAWN = DRAWN + 1 end
 function ISPanel:setStencilRect() self.stencils = self.stencils + 1 end
 function ISPanel:clearStencilRect() self.stencils = self.stencils - 1 end
-function ISPanel:addToUIManager() end
-function ISPanel:removeFromUIManager() end
-function ISPanel:setAlwaysOnTop() end
+function ISPanel:repaintStencilRect() end
+function ISPanel:addToUIManager() self.inUIManager = true end
+function ISPanel:removeFromUIManager() self.inUIManager = false end
+function ISPanel:setAlwaysOnTop(v) self.alwaysOnTop = v end
 function ISPanel:setVisible(v) self.visible = v end
 function ISPanel:getIsVisible() return self.visible ~= false end
 function ISPanel:setWantKeyEvents() end
-function ISPanel:addChild() end
+function ISPanel:setWantMouseEvents() end
+function ISPanel:addChild(child) child.parent = self end
+function ISPanel:removeChild(child) child.parent = nil end
 function ISPanel:bringToTop() end
+ISUI3DScene = ISPanel:derive("ISUI3DScene")
+function ISUI3DScene:derive(name)
+    local c = ISPanel:derive(name)
+    c.new = ISPanel.new
+    c.setView = function(self, mode) self.viewMode = mode end
+    c.instantiate = function(self)
+        self.commands = {}
+        local cmd = self.commands
+        self.javaObject = {
+            fromLua1 = function(_, key, value)
+                cmd[key] = value
+                if key == "getObjectScale" or key == "getObjectTranslation" then
+                    return {set = function(_, x, y, z) cmd[key] = {x, y, z} end}
+                end
+            end,
+            fromLua2 = function(_, key, x, y) cmd[key] = {x, y} end,
+            fromLua3 = function(_, key, x, y, z) cmd[key] = {x, y, z} end,
+        }
+    end
+    return c
+end
 ISButton = ISPanel
+ISUIElement = ISPanel
 MainScreen = {}
+UIManager = {isModalVisible = function() return false end}
 KnoxGrid = {}

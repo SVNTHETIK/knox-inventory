@@ -123,6 +123,7 @@ local function keyBusy()
 end
 
 local function onKeyPressed(key)
+    if KnoxSettings and KnoxSettings.instance then return end
     local game = getCore():isKey(KeybindId.TOGGLE_INVENTORY, key)
     -- Knox's own key (KnoxControls "toggle", Tab unless the player set another)
     local own = KnoxControls ~= nil and KnoxControls.isKey("toggle", key) and not game

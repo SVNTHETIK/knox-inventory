@@ -733,7 +733,7 @@ local function stepSnow(w, h, s)
     end
     local now = getTimestampMs()
     if S.ms == now then return end
-    local dt = T.animOn() and math.max(0, math.min(100, now - S.ms)) / 1000 or 0
+    local dt = T.animOn("anim.news") and math.max(0, math.min(100, now - S.ms)) / 1000 or 0
     S.ms = now
     local t = now / 1000
     local g = 0.55 + 0.3 * math.sin(t * 0.37) + 0.15 * math.sin(t * 1.13 + 1)

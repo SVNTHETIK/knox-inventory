@@ -149,4 +149,32 @@ do
     check("chest rig: it lies in the rows under it", L.overflow[1] and L.overflow[1].y >= L.baseRows, "inside")
 end
 
+do
+    local inv = bagOf("Base.Bag_DuffelBag", 15).inv
+    inv:add(thing("T.Can", 1, 1, "food"))
+    inv:add(thing("T.Book", 2, 2, "info"))
+    local settings = KnoxTheme.settings
+    local saved = settings["order.cats"]
+    settings["order.cats"] = "food,info"
+    local layout = G.build(inv, naked)
+    local unchanged = O.previewSort(layout, "zones")
+    local proposed = O.previewSort(layout, "zones", {"info", "food"})
+    check("category preview uses the provisional order", proposed.placed[1].item.ft == "T.Book"
+        and unchanged.placed[1].item.ft == "T.Can")
+    check("hovering over a new category position does not save it", settings["order.cats"] == "food,info")
+
+    settings["order.cats"] = "info,food"
+    O.sort({layout = layout, container = inv, markDirty = function() end}, "zones")
+    local actual = G.build(inv, naked)
+    local expected = {}
+    for _, e in ipairs(proposed.placed) do expected[e.item] = e end
+    local equal = #actual.placed == #proposed.placed
+    for _, e in ipairs(actual.placed) do
+        local p = expected[e.item]
+        equal = equal and p and p.x == e.x and p.y == e.y and p.r == e.r
+    end
+    check("category preview matches real sort positions and rotation", equal)
+    settings["order.cats"] = saved
+end
+
 print(string.format("DONE pass=%d fail=%d", pass, fail))

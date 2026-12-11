@@ -598,7 +598,7 @@ run("news demo: fridge", function()
     check("taken", demoCount(d) < n0, demoCount(d) .. " of " .. n0)
     check("busy while taking or done", not d.broken)
     -- the crosshair: look away (the plate folds) and back
-    local Z = P.Z
+    local Z = d.st.metrics
     local cy = math.floor(Z.GAP + Z.PH_SUB / 2 + 0.5) + Z.ROW
     d:onMouseDown(d.cx, cy)
     check("away", d.away == true)
@@ -607,6 +607,16 @@ run("news demo: fridge", function()
     check("back", d.away == false)
     demoFrames(d, 30)
     check("still fine", not d.broken and d.st.visible == true)
+end)
+
+run("settings demo: fitting does not resize the live panel", function()
+    local liveMetrics, liveDirty = P.Z, P.dirty
+    local d = P.newsDemo(HOST, "settings-fit", "cupboard")
+    local w, h = d:demoSize(420, 210)
+    check("fits both dimensions", w <= 420 and h <= 210)
+    demoFrames(d, 100)
+    check("keeps fitted dimensions while painting", not d.broken and d.st.metrics.cell < liveMetrics.cell)
+    check("live metrics and dirty flag restored", P.Z == liveMetrics and P.dirty == liveDirty)
 end)
 
 run("news demo: cupboard, the bag looked into and taken", function()

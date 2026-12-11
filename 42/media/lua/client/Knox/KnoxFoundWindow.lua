@@ -130,14 +130,14 @@ local SLIDE_MS = 90          -- groups sliding to their new places (the time con
 
 --- Gather what is found, now, and lay it out.
 function W:rebuild()
-    local q = KnoxGridView.query()
+    local q = self.previewSources and self.previewQuery or KnoxGridView.query()
     local player = self:player()
     local now = getTimestampMs()
     self.builtMs = now
     self.query = q
     local fresh = {}
-    if q and player then
-        for _, src in ipairs(sources(self.screen, player)) do
+    if q and (player or self.previewSources) then
+        for _, src in ipairs(self.previewSources or sources(self.screen, player)) do
             local L = KnoxGrid.build(src.container, player)
             local tiles = {}
             for _, e in ipairs(L.placed) do
@@ -230,7 +230,7 @@ function W:animate()
     local now = getTimestampMs()
     local dt = math.min(100, now - (self.animMs or now))
     self.animMs = now
-    local fade = T.animOn and not T.animOn() and 1 or math.min(1, dt / FADE_MS)
+    local fade = T.animOn and not T.animOn("anim.found") and 1 or math.min(1, dt / FADE_MS)
     local keep = {}
     local y = 0
     for _, g in ipairs(self.groups) do
@@ -243,7 +243,7 @@ function W:animate()
             table.insert(keep, g)
             g.target = y
             if g.y == nil then g.y = y end
-            local k = (T.animOn and not T.animOn()) and 1 or math.min(1, dt / SLIDE_MS)
+            local k = (T.animOn and not T.animOn("anim.found")) and 1 or math.min(1, dt / SLIDE_MS)
             g.y = g.y + (y - g.y) * k
             if math.abs(y - g.y) < 0.5 then g.y = y end
             -- (a group going takes less and less room)
@@ -253,7 +253,7 @@ function W:animate()
     end
     self.groups = keep
     self.contentH = y
-    local maxH = self.screen:getHeight() - self:getY() - T.cell
+    local maxH = self.previewMaxH or self.screen:getHeight() - self:getY() - T.cell
     local h = m.headerH + T.pad + math.max(T.cell, math.floor(y + 0.5))
     self:setWidth(m.w)
     self:setHeight(math.max(m.headerH + T.cell, math.min(h, maxH)))
@@ -395,10 +395,11 @@ local function drawTile(ui, e, r, hover, a)
     end
 end
 function W:prerender()
-    local q = KnoxGridView.query()
+    self.knoxAnimKey = "anim.found"
+    local q = self.previewSources and self.previewQuery or KnoxGridView.query()
     -- the search emptied: it folds back into its button
-    if not q and not self.foldMs then self:close() end
-    local br = self.screen.foundRect and self.screen:foundRect()
+    if not q and not self.previewSources and not self.foldMs then self:close() end
+    local br = self.previewAnchor or (self.screen.foundRect and self.screen:foundRect())
     local sx = br and (self.screen:getAbsoluteX() + br[1])
     local sy = br and (self.screen:getAbsoluteY() + br[2])
     if self.foldMs then
@@ -436,7 +437,8 @@ function W:prerender()
     -- (a pixel inside the buttons' height above and below: a solid plate looks
     -- taller than a framed button of the same size)
     local px = T.countPlate(self, self.totalPlate, tostring(self.total), tr[1] - T.barMargin(m.headH), m.frame, m.headH, self.total > 0, 1)
-    local title = T.upper(getText("IGUI_Knox_FoundTitle", self.screen.searchBox and self.screen.searchBox:getText() or ""))
+    local term = self.previewQuery or (self.screen.searchBox and self.screen.searchBox:getText()) or ""
+    local title = T.upper(getText("IGUI_Knox_FoundTitle", term))
     -- (from where the groups' names start)
     -- (in the header's band under the frame, in the tabs' bigger capitals)
     T.inkLeft(self, T.fit(title, T.fontTab, px - T.pad - 8 - 12), T.pad + 8, m.frame, m.headH, T.color.text, T.fontTab)
@@ -476,7 +478,7 @@ function W:prerender()
             -- just come: it drops into its cell from a little above, fading in
             local came = g.arrive and g.arrive[e.item]
             if came then
-                local t = T.anim(math.min(1, (now - came) / SETTLE_MS))
+                local t = T.anim(math.min(1, (now - came) / SETTLE_MS), "anim.found")
                 if t >= 1 then
                     g.arrive[e.item] = nil
                 else
@@ -492,7 +494,7 @@ function W:prerender()
         -- gone from it: fading out where it lay
         local stay = {}
         for _, l in ipairs(g.leaving or {}) do
-            local t = T.anim(math.min(1, (now - l.ms) / FADE_MS))
+            local t = T.anim(math.min(1, (now - l.ms) / FADE_MS), "anim.found")
             if t < 1 then
                 local k = (1 - t) * (1 - t)
                 drawTile(self, l.e, self:tileRect(g, l.e), false, ga * k)
@@ -500,7 +502,10 @@ function W:prerender()
             end
         end
         g.leaving = stay
-        if g.src.mine then
+        if self.previewSources then
+            local edge = g.src.mine and T.color.accent or T.color.tileEdge
+            T.tileFrame(self, gx - 2, gy - 2, gw + 4, gh + 4, edge, ga, 3)
+        elseif g.src.mine then
             T.tileFrame(self, gx, gy, gw, gh, T.color.accent, ga)
         else
             T.border(self, gx, gy, gw, gh, T.color.tileEdge, ga)
@@ -747,6 +752,20 @@ function W:close()
         w:setVisible(false)
         w.screen:removeChild(w)
     end)
+end
+
+-- Settings demo, 2026-11-23: the real grouping and result window over
+-- a fixture with its own detached containers and search term.
+function W.newPreview(host, fixture, query)
+    local w = W:new(host, 0)
+    w.previewSources, w.previewQuery = fixture, query
+    w.player = function() return nil end
+    w:initialise()
+    w:instantiate()
+    w:rebuild()
+    w:animate()
+    host:addChild(w)
+    return w
 end
 
 --- Open the window under the button, or close it when it is open.

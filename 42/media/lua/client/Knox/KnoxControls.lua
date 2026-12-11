@@ -14,6 +14,7 @@
 
 require "Knox/KnoxTheme"
 
+local previousStamp = KnoxControls and KnoxControls.stamp
 KnoxControls = {}
 local C = KnoxControls
 local T = KnoxTheme
@@ -86,7 +87,7 @@ end
 function C.changed()
     C.stamp = (C.stamp or 0) + 1
 end
-C.stamp = 0
+C.stamp = previousStamp and previousStamp + 1 or 0
 
 function C.isDefault()
     for _, a in ipairs(C.ACTIONS) do

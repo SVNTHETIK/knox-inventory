@@ -57,8 +57,13 @@ public class KnoxUiFade {
      */
     @LuaMethod(name = "knoxMenuWatermark", global = true)
     public static void knoxMenuWatermark(boolean hidden) {
+        knoxMenuWatermarkOpacity(hidden ? 0 : 1);
+    }
+
+    @LuaMethod(name = "knoxMenuWatermarkOpacity", global = true)
+    public static void knoxMenuWatermarkOpacity(double opacity) {
         try {
-            Watermark.setAlpha(hidden ? 0f : WATERMARK_ALPHA);
+            Watermark.setAlpha((float) Math.max(0, Math.min(1, opacity)) * WATERMARK_ALPHA);
         } catch (LinkageError e) {
             // (as it was)
         }
@@ -85,6 +90,13 @@ public class KnoxUiFade {
         return a * alpha;
     }
 
+    /** Apply the active UI opacity scopes once at the sprite's submission point. */
+    public static float opacity(float a) {
+        if (alpha < 1f && !skip) a = scaled(a);
+        if (part < 1f) a *= part;
+        return a;
+    }
+
     // The ways the UI and its text are drawn (UIElement's Draw*, AngelCodeFont):
     // each names its parameters, so the patcher takes that one overload; the
     // alpha is the 9th parameter in all of them. Outside a fade they cost a look
@@ -100,8 +112,7 @@ public class KnoxUiFade {
                                  @Patch.Argument(value = 8, readOnly = false) float a,
                                  @Patch.Argument(9) Consumer<TextureDraw> c) {
             if (KnoxDrawList.counting) KnoxDrawList.sprites++;
-            if (KnoxUiFade.alpha < 1f && !KnoxUiFade.skip) a = KnoxUiFade.scaled(a);
-            if (KnoxUiFade.part < 1f) a *= KnoxUiFade.part;
+            a = KnoxUiFade.opacity(a);
         }
     }
 
@@ -114,8 +125,7 @@ public class KnoxUiFade {
                                  @Patch.Argument(value = 8, readOnly = false) float a,
                                  @Patch.Argument(9) Consumer<TextureDraw> c) {
             if (KnoxDrawList.counting) KnoxDrawList.sprites++;
-            if (KnoxUiFade.alpha < 1f && !KnoxUiFade.skip) a = KnoxUiFade.scaled(a);
-            if (KnoxUiFade.part < 1f) a *= KnoxUiFade.part;
+            a = KnoxUiFade.opacity(a);
         }
     }
 
@@ -130,8 +140,7 @@ public class KnoxUiFade {
                                  @Patch.Argument(12) float v2, @Patch.Argument(13) float u3, @Patch.Argument(14) float v3,
                                  @Patch.Argument(15) float u4, @Patch.Argument(16) float v4) {
             if (KnoxDrawList.counting) KnoxDrawList.sprites++;
-            if (KnoxUiFade.alpha < 1f && !KnoxUiFade.skip) a = KnoxUiFade.scaled(a);
-            if (KnoxUiFade.part < 1f) a *= KnoxUiFade.part;
+            a = KnoxUiFade.opacity(a);
         }
     }
 }

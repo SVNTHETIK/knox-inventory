@@ -473,6 +473,7 @@ function D:layout()
     local s = math.max(0.6, T.cell / 48 * SCALE)
     local body = self.body
     -- (a demo no wider than the news' column it stands in: smaller as a whole)
+    if self.demo and self.previewScale then s = self.previewScale end
     if self.maxW then s = math.min(s, self.maxW / body.W) end
     local digits = digitsReady()
     if s ~= self.s or self.fontsJava ~= T.javaFonts or self.fontsDigits ~= digits or body ~= self.laidBody then
@@ -705,7 +706,7 @@ end
 
 --- On a spring toward its target (a little overshoot, then still).
 local function spring(n, target, dt, k, damp)
-    if not T.animOn() then n.x, n.v = target, 0 return end
+    if not T.animOn("anim.needles") then n.x, n.v = target, 0 return end
     local steps = dt > 0.02 and 3 or 1
     local h = dt / steps
     for _ = 1, steps do
@@ -717,7 +718,7 @@ end
 
 --- A value easing toward target at `rate` per second (exponential).
 local function ease(cur, target, rate, dt)
-    if not T.animOn() then return target end
+    if not T.animOn("anim.needles") then return target end
     local k = 1 - math.exp(-rate * dt)
     return cur + (target - cur) * k
 end
@@ -752,7 +753,7 @@ function D:move(st, now, dt)
     local keyShown = st.keyIn and not st.hot
     if keyShown then
         self.keyVis = ease(self.keyVis, 1, 16, dt)
-    elseif math.abs(self.keyAng - KEY_OFF) < 8 or not T.animOn() then
+    elseif math.abs(self.keyAng - KEY_OFF) < 8 or not T.animOn("anim.start") then
         self.keyVis = ease(self.keyVis, 0, 14, dt)
     end
     local angT = KEY_OFF
@@ -766,7 +767,7 @@ function D:move(st, now, dt)
     self.keyAng, self.keyVel = kn.x, kn.v
     -- hot-wired: the ends touch while it cranks, twisted together while it runs
     self.wires = ease(self.wires, (st.hot and (st.starting or st.running)) and 1 or 0, 10, dt)
-    if st.hot and st.starting and not st.running and now >= (self.sparkAt or 0) and T.animOn() then
+    if st.hot and st.starting and not st.running and now >= (self.sparkAt or 0) and T.animOn("anim.start") then
         self.sparkAt = now + 60 + ZombRand(70)
         self:spawnSparks(now)
     end
@@ -781,10 +782,10 @@ function D:move(st, now, dt)
     self.disp = ease(self.disp, st.rLive and 1 or 0, 10, dt)
     self.tapeK = ease(self.tapeK, st.tape and 1 or 0, 9, dt)
     self.tapeVis = ease(self.tapeVis, (st.tape or self.tapeOut) and 1 or 0, 12, dt)
-    if st.playing and st.tape and T.animOn() then self.reel = (self.reel + dt * 200) % 360 end
+    if st.playing and st.tape and T.animOn("anim.radio") then self.reel = (self.reel + dt * 200) % 360 end
     -- the lamps and LEDs fade to their colours; the bulb check lights them in turn
     local C = T.color
-    local k = T.animOn() and (1 - math.exp(-dt * 14)) or 1
+    local k = T.animOn("anim.radio") and (1 - math.exp(-dt * 14)) or 1
     for i, id in ipairs(CHECKED) do
         local out = self.lampT
         local level, pulse = self:lampState(id, st, out)
@@ -794,7 +795,7 @@ function D:move(st, now, dt)
             out.r, out.g, out.b = C.accent.r, C.accent.g, C.accent.b
             level, pulse = 1, false
         end
-        if pulse and T.animOn() then level = level * (0.55 + 0.45 * (0.5 + 0.5 * math.cos(now / 1000 * math.pi * 2 * 1.25))) end
+        if pulse and T.animOn("anim.blink") then level = level * (0.55 + 0.45 * (0.5 + 0.5 * math.cos(now / 1000 * math.pi * 2 * 1.25))) end
         cur.r = cur.r + (out.r - cur.r) * k
         cur.g = cur.g + (out.g - cur.g) * k
         cur.b = cur.b + (out.b - cur.b) * k
@@ -952,6 +953,14 @@ function D:draw(st, now, dt)
         local x, y, w, hh = snap(s, p[1], p[2], p[3], p[4])
         T.rect(self, x, y, w, hh, C.header, a)
         T.tileFrame(self, x, y, w, hh, p[5] and C.tileEdge or C.border, a)
+    end
+    if self.demo and (self.previewScene == "anim.start" or self.previewScene == "anim.start.wires") then
+        self:drawColumn(st, now, dt, a)
+        return
+    end
+    if self.demo and (self.previewScene == "anim.needles" or self.previewScene == "anim.blink") then
+        self:drawCluster(st, now, a)
+        return
     end
     self:drawSwitches(st, now, a)
     self:drawCluster(st, now, a)
@@ -1215,7 +1224,8 @@ function D:drawCluster(st, now, a)
         local n = self.needles[d.id]
         local deg = d.spec.start - d.spec.sweep * clamp(n.x, -0.02, 1.05)
         local fuel = d.spec == FUEL
-        needle(self, d.px, d.py, deg, d.pr * (fuel and 0.8 or 0.86), d.pr * 0.2, math.max(1.6, d.pr * 0.045), cc.amber, a, 0.25 + 0.45 * lit * math.max(0.4, glow))
+        local length = fuel and (self.previewScene == "anim.blink" and 0.4 or 0.8) or 0.86
+        needle(self, d.px, d.py, deg, d.pr * length, d.pr * 0.2, math.max(1.6, d.pr * 0.045), cc.amber, a, 0.25 + 0.45 * lit * math.max(0.4, glow))
         local hr = math.max(4, d.pr * (fuel and 0.17 or 0.14))
         pic(self, "soft", d.px - hr * 1.4, d.py - hr * 1.1, hr * 2.8, hr * 2.8, BLACK, 0.6 * a)
         disc(self, d.px, d.py, hr, C.cell, a)
@@ -1313,9 +1323,10 @@ function D:drawPump(st, cx, cy, r, now, a)
     local pc, pl = self.cc.scale, 0
     if low then
         pc = st.fuelPct < 5 and C.bad or C.warn
-        pl = (st.fuelPct < 5 and T.animOn()) and (0.55 + 0.45 * (0.5 + 0.5 * math.cos(now / 1000 * math.pi * 2 * 1.25))) or 1
+        pl = (st.fuelPct < 5 and T.animOn("anim.blink")) and (0.55 + 0.45 * (0.5 + 0.5 * math.cos(now / 1000 * math.pi * 2 * 1.25))) or 1
         pl = pl * (self.fl or 1)
-        pic(self, "soft", cx - is, pcy - is, is * 2, is * 2, pc, 0.3 * pl * a)
+        local halo = self.previewScene == "anim.blink" and 0.42 or 0.3
+        pic(self, "soft", cx - is, pcy - is, is * 2, is * 2, pc, halo * pl * a)
     end
     local glyphW = is * 25 / 40
     local tw, th, gap = 5 * s, 3.5 * s, 3.5 * s
@@ -1364,7 +1375,7 @@ function D:drawColumn(st, now, dt, a)
     if self.keyVis > 0.01 then
         local kv = self.keyVis
         local size = U(88) * g.r / 31 * (1 + 0.3 * (1 - kv))
-        local shiver = (st.starting and not st.running and T.animOn()) and ZombRandFloat(-1.2, 1.2) or 0
+        local shiver = (st.starting and not st.running and T.animOn("anim.start")) and ZombRandFloat(-1.2, 1.2) or 0
         local ang = self.keyAng + shiver
         local blade = mixTo(self.cc.b, C.accent, C.ink, 0.22)
         local so = math.max(1, U(1.5))
@@ -1507,7 +1518,9 @@ function D:drawRadio(st, now, a)
         self:segs(st.vol * 30, 4, 0, xr, fy, fh, ka, k)
     elseif st.tape then
         self:label(self.txt.tape, lx, ly1, U(40), lh, VFD, fs, ka, "left")
-        local blink = (st.playing and T.animOn() and math.floor(now / 500) % 2 == 1) and 0.55 or 1
+        local blinkOn = self.previewBlink
+        if blinkOn == nil then blinkOn = T.animOn("anim.blink") end
+        local blink = (st.playing and blinkOn and math.floor(now / 500) % 2 == 1) and 0.55 or 1
         -- (the play sign half way between the legends on the left and the figures'
         -- places - next to the legends it looked stuck to them, the author 2026-10-21)
         local left = lx + math.max(T.measure(fs, self.txt.tape), U(26))
@@ -1531,7 +1544,7 @@ function D:drawRadio(st, now, a)
         end
         self:label(self.txt.fm, lx, ly1, U(30), lh, VFD, fs, ka, "left")
         if seeking then
-            local on = (not T.animOn()) or math.floor(now / 150) % 2 == 0
+            local on = (not T.animOn("anim.blink")) or math.floor(now / 150) % 2 == 0
             self:label(self.txt.seek, lx, ly2, U(30), lh, VFD, fs, ka * (on and 1 or 0.3), "left")
         elseif st.preset > 0 then
             self:label(PRESET_P[st.preset], lx, ly2, U(20), lh, VFD, fs, ka, "left")
@@ -1573,7 +1586,8 @@ function D:drawRadio(st, now, a)
             -- (both reels the same distance in from the window's edges)
             local rcx = j == 1 and wx + rd or wx + ww - rd
             local rr = math.floor(U(3.8) + 0.5)
-            turned(self, sized("reel", rr * 2), rcx, wy + wh / 2, rr * 2, rr * 2, self.reel * (j == 1 and 1.15 or 1), C.dim, a * tk)
+            local ratio = j == 1 and self.previewBlink == nil and 1.15 or 1
+            turned(self, sized("reel", rr * 2), rcx, wy + wh / 2, rr * 2, rr * 2, self.reel * ratio, C.dim, a * tk)
         end
     end
     shade(self, wx, wy, ww, wh, 0.3 * a, true)
@@ -2284,6 +2298,35 @@ function D:unclip()
     end
 end
 
+-- The settings showcase supplies its own timeline to the real instrument renderer.
+local function applyShowcase(d, st, now)
+    local scene = d.previewScene
+    if scene == "anim.needles" then
+        d.needles.tach.x, d.needles.speed.x, d.needles.fuel.x = d.previewTach, d.previewSpeed, d.previewFuel
+        st.kmh = d.previewSpeed * SPEED_MAX
+        st.gear = st.kmh < 3 and "N" or GEARS[2 + math.max(1, math.ceil(d.previewSpeed * 5))]
+        st.power, st.running = true, true
+        d.lit = 1
+    elseif scene == "anim.blink" then
+        d.needles.fuel.x = 0.03
+        st.gas, st.power, st.keyIn, st.fuelPct, st.side = true, true, true, 3, nil
+        d.lit = 1
+    elseif scene == "anim.start" then
+        local t = d.previewTime
+        st.starting = t >= 0.55 and t < 1.09
+        st.power = t >= 0.43 and t < 2.66
+        if not d.previewAnimated then st.starting = false end
+        d.keyVis, d.keyAng = 1, d.previewKeyAngle
+    elseif scene == "anim.start.wires" then
+        d.wires = d.previewWires
+        local t = d.previewTime
+        if d.previewAnimated and t >= 1.73 and t < 2.38 and now >= (d.sparkAt or 0) then
+            d.sparkAt = now + 90
+            d:spawnSparks(now)
+        end
+    end
+end
+
 --- A demo's frame: as the real panel's, where its window put it, clipped to its view.
 function D:demoFrame(now, dt)
     if self.broken or now - (self.placedAt or 0) > 150 then
@@ -2296,8 +2339,11 @@ function D:demoFrame(now, dt)
     self:setStencilRect(c[1], c[2], c[3], c[4])
     local ok, err = pcall(function()
         local st = self:read(now)
-        self:move(st, now, dt)
+        if self.previewScene then applyShowcase(self, st, now)
+        else self:move(st, now, dt) end
         self:draw(st, now, dt)
+        local r = self.previewOutline
+        if r then T.tileFrame(self, r[1], r[2], r[3], r[4], T.color.tileEdge, 1, 3) end
     end)
     self:clearStencilRect()
     if not ok then
@@ -2379,6 +2425,52 @@ if not ISVehicleDashboard.knoxHooked then
         self:removeFromUIManager()
         if vehicle then D.show(self, vehicle) else D.hideFor(self) end
     end
+end
+
+-- The radio alone, for a picture (the settings' card "Музыка в сетевой игре" - KnoxSettingsPics, settings_v2, the
+-- author 2026-11-17): this very drawing of the head unit, playing a tape, on another window - not a panel of its own
+-- (nothing added to the screen), its own knobs, reels and words.
+function D.radioPicture(vol, track)
+    local o = setmetatable({}, {__index = D})
+    o.lr, o.lo = {0, 0, 0, 0}, {align = "centre"}
+    o.cc = {paint = {}, scale = {}, legend = {}, amber = {}, a = {}, b = {}, c = {}}
+    o.body = {radio = {0, 0}}
+    o.press = {}
+    o.volKnob, o.tuneKnob = {x = vol or 30, v = 0}, {x = 40, v = 0}
+    o.disp, o.fl, o.tapeK, o.tapeVis, o.reel = 1, 1, 1, 1, 0
+    o.volAt, o.seekAt, o.noTapeAt = -1e9, -1e9, -1e9
+    o.tapeOut = false
+    o:texts()
+    o.st = {rHas = true, rOn = true, rLive = true, tape = true, playing = true, at = track or 1, mix = false, rpt = "off",
+        vol = 0, preset = 0, freq = 91200}
+    return o
+end
+
+--- A radio picture drawn on `ui` (its window), its corner at x, y of it, s pixels a unit; now in ms, reel its reels'
+--- turn (degrees).
+function D:radioOn(ui, x, y, s, now, reel, blink)
+    self.javaObject = ui.javaObject
+    if s ~= self.s then
+        self.s = s
+        self.fCap = knoxFont("head", math.max(10, 8.5 * s), UIFont.Small)
+        self.fSmall = knoxFont("head", math.max(10, 7.4 * s), UIFont.Small)
+        self.fBtn = digitFont("title", math.max(10, 8.5 * s), UIFont.Small)
+    end
+    self.body.radio[1], self.body.radio[2] = x / s, y / s
+    self.reel, self.previewBlink = reel or 0, blink
+    local C = T.color
+    mixTo(self.cc.a, C.tileEdge, C.dim, 0.75)
+    mixTo(self.cc.legend, self.cc.a, C.dim, 0)
+    self:drawRadio(self.st, now, 1)
+end
+
+-- The settings picture shows the same cassette reels beside the head unit, at a readable size.
+function D:radioReelsPicture(ui, x, y, scale, turn)
+    local side = math.floor(32.5 * scale + 0.5)
+    local offset = math.floor(37.5 * scale + 0.5)
+    local reel = sized("reel", side)
+    turned(ui, reel, x - offset, y, side, side, turn, T.color.dim, 1)
+    turned(ui, reel, x + offset, y, side, side, turn, T.color.dim, 1)
 end
 
 -- (for the self-test and the bench: the two bodies and how a car gets one)

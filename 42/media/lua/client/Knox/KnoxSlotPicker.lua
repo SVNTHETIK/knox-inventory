@@ -193,13 +193,37 @@ function P:new(host, req)
     o.background = false
     o.moveWithMouse = false
     o.openMs = getTimestampMs()
-    P.offeredMs = o.openMs
+    if not req.preview then P.offeredMs = o.openMs end
     o.groups = req.groups
     o.act = req.act
     o.battery = req.battery
     o.load = req.load
     o:setItems(req.items)
     return o
+end
+
+-- Settings, 2026-11-23: a real quick-items panel on detached items.
+-- No offer/session state is set and no cell has an action.
+function P.newLoadPreview(host, mag, ammo)
+    if not mag or not ammo then return end
+    local max = mag:getMaxAmmo()
+    local at = host:getAbsoluteX()
+    local ay = host:getAbsoluteY()
+    local owner = {
+        getAbsoluteX = function() return at end, getAbsoluteY = function() return ay end,
+        getWidth = function() return T.cell end, getHeight = function() return T.cell end,
+    }
+    local panel = P:new(host, {
+        preview = true, owner = owner, items = {},
+        title = getText("IGUI_Knox_LoadRounds"),
+        load = {total = "0/" .. max, widest = max .. "/" .. max,
+            inner = {item = ammo, max = max, n = 0, empty = true},
+            spares = {{item = ammo, count = 38}}, hint = function() return nil end},
+    })
+    panel:initialise()
+    panel:instantiate()
+    host:addChild(panel)
+    return panel
 end
 
 function P:setItems(items)

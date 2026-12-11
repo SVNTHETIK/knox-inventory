@@ -465,21 +465,28 @@ run("menu", function()
     if E.instance then E.instance:close() end
 end)
 
--- the main menu's Knox tab: its editor part (2026-10-25, the author: the editor before the game) --
-run("menu tab", function()
+run("main menu toolbar uses distinct settings and editor buttons", function()
     if not KnoxSettingsTab then check("KnoxSettingsTab loaded", false) return end
     local tab = KnoxSettingsTab:new()
     tab:place()
-    check("an editor part", tab.edLabel == T.upper(tx("Title")) and tab.line2 ~= nil)
-    check("after the settings", tab.line2 > tab.line1 + tab.wLabel)
-    check("whole in the frame", tab:getWidth() == tab.line2 + 1 + T.pad * 2 + tab.wEd + T.pad * 3, tab:getWidth())
+    tab:updateVisibility(true)
+    local settings, editor = tab.tools[1], tab.tools[2]
+    check("settings and editor icons", settings and editor and #tab.tools == 2
+        and settings.tool.texture == "media/ui/knox_gear.png"
+        and editor.tool.texture == "media/ui/knoxicons/menu_bag.png")
+    if not (settings and editor) then return end
+    local a, b = settings.rect, editor.rect
+    check("icons have equal size and a gap", a[3] == b[3] and a[1] + a[3] < b[1])
+    check("toolbar ends at the last button", tab:getWidth() == b[1] + b[3])
     local setOpen, setFn = 0, KnoxSettings.open
     KnoxSettings.open = function() setOpen = setOpen + 1 end
-    tab:onMouseDown(5, 5) tab:onMouseUp(tab.line2 - 2, 5)
-    check("left of the line: settings", setOpen == 1 and E.instance == nil)
-    tab:onMouseDown(5, 5) tab:onMouseUp(tab.line2 + 2, 5)
-    check("right of it: the editor, on the bags", E.instance ~= nil and setOpen == 1 and E.instance.side == "bag")
-    tab.mx = tab.line2 + 4
+    tab:onMouseDown(a[1] + 5, 5) tab:onMouseUp(a[1] + 5, 5)
+    check("settings icon opens settings", setOpen == 1 and E.instance == nil)
+    tab:onMouseDown(a[1] + 5, 5) tab:onMouseUp(b[1] + 5, 5)
+    check("release on another icon cancels", setOpen == 1 and E.instance == nil)
+    tab:onMouseDown(b[1] + 5, 5) tab:onMouseUp(b[1] + 5, 5)
+    check("editor opens on the bags", E.instance ~= nil and setOpen == 1 and E.instance.side == "bag")
+    tab.mx = b[1] + 5
     tab.isMouseOver = function() return true end
     local okDraw = pcall(tab.prerender, tab)
     check("drawn with the mouse on it", okDraw)

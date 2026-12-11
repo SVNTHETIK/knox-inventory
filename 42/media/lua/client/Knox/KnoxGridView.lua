@@ -24,12 +24,13 @@ local DOUBLE_CLICK_MS = 350
 -- the inventory's FPS stage 3, 2026-10-29)
 local tilesEpoch = 0
 
-function KnoxGridView:new(x, y, container, playerNum)
+function KnoxGridView:new(x, y, container, playerNum, preview)
     local o = ISUIElement:new(x, y, 1, 1)
     setmetatable(o, self)
     self.__index = self
     o.container = container
     o.playerNum = playerNum
+    o.previewOnly = preview
     o.layout = nil
     o.dirty = true
     o.press = nil
@@ -40,6 +41,7 @@ function KnoxGridView:new(x, y, container, playerNum)
 end
 
 function KnoxGridView:player()
+    if self.previewOnly then return nil end
     return getSpecificPlayer(self.playerNum)
 end
 
@@ -50,11 +52,14 @@ end
 -- (a tile's settling is cleared when it is drawn done; one never drawn again -
 -- its grid closed, out of sight - was kept for the rest of the game)
 local settlePruneMs = 0
+local settleMode = {}
 local function pruneSettle(now)
     if now - settlePruneMs < 2000 then return end
     settlePruneMs = now
     for item, ms in pairs(KnoxGridView.settle) do
-        if now - ms > 1000 then KnoxGridView.settle[item] = nil end
+        if now - ms > 1000 then
+            KnoxGridView.settle[item], settleMode[item] = nil, nil
+        end
     end
 end
 
@@ -64,7 +69,7 @@ function KnoxGridView:rebuild()
     self.dirty = false
     -- (the grid of a bag is up: the grid around the bag takes its cells from this build -
     -- KnoxGrid.bagFootprint, 2026-10-29)
-    KnoxGrid.liveGrids[self.container] = self
+    if not self.previewOnly then KnoxGrid.liveGrids[self.container] = self end
     -- (the detailed counter: what a rebuild costs past the build - the grids' long
     -- rebuilds, a floor of 300 things up to 6.8 ms, the author's bench 2026-10-29)
     local Pf = KnoxPerf
@@ -74,6 +79,9 @@ function KnoxGridView:rebuild()
     -- (a place as a number, not a string - a floor of 300 things looked over four times
     -- a second made one for each tile: the author's detailed bench 2026-10-29)
     local was = self.places
+    local sorted = self.knoxSorted
+    self.knoxSorted = nil
+    local canSettle = not sorted or not T.animOn or T.animOn("anim.sort")
     local places = {}
     local now = getTimestampMs()
     pruneSettle(now)
@@ -81,8 +89,9 @@ function KnoxGridView:rebuild()
         if not e.ghost and not e.reserved then
             local key = (e.y * 4096 + e.x) * 2 + (e.r == 1 and 1 or 0)
             places[e.item] = key
-            if was and before and was[e.item] ~= key then
+            if canSettle and was and before and was[e.item] ~= key then
                 KnoxGridView.settle[e.item] = now
+                settleMode[e.item] = sorted and "anim.sort" or nil
                 tilesEpoch = tilesEpoch + 1   -- (the same thing in another grid settles too)
             end
         end
@@ -105,7 +114,7 @@ function KnoxGridView:rebuild()
             shown[e.item] = c
         end
     end
-    if self.shown and before then
+    if canSettle and self.shown and before then
         self.leaving = self.leaving or {}
         for item, old in pairs(self.shown) do
             if not shown[item] and #self.leaving < 40 then
@@ -173,7 +182,7 @@ function KnoxGridView:rebuild()
     self:setWidth(W + 1)
     -- (no limit, once drawn: the height eases to the new rows in renderGrid - growPx)
     local Lr = self.layout
-    if not (self.gB and Lr and Lr.free and not Lr.shape and T.animOn()) then self:setHeight(H + 1) end
+    if not (self.gB and Lr and Lr.free and not Lr.shape and T.animOn("anim.fold")) then self:setHeight(H + 1) end
     if pt then Pf.part("part: grid rebuild 5 size", pt) end
 end
 
@@ -227,20 +236,26 @@ function KnoxGridView.drawShape(ui, x, y, shape, cs, clipH, strength, cellAlpha)
         end
         return
     end
+    local preview = ui.previewOnly and not limit
     for p, o in pairs(g.parts) do
         local px, py = x + o.x, y + o.y
         local pw, ph = p.w * cs, p.h * cs
         if limit then ph = math.min(ph, limit - py) end
         if ph > 0 then
             T.rect(ui, px, py, pw, ph, T.color.cell, cellAlpha)
-            for i = 0, p.w do ui:drawRect(px + i * cs - lo, py, lw, ph + 1, la, line.r, line.g, line.b) end
-            for j = 0, p.h do
+            local inset = preview and 1 or 0
+            for i = inset, p.w - inset do ui:drawRect(px + i * cs - lo, py, lw, ph + 1, la, line.r, line.g, line.b) end
+            for j = inset, p.h - inset do
                 if j * cs <= ph then ui:drawRect(px - lo, py + j * cs - lo, pw + lw, lw, la, line.r, line.g, line.b) end
             end
             -- the compartment's own frame: it reads as a pouch of its own. Right
             -- outside its outer lines on all four sides (each outer line plus the
             -- frame: as thick on the right and bottom as on the left and top)
-            ui:drawRectBorder(px - lo - 1, py - lo - 1, pw + lw + 2, ph + lw + 2, 0.55 * strength, edge.r, edge.g, edge.b)
+            if preview then
+                T.tileFrame(ui, px - 2, py - 2, pw + 5, ph + 5, T.color.border, strength, 3)
+            else
+                ui:drawRectBorder(px - lo - 1, py - lo - 1, pw + lw + 2, ph + lw + 2, 0.55 * strength, edge.r, edge.g, edge.b)
+            end
         end
     end
 end
@@ -281,13 +296,13 @@ end
 
 -- No limit: the grid grows and shrinks smoothly (the author 2026-11-15: "чтобы сетка расширялась
 -- и уменьшалась с анимацией") - its height and the zone's top line ease to the new rows, as
--- long as a thing takes to settle (SETTLE_MS); the bags below follow the height.
+-- long as a thing takes to settle (T.TILE_SETTLE_MS); the bags below follow the height.
 local GROW_MS = 160
 
 --- No limit: the height (px) and the zone's top (px) to draw this frame, eased towards `H`
 --- and `top`; true while easing. Kept on the view in plain fields (no table each frame).
 function KnoxGridView:growPx(H, top)
-    if not self.gB or not T.animOn() then
+    if not self.gB or not T.animOn("anim.fold") then
         self.gA, self.gB, self.tA, self.tB, self.gMs = H, H, top, top, 0
         return H, top, false
     end
@@ -647,7 +662,6 @@ KnoxGridView.flash = {}   -- item -> time it stops
 KnoxGridView.settle = {}  -- item -> time it came to its place
 KnoxGridView.fresh = {}   -- item -> true: come since the screen was last open, not looked at yet
 KnoxGridView.lastClicks = {}   -- container -> {ms, mods, type}: the last click on a tile there
-local SETTLE_MS = 160
 
 function KnoxGridView.flashItems(items)
     local now = getTimestampMs()
@@ -1109,14 +1123,14 @@ function KnoxGridView:drawTile(e, alpha)
     -- just come to this place: it drops into it from a little above, fading in
     local came = KnoxGridView.settle[item]
     if came and not e.ghost then
-        local t = T.anim((getTimestampMs() - came) / SETTLE_MS)
+        local t = T.anim((getTimestampMs() - came) / T.TILE_SETTLE_MS, settleMode[item] or "anim.settle")
         if t < 0 then return end          -- (its turn hasn't come: a grid opening row by row)
         if t >= 1 then
-            KnoxGridView.settle[item] = nil
+            KnoxGridView.settle[item], settleMode[item] = nil, nil
         else
-            local k = (1 - t) * (1 - t)
-            y = y - math.floor(cs * 0.22 * k + 0.5)
-            alpha = alpha * (0.35 + 0.65 * t)
+            local dy, opacity = T.tileSettle(t, cs)
+            y = y - dy
+            alpha = alpha * opacity
         end
     end
     -- a search by name is on: what is not looked for dims, what is lights up
@@ -1562,10 +1576,18 @@ function KnoxGridView:renderGrid()
             end
         elseif not L.limit then
             T.rect(self, 0, 0, W, H, T.color.cell, T.gridAlpha())
-            for i = 0, L.cols do vline(i, 0, H) end
-            for j = 0, rows do if j * cs <= H then hline(j, W) end end
-            -- (no limit, easing: the bottom line goes with the height, between two rows)
-            if H % cs ~= 0 then self:drawRect(0, H - lo, W + 1, lw, la, line.r, line.g, line.b) end
+            local inset = self.previewOnly and 1 or 0
+            for i = inset, L.cols - inset do vline(i, 0, H) end
+            for j = inset, rows do
+                local y = j * cs
+                if (inset == 0 and y <= H) or y < H then hline(j, W) end
+            end
+            if self.previewOnly then
+                T.tileFrame(self, -2, -2, W + 5, H + 5, T.color.border, 1, 3)
+            elseif H % cs ~= 0 then
+                -- (no limit, easing: the bottom line goes with the height, between two rows)
+                self:drawRect(0, H - lo, W + 1, lw, la, line.r, line.g, line.b)
+            end
         else
             -- the last row of the grid is not whole (the pockets: as many cells as
             -- the clothes give): `part` cells after `whole` rows; the rest of that
@@ -1744,7 +1766,7 @@ function KnoxGridView:renderGrid()
         local nowMs = getTimestampMs()
         local keep = {}
         for _, old in ipairs(self.leaving) do
-            local t = T.anim((nowMs - old.ms) / 170)
+            local t = T.anim((nowMs - old.ms) / 170, "anim.settle")
             -- (not over a tile that has taken its cells meanwhile)
             if t < 1 and not L:cellAt(old.x, old.y) then
                 self:drawTile(old, old.from * (1 - t) * (1 - t))
@@ -1900,7 +1922,7 @@ local STRAIN_FROM, STRAIN_FULL = 15, 40
 
 --- dx, dy of the shake for a load of `kg`; 0, 0 when light or animations are off.
 function KnoxGridView.strain(kg)
-    if not kg or kg < STRAIN_FROM or (T.animOn and not T.animOn()) then return 0, 0 end
+    if not kg or kg < STRAIN_FROM or (T.animOn and not T.animOn("anim.sway")) then return 0, 0 end
     local k = math.min(1, (kg - STRAIN_FROM) / (STRAIN_FULL - STRAIN_FROM))
     local amp = 1 + 2 * k                       -- 1..3 px
     local t = getTimestampMs() / 1000
@@ -1915,7 +1937,7 @@ end
 --- The point the tile is drawn at: the cursor, or a spring's end behind it.
 function KnoxDragLayer:follow(e)
     local mx, my = getMouseX(), getMouseY()
-    if T.animOn and not T.animOn() then return mx, my end
+    if T.animOn and not T.animOn("anim.sway") then return mx, my end
     local now = getTimestampMs()
     local st = self.inertia
     if not st or st.entity ~= e then
@@ -2062,7 +2084,7 @@ function KnoxDragLayer:render()
     local pw, ph = w * cs - 1, h * cs - 1
     -- just turned with the key: it swings from the shape it had (the same
     -- tile lying the other way, held by the same cell) into the new one
-    local t = KnoxDrag.turnedMs and T.anim((getTimestampMs() - KnoxDrag.turnedMs) / 130) or 1
+    local t = KnoxDrag.turnedMs and T.anim((getTimestampMs() - KnoxDrag.turnedMs) / 130, "anim.sway") or 1
     if t < 1 then
         local k = 1 - (1 - t) * (1 - t)
         local x0 = fx - KnoxDrag.grabY * cs - math.floor(cs / 2)
@@ -2095,7 +2117,7 @@ function KnoxDragLayer:render()
     -- caught up with the cursor: the reason plate may show (the author: not before)
     local st = self.inertia
     local settled = math.abs(fx - getMouseX()) <= 1 and math.abs(fy - getMouseY()) <= 1
-        and (not st or (T.animOn and not T.animOn()) or math.abs(st.vx) + math.abs(st.vy) < 40)
+        and (not st or (T.animOn and not T.animOn("anim.sway")) or math.abs(st.vx) + math.abs(st.vy) < 40)
     self:drawReason(settled, restX, restY, pw, ph)
     KnoxDrag.frame = KnoxDrag.frame + 1
 end
@@ -2699,4 +2721,9 @@ function KnoxGridView:openMenu(e, x, y)
     ISInventoryPaneContextMenu.createMenu(self.playerNum, isInInv, entries,
         self:getAbsoluteX() + x, self:getAbsoluteY() + y)
     return true
+end
+
+-- Invalidate recorded grid cells when DEV reloads their painter.
+function KnoxGridView.knoxHotReload()
+    T.listEpoch = T.listEpoch + 1
 end

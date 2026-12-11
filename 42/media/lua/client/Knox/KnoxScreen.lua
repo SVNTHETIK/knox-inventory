@@ -26,7 +26,7 @@ local DRAG_START_PX = 5
 
 -- Quick slot (one hotbar slot) -------------------------------------------------
 
-KnoxQuickSlot = ISUIElement:derive("KnoxQuickSlot")
+KnoxQuickSlot = KnoxQuickSlot or ISUIElement:derive("KnoxQuickSlot")
 
 --- `defName`: show the hotbar slot with this definition name (e.g. "Back"),
 --- found again every frame (slots come and go with belts and holsters);
@@ -164,7 +164,7 @@ function KnoxQuickSlot:render()
     -- a window about it)
     -- an empty slot: the faint picture of what goes there, as the hotbar shows it (the author 2026-11-14)
     local slot = not item and self:slot()
-    local hint = slot and slot.texture or nil
+    local hint = self.emptyIcon or (slot and slot.texture)
     local L
     if not over then
         L = self.readyList
@@ -182,13 +182,17 @@ function KnoxQuickSlot:render()
             T.tileFill(self, 0, 0, w, h, level, cat, alpha)
             local side = math.floor(math.min(w, h) * 0.66)
             T.itemIcon(self, item, math.floor((w - side) / 2), math.floor((h - side) / 2) + dy, side, alpha * da)
+        elseif self.emptyIcon then
+            local side = math.floor(math.min(w, h - T.fontH(T.fontCaps)) * (self.emptyIconScale or 0.65))
+            local c = T.color.tileEdge
+            self:drawTextureScaledAspect(self.emptyIcon, math.floor((w-side)/2), math.floor((h-side)/2), side, side, 1, c.r, c.g, c.b)
         elseif hint then
             local side = math.floor(math.min(w, h) * 0.5)
             self:drawTextureScaledAspect(hint, math.floor((w - side) / 2), math.floor((h - side) / 2), side, side, 0.2, 1, 1, 1)
         end
-        if self.label then
+        if self.label and not self.emptyIcon then
             T.text(self, T.fit(T.upper(self.label), T.fontTile, w - 8), 5, 2, T.color.dim, T.fontTile, item and 1 or 0.8)
-        else
+        elseif not self.label then
             T.outlinedLeft(self, tostring(self.pos or self.index), 4, 1, T.color.dim, T.fontTile)
         end
         local edge = item and T.color.tileFrame or T.color.tileEdge
@@ -570,18 +574,22 @@ function KnoxScreen:foundRect()
     return {r[1] + r[3] + T.pad, r[2], w, r[4]}, text, num
 end
 
+local function paintFoundButton(ui, plate, r, text, num, hot, open)
+    local some = num ~= "0"
+    T.button(ui, r, "", {hover = hot, active = open})
+    -- (a sand frame is 2 px, as the surroundings' and the bags' are)
+    if hot or open then T.tileFrame(ui, r[1], r[2], r[3], r[4], T.color.accent) end
+    T.inkLeft(ui, text, r[1] + T.pad, r[2], r[4], (hot or open) and T.color.accent or (some and T.color.text or T.color.dim))
+    T.countPlate(ui, plate, num, r[1] + r[3] - T.barMargin(r[4]), r[2], r[4], some)
+end
+
 function KnoxScreen:drawFoundButton()
     local r, text, num = self:foundRect()
     if not r then return end
     local hot = self:isMouseOver() and T.inRect(self:getMouseX(), self:getMouseY(), r)
     local open = KnoxFoundWindow and KnoxFoundWindow.instance ~= nil
-    local some = num ~= "0"
-    T.button(self, r, "", {hover = hot, active = open})
-    -- (a sand frame is 2 px, as the surroundings' and the bags' are)
-    if hot or open then T.tileFrame(self, r[1], r[2], r[3], r[4], T.color.accent) end
-    T.inkLeft(self, text, r[1] + T.pad, r[2], r[4], (hot or open) and T.color.accent or (some and T.color.text or T.color.dim))
     self.foundPlate = self.foundPlate or {}
-    T.countPlate(self, self.foundPlate, num, r[1] + r[3] - T.barMargin(r[4]), r[2], r[4], some)
+    paintFoundButton(self, self.foundPlate, r, text, num, hot, open)
 end
 
 --- The clear cross at the field's right end.
@@ -674,6 +682,34 @@ function KnoxScreen:drawSearch()
             self:drawRect(cr[1] + cr[3] - p - 2 - i, cr[2] + p + i, 2, 2, 1, xc.r, xc.g, xc.b)
         end
     end
+end
+
+-- Settings demo, 2026-11-23: the same search field and Found button without
+-- setting KnoxScreen.search or focusing a native text entry.
+local searchPreviewClearOpts = {align = "right"}
+function KnoxScreen.drawSearchPreview(ui, state, x, y, text, num, open)
+    local h, w = math.floor(T.cell * 0.62 + 0.5), T.cell * 5
+    local c = T.color
+    T.rect(ui, x, y, w, h, c.cell)
+    if text ~= "" then T.tileFrame(ui, x, y, w, h, c.accent)
+    else T.border(ui, x, y, w, h, c.tileEdge) end
+    local side = math.floor(h * 0.56)
+    drawLens(ui, x + math.floor((h - side) / 2), y + math.floor((h - side) / 2), side,
+        text ~= "" and c.accent or c.dim)
+    T.inkLeft(ui, text, x + h, y, h, c.text, T.fontText)
+    if text == "" then return nil end
+    local clear = state.clearRect or {}
+    state.clearRect = clear
+    clear[1], clear[2], clear[3], clear[4] = x, y, w - T.pad, h
+    searchPreviewClearOpts.font = T.fontText
+    T.label(ui, string.char(215), clear, c.dim, searchPreviewClearOpts)
+    state.foundRect, state.foundPlate = state.foundRect or {}, state.foundPlate or {}
+    local r = state.foundRect
+    local label = T.upper(getText("IGUI_Knox_Found"))
+    r[1], r[2], r[3], r[4] = x + w + T.pad, y,
+        T.pad * 2 + T.measure(T.fontCaps, label) + T.countPlateW(num, h) + T.barMargin(h), h
+    paintFoundButton(ui, state.foundPlate, r, label, num, false, open)
+    return r
 end
 
 --- The key on the Close button: Knox's own key as the player has bound it (it
@@ -892,12 +928,13 @@ local function eased(screen, key, target)
     end
     local dt = math.min(100, now - s.ms)
     s.ms = now
-    s.v = s.v + (target - s.v) * T.anim(math.min(1, dt / 90))
+    s.v = s.v + (target - s.v) * T.anim(math.min(1, dt / 90), "anim.bars")
     if math.abs(target - s.v) < 0.002 then s.v = target end
     return s.v
 end
 
 function KnoxScreen:prerender()
+    if self.settingsBackdropAlpha then knoxUiPartAlpha(self.settingsBackdropAlpha) end
     self.knoxDrawn = true   -- (the hotbar gives way from now on: KnoxHotbar render)
     self:hideDashboard()
     local hb = getPlayerHotbar(self.playerNum)
@@ -1233,6 +1270,7 @@ end
 function KnoxScreen:render()
     if ISPanel.render then ISPanel.render(self) end
     self:drawCoinTip()
+    if self.settingsBackdropAlpha then knoxUiPartAlpha(1) end
 end
 
 --- Key hints right-aligned at `right`, centred on `midY`: [R] повернуть ...
@@ -1353,7 +1391,7 @@ function KnoxScreen:drawWeightDelta(key, delta, bx, by, barW, frac, wMax, wy)
         s = {v = 0, a = 0, ms = now}
         self.deltas[key] = s
     end
-    local step = T.anim(math.min(1, math.min(100, now - s.ms) / 80))
+    local step = T.anim(math.min(1, math.min(100, now - s.ms) / 80), "anim.bars")
     s.ms = now
     s.a = s.a + ((delta and 1 or 0) - s.a) * step
     if delta then
@@ -1500,7 +1538,7 @@ function KnoxScreen:drawTime(x0, x1)
         self.clockOld, self.clockMs = self.clockText, now
         self.clockText = text
     end
-    local roll = self.clockOld and T.anim((now - (self.clockMs or 0)) / 180) or 1
+    local roll = self.clockOld and T.anim((now - (self.clockMs or 0)) / 180, "anim.roll") or 1
     -- (from a ready list between two rolls: the key is the time shown, where, the speed
     -- lit and the button under the mouse - by the buttons of the last drawing, the
     -- same while the rest of the key is)

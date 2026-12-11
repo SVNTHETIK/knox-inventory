@@ -14,11 +14,7 @@ local W = KnoxStoveWindow
 local T = KnoxTheme
 local inRect = T.inRect
 
-local DEG = string.char(176)   -- the degree sign (the game reads Lua files as single bytes)
--- the stops of the game's dials: temperature as the game counts it (Fahrenheit), timer in minutes
-local TEMPS = {stove = {0, 50, 100, 150, 200, 250, 300}, microwave = {50, 70, 90, 110, 130}}
-local TIMES = {stove = {0, 1, 2, 3, 4, 5, 10, 15, 20, 25, 30, 40, 50, 60, 90, 120},
-               microwave = {0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 15, 20, 25, 30, 45, 60}}
+local TEMPS, TIMES = T.OVEN_TEMPERATURES, T.OVEN_TIMERS
 
 function W:new(character, oven, microwave)
     local c = T.cell
@@ -90,11 +86,7 @@ function W:tempIndex() return nearest(TEMPS[self.kind], self.oven:getMaxTemperat
 function W:timeIndex() return nearest(TIMES[self.kind], self:minutes()) end
 
 function W:tempText(v)
-    if getCore():isCelsius() then
-        if v <= 0 then return "0" .. DEG .. "C" end
-        return tostring(math.floor((v - 32) / 1.8 / 5 + 0.5) * 5) .. DEG .. "C"
-    end
-    return tostring(v) .. DEG .. "F"
+    return T.ovenTemperatureText(v, getCore():isCelsius())
 end
 
 --- Write the sliders' stops into the stove; `done`: tell the game it is settled.

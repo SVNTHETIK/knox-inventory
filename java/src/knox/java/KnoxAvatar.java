@@ -56,6 +56,13 @@ public class KnoxAvatar {
         }
     }
 
+    /** Fade the equipment model with the inventory behind Settings (2026-12-11). */
+    @LuaMethod(name = "knoxAvatarAlpha", global = true)
+    public static void knoxAvatarAlpha(UI3DModel ui, double opacity) {
+        AnimatedModel model = ui == null ? null : modelOf(ui);
+        if (model != null) model.setAlpha((float) Math.max(0, Math.min(1, opacity)));
+    }
+
     /**
      * Copy (on) or stop copying (off) the character's pose. Call every frame:
      * either player can be replaced when models change. Returns true while

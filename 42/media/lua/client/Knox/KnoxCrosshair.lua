@@ -44,10 +44,10 @@ local GRP_MAX = 6   -- a group's rows shown at most; more scroll between two str
 
 local Z = {}
 P.Z = Z   -- (its sizes, for the tests)
-local function sizes()
+local function sizes(fitScale)
     -- (the panel's own size in the settings, Viewpoint's Loot Menu: the author 2026-11-13 -
     -- the live panel only, the news' demo of it keeps its frame)
-    local k = (P.src and P.src.live and T.look) and T.look("vp.scale") / 100 or 1
+    local k = fitScale or (P.src and P.src.fitScale) or ((P.src and P.src.live and T.look) and T.look("vp.scale") / 100 or 1)
     local c = T.cell * k
     if Z.cell == c and Z.java == T.javaFonts and Z.font == T.fontText then return end
     local s = c / 48
@@ -160,6 +160,9 @@ local function keys(now)
         KEYS.use = keyName("keys.lootUse", "G")
     end
 end
+
+--- The keys as bound now (the first run window's picture of the panel, 2026-11-17).
+function KnoxCrosshair.keysNow() keys(getTimestampMs()) return KEYS end
 
 local function ease(k)
     if k < 0.5 then return 2 * k * k end
@@ -1437,7 +1440,7 @@ local function animate(now, dt)
     for bag, st in pairs(P.bags) do
         local to = st.to and 1 or 0
         if st.k ~= to then
-            local step = T.animOn() and dt / BAG_MS or 1
+            local step = T.animOn("anim.vp") and dt / BAG_MS or 1
             st.k = st.k + math.max(-step, math.min(step, to - st.k))
             if st.k == 0 then P.dirty = true end   -- (closed: its things leave the list)
         end
@@ -1446,14 +1449,14 @@ local function animate(now, dt)
     for _, st in pairs(P.groups) do
         local to = st.to and 1 or 0
         if st.k ~= to then
-            local step = T.animOn() and dt / BAG_MS or 1
+            local step = T.animOn("anim.vp") and dt / BAG_MS or 1
             st.k = st.k + math.max(-step, math.min(step, to - st.k))
             if st.k == 0 then P.dirty = true end
         end
     end
     -- the chosen row grows, the one it left shrinks back (exp, 60 ms); the growth
     -- shared out so it sums to one row's: the list keeps its height
-    local kg = T.animOn() and (1 - math.exp(-dt / 60)) or 1
+    local kg = T.animOn("anim.vp") and (1 - math.exp(-dt / 60)) or 1
     local r0 = chosen()
     local sum = 0
     for _, r in ipairs(P.rows) do
@@ -1471,7 +1474,7 @@ local function animate(now, dt)
         end
     end
     -- the plate's width eases to the new one (exp, 70 ms)
-    local kw = T.animOn() and (1 - math.exp(-dt / 70)) or 1
+    local kw = T.animOn("anim.vp") and (1 - math.exp(-dt / 70)) or 1
     P.w = P.w == nil and P.needW or (P.w + (P.needW - P.w) * kw)
     if math.abs(P.w - P.needW) < 0.3 then P.w = P.needW end
     -- the weight in the header runs to the new one
@@ -2027,7 +2030,7 @@ local function draw(ui, ox, oy, now)
         T.rect(ui, ox + Z.L, oy + L.footY, W - 2 * Z.L, 1, C.border, a)
         local ky = oy + L.footY + 1 + Z.GAP
         local hk = P.hintsMs and math.min(1, (now - P.hintsMs) / HINT_MS) or 1
-        if not T.animOn() then hk = 1 end
+        if not T.animOn("anim.vp") then hk = 1 end
         if hk < 1 then
             pushClip(ui, ox, ky - 2, W, Z.KH + 4 + ((P.footRows or 1) - 1) * (Z.KH + Z.HINT_ROW))
             if hk < 0.5 then
@@ -2085,6 +2088,10 @@ P.STATE = {"rows", "pick", "sel", "grow", "bags", "groups", "seen", "L", "w", "s
 
 --- Swap the panel's state with `st`'s (twice: back as it was).
 function P.swap(st)
+    if st.metrics then
+        Z, st.metrics = st.metrics, Z
+        P.Z = Z
+    end
     for _, k in ipairs(P.STATE) do
         P[k], st[k] = st[k], P[k]
     end
@@ -2154,7 +2161,7 @@ P.reset = function(now) reset(now) end
 --- The plate left behind folds back into the crosshair.
 function P.drawGhost(ui, now)
     if not P.ghost then return end
-    local t = T.anim((now - P.ghost.ms) / FOLD_MS)
+    local t = T.anim((now - P.ghost.ms) / FOLD_MS, "anim.vp")
     local k = (1 - t) * (1 - t)
     if t < 1 and k > 0.01 then foldPlate(ui, P.ghost, k) else P.ghost = nil end
 end
@@ -2264,7 +2271,7 @@ end
 --- they show changed, the growth, the hints, the heights, the scroll, the highlight.
 function P.step(player, now, dt)
     input(player, now)
-    local opened = T.anim((now - P.openMs) / UNFOLD_MS) >= 1
+    local opened = T.anim((now - P.openMs) / UNFOLD_MS, "anim.vp") >= 1
     if opened then P.src.search(player) end
     if P.dirty or now - P.sigMs > 100 then
         P.sigMs = now
@@ -2294,7 +2301,7 @@ function P.step(player, now, dt)
     hints()
     layout(now, dt)
     -- the scroll aims at the chosen row as it will settle; the highlight follows the row
-    local k = T.animOn() and (1 - math.exp(-dt / 38)) or 1
+    local k = T.animOn("anim.vp") and (1 - math.exp(-dt / 38)) or 1
     local r0 = chosen()
     local L = P.L
     if r0 then
@@ -2335,12 +2342,12 @@ function P.paint(ui, ox, oy, cx, cy, now)
     local b = P.box
     b.x, b.y, b.W, b.H, b.ph, b.cx, b.cy = ox, oy, W, L.H, L.ph, cx, cy
     -- opening: the empty plate unfolds out of the crosshair, then what is in it shows
-    local ut = T.anim((now - P.openMs) / UNFOLD_MS)
+    local ut = T.anim((now - P.openMs) / UNFOLD_MS, "anim.vp")
     if ut < 1 then
         foldPlate(ui, b, 1 - (1 - ut) * (1 - ut))
         return
     end
-    P.alpha = T.animOn() and math.min(1, (now - P.openMs - UNFOLD_MS) / SHOW_MS) or 1
+    P.alpha = T.animOn("anim.vp") and math.min(1, (now - P.openMs - UNFOLD_MS) / SHOW_MS) or 1
     draw(ui, ox, oy, now)
     if P.alpha < 1 then foldPlate(ui, b, 1, 1 - P.alpha) end
 end

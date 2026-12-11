@@ -285,7 +285,7 @@ function P:ease(key, target, ms)
     end
     local dt = math.min(100, now - s.ms)
     s.ms = now
-    s.v = s.v + (target - s.v) * T.anim(math.min(1, dt / (ms or 90)))
+    s.v = s.v + (target - s.v) * T.anim(math.min(1, dt / (ms or 90)), "anim.health")
     if math.abs(target - s.v) < 0.002 then s.v = target end
     return s.v
 end
@@ -717,10 +717,11 @@ function P:drawState(m, D)
     for gx = ex + step, ex + ew - 1, step do T.rect(self, gx, ey, 1, eh, X.grid) end
     for gy = ey + step, ey + eh - 1, step do T.rect(self, ex, gy, ew, 1, X.grid) end
     if self.pics and knoxWoundEcg then
-        knoxWoundEcg(PIC_ECG, ew - 2, eh - 2, D.bpm, D.ecgRgb)
-        local tex = knoxWoundTex(PIC_ECG)
+        local id = self.previewEcg or PIC_ECG
+        knoxWoundEcg(id, ew - 2, eh - 2, D.bpm, D.ecgRgb)
+        local tex = knoxWoundTex(id)
         if tex then self:drawTextureScaled(tex, ex + 1, ey + 1, ew - 2, eh - 2, 1, 1, 1, 1) end
-    elseif knoxWoundBpm then
+    elseif knoxWoundBpm and not self.previewEcg then
         knoxWoundBpm(D.bpm)
     end
     T.border(self, ex, ey, ew, eh, C.line)
@@ -795,6 +796,62 @@ function P:drawState(m, D)
         end
         label(self, st.value, 0, y, px(356), px(30), C.bright, F.h15, "right")
     end
+end
+
+-- Settings preview, 2026-11-23: the reference crop contains only the
+-- State panel. Feed the real renderer data from the demonstration's bandaging
+-- sequence without reading or changing the local player's body.
+local function paintStatePreview(panel)
+    local m = P.metrics(panel)
+    local D = panel.previewData
+    local t = panel.previewTime or 0
+    local wounded = t >= 0.72 and t < 2.05
+    local loss = wounded and 1 or 0
+    if panel.previewAnimated then
+        local hit = math.max(0, math.min(1, (t - 0.72) / 0.33))
+        local heal = math.max(0, math.min(1, (t - 2.05) / 0.39))
+        loss = hit * hit * (3 - 2 * hit) - heal * heal * (3 - 2 * heal)
+    end
+    local bandaged = not wounded and loss > 0
+    D.hp = math.floor(100 - 36 * loss + 0.5)
+    D.hpText = panel.previewNumbers[D.hp]
+    if not D.hpText then D.hpText = tostring(D.hp) panel.previewNumbers[D.hp] = D.hpText end
+    D.bpm = math.floor(72 + 32 * loss + 0.5)
+    D.bpmText = tostring(D.bpm)
+    D.ecgRgb = W.rgbInt(wounded and W.COL.bleed or W.COL.sand)
+    D.trendUp, D.trendArrow = not wounded, wounded or bandaged
+    D.trendC = wounded and W.COL.bleed or W.COL.mint
+    D.trendMain = wounded and D.worse or bandaged and D.better or D.fine
+    D.trendRest = bandaged and D.closed or not wounded and D.calm or nil
+    D.lossAll = D.hp < 100 and tx("LossAll", 100 - D.hp) or D.none
+    for i, loss in ipairs(D.loss) do
+        loss.frac = (100 - D.hp) / 100 * (wounded and panel.previewLoss[i] or 1 / 3)
+        loss.c = wounded and W.COL.bleed or W.COL.mint
+    end
+    panel.nHits = 0
+    panel:setStencilRect(0, 0, panel:getWidth(), panel:getHeight())
+    P.drawState(panel, m, D)
+    panel:clearStencilRect()
+end
+
+function P.newStatePreview(host)
+    local k = T.cell / 48
+    local panel = ISPanel:new(0, 0, math.floor(372 * k + 0.5), math.floor(232 * k + 0.5))
+    panel.background = false
+    panel.previewEcg, panel.previewNumbers, panel.previewLoss = 4, {}, {75 / 195, 65 / 195, 55 / 195}
+    panel.anim, panel.hitPool, panel.nHits = {}, {}, 0
+    panel.previewData = {
+        tState = T.upper(tx("State")), tHealth = T.upper(tx("Health")), tOf = tx("OfHundred"),
+        tPulse = T.upper(tx("Pulse")), tEffects = T.upper(tx("Effects")), tOrganism = T.upper(tx("Organism")),
+        who = "", byIndex = {}, moods = {}, org = {}, loss = {{index = 1}, {index = 2}, {index = 3}},
+        worse = T.upper(tx("TrendWorse")), better = T.upper(tx("TrendBetter")), fine = T.upper(tx("TrendFine")),
+        closed = DOT .. tx("TrendClosed"), calm = DOT .. tx("TrendNoWounds"), none = tx("LossNone"),
+    }
+    panel.prerender = paintStatePreview
+    panel:initialise()
+    panel:instantiate()
+    host:addChild(panel)
+    return panel
 end
 
 -- BODY -------------------------------------------------------------------------------------------

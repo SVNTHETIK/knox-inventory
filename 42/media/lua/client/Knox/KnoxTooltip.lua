@@ -178,13 +178,14 @@ end
 --- No character in the world (the main menu: a news post's live grids, update 12): the game's
 --- lines of a weapon and of food ask IsoPlayer.getInstance() for them and throw - the author's
 --- error window 2026-11-15. Those are made here instead (worldRows), from the same numbers.
-local function worldless(item)
-    return getPlayer() == nil and (instanceof(item, "HandWeapon") or instanceof(item, "Food"))
+local function worldless(item, sample)
+    return (sample and sample.remaining) or
+        ((sample or not getPlayer()) and (instanceof(item, "HandWeapon") or instanceof(item, "Food")))
 end
 
 local function doTooltip(tip, noTitle, wrapWidth, fade)
     if not tip.item then return false end
-    if worldless(tip.item) then
+    if worldless(tip.item, tip.knoxModuleSample) then
         -- the header only from the game: its lines come from worldRows
         local styled = T.javaFonts and isItem(tip.item) and knoxTooltipBegin("body", "title", fontSize(), itemName(tip))
         if styled then
@@ -235,11 +236,12 @@ local function round2(v) return math.floor(v * 100 + 0.5) / 100 end
 
 --- Header: icon, name, "category · size · weight"; the name wrapped at
 --- `nameW` px (nil: one line).
-local function headerFor(item, name, nameW)
+local function headerFor(item, name, nameW, sample)
     local h = {name = name, nameF = T.fontHeader, subF = T.fontText}
     local cat = item:getDisplayCategory() or ""
     local catName = getTextOrNull("IGUI_ItemCat_" .. cat) or cat
     local fw, fh = KnoxFootprint.get(item)
+    if sample then fw, fh = sample.w, sample.h end
     local parts = {}
     if catName ~= "" then table.insert(parts, catName) end
     table.insert(parts, fw .. TIMES .. fh)
@@ -285,14 +287,15 @@ end
 -- and to measure it - and holds some thirty calls into the game: kept a moment for
 -- the same thing, name and width; its weight or stack text follows within that)
 local HEADER_MS = 300
-local headers, headersFor, headersMs = {}, nil, 0
+local headers, headersFor, headersMs, headersSample = {}, nil, 0, nil
 
 local function headerOf(tip, nameW)
     local item, name = tip.item, itemName(tip)
     local now = getTimestampMs()
-    if headersFor ~= item or now - headersMs > HEADER_MS or headers.font ~= T.fontHeader or headers.sub ~= T.fontText then
+    local sample = tip.knoxModuleSample
+    if headersFor ~= item or headersSample ~= sample or now - headersMs > HEADER_MS or headers.font ~= T.fontHeader or headers.sub ~= T.fontText then
         headers = {font = T.fontHeader, sub = T.fontText}
-        headersFor, headersMs = item, now
+        headersFor, headersMs, headersSample = item, now, sample
     end
     local byName = headers[name]
     if not byName then
@@ -302,7 +305,7 @@ local function headerOf(tip, nameW)
     local key = nameW or false
     local hd = byName[key]
     if not hd then
-        hd = headerFor(item, name, nameW)
+        hd = headerFor(item, name, nameW, sample)
         byName[key] = hd
     end
     return hd
@@ -355,22 +358,26 @@ function K.baseWidth()
     return math.floor(fontSize() * 15) + m * 2
 end
 
+local function hint(key, label)
+    local upper = T.upper(key)
+    local labelW = 6 + T.measure(T.fontText, label)
+    return {key = key, label = label, w = T.keyW(key) + labelW,
+            previewKey = upper, previewW = T.keyW(upper) + labelW}
+end
+
 local hintCache, hintStamp
 local function hints()
     -- (the two gestures a tile answers to, as they are bound now: see KnoxControls)
     local stamp = KnoxControls and KnoxControls.stamp or 0
     if not hintCache or hintStamp ~= stamp then
         hintCache, hintStamp = {}, stamp
-        local list = {}
         if KnoxControls then
             for _, id in ipairs({"menu", "open"}) do
                 local g = KnoxControls.get(id)
-                if g ~= "" then table.insert(list, {key = KnoxControls.label(g), label = getText("IGUI_Knox_TipHint_" .. id)}) end
+                if g ~= "" then
+                    table.insert(hintCache, hint(KnoxControls.label(g), getText("IGUI_Knox_TipHint_" .. id)))
+                end
             end
-        end
-        for _, h in ipairs(list) do
-            h.w = T.keyW(h.key) + 6 + T.measure(T.fontText, h.label)
-            table.insert(hintCache, h)
         end
     end
     return hintCache
@@ -394,12 +401,8 @@ local function quickHint(stack)
         local g = KnoxControls and KnoxControls.get("quickItems") or ""
         if g ~= "" then
             local key = KnoxControls.label(g)
-            local h = {key = key, label = getText("IGUI_Knox_TipHint_quickItems")}
-            h.w = T.keyW(h.key) + 6 + T.measure(T.fontText, h.label)
-            quickCache = h
-            local s = {key = key, label = getText("IGUI_Knox_TipHint_stackKinds")}
-            s.w = T.keyW(s.key) + 6 + T.measure(T.fontText, s.label)
-            stackCache = s
+            quickCache = hint(key, getText("IGUI_Knox_TipHint_quickItems"))
+            stackCache = hint(key, getText("IGUI_Knox_TipHint_stackKinds"))
         end
     end
     if stack then return stackCache or nil end
@@ -434,9 +437,9 @@ local function wrapText(text, font, width)
     return lines
 end
 
-local function footerSize()
+local function footerSize(preview)
     local w = 0
-    for i, h in ipairs(hints()) do w = w + h.w + (i > 1 and HINT_GAP or 0) end
+    for i, h in ipairs(hints()) do w = w + (preview and h.previewW or h.w) + (i > 1 and HINT_GAP or 0) end
     return w, GAP + 1 + GAP + T.fontTileH + 4 + GAP
 end
 
@@ -504,11 +507,21 @@ end
 --- The game's lines of a weapon and of food with no character in the world (see worldless):
 --- the same rows and numbers as HandWeapon / Food DoTooltip (42.22) - bars for the condition,
 --- the damage ((min + max) / 5) and the range (max / 40); the rounds, hunger, thirst... as values.
-local function worldRows(item, rows)
-    if getPlayer() ~= nil then return end
+local function worldRows(item, rows, sample)
+    if not worldless(item, sample) then return end
     if instanceof(item, "HandWeapon") then
+        if sample and item:hasSharpness() and item:getMaxSharpness() > 0 then
+            table.insert(rows, {label = getText("Tooltip_weapon_Sharpness"), frac = item:getSharpness() / item:getMaxSharpness()})
+        end
+        local head = sample and item:hasHeadCondition() and item:getHeadConditionMax() > 0
         local max = item:getConditionMax()
-        if max and max > 0 then table.insert(rows, {label = getText("Tooltip_weapon_Condition"), frac = item:getCondition() / max}) end
+        if max and max > 0 then
+            local key = head and "Tooltip_weapon_HandleCondition" or "Tooltip_weapon_Condition"
+            table.insert(rows, {label = getText(key), frac = item:getCondition() / max})
+        end
+        if head then
+            table.insert(rows, {label = getText("Tooltip_weapon_HeadCondition"), frac = item:getHeadCondition() / item:getHeadConditionMax()})
+        end
         if item:getMaxDamage() > 0 then
             table.insert(rows, {label = getText("Tooltip_weapon_Damage"), frac = (item:getMaxDamage() + item:getMinDamage()) / 5})
         end
@@ -531,13 +544,26 @@ local function worldRows(item, rows)
         add("Tooltip_food_Stress", item:getStressChange())
         add("Tooltip_food_Boredom", item:getBoredomChange())
         add("Tooltip_food_Unhappiness", item:getUnhappyChange())
+        if sample and item:isPackaged() then
+            table.insert(rows, {label = getText("Tooltip_food_Nutrition"), heading = true})
+            local function nutrition(key, value)
+                local text = string.format("%.2f", value):gsub("0$", "")
+                table.insert(rows, {label = getText(key), value = text})
+            end
+            nutrition("Tooltip_food_Calories", item:getCalories())
+            nutrition("Tooltip_food_Carbs", item:getCarbohydrates())
+            nutrition("Tooltip_food_Prots", item:getProteins())
+            nutrition("Tooltip_food_Fat", item:getLipids())
+        end
+    elseif sample and sample.remaining then
+        table.insert(rows, {label = getText("IGUI_invpanel_Remaining"), frac = sample.remaining})
     end
 end
 
-local function extraRows(item)
+local function extraRows(item, sample)
     local rows = {}
     if isItem(item) then
-        worldRows(item, rows)
+        worldRows(item, rows, sample)
         cuRows(item, rows)
     end
     return rows
@@ -550,16 +576,17 @@ local function meterColor(f)
 end
 
 --- A label and a Knox meter on one line of the plate (like the Java part's bars).
-local function drawMeterRow(ui, row, x, y, w, a)
+local function drawMeterRow(ui, row, x, y, w, a, meterStart)
     local fh = T.fontH(T.fontText)
     local label = row.label or ""
-    T.text(ui, label, x, y, LABEL, T.fontText, a)
+    T.text(ui, label, x, y, row.heading and T.color.bright or LABEL, T.fontText, a)
+    if row.heading then return end
     -- (a value instead of a meter: right-aligned, as the game's values)
     if row.value then
         T.text(ui, row.value, x + w - T.measure(T.fontText, row.value), y, T.color.bright, T.fontText, a)
         return
     end
-    local bx = x + T.measure(T.fontText, label) + 12
+    local bx = x + (meterStart or T.measure(T.fontText, label) + 12)
     local bw = x + w - bx
     if bw < 20 then return end
     local f = math.max(0, math.min(1, row.frac or 0))
@@ -576,14 +603,16 @@ if not T.on("tooltips") then return KnoxTooltip end
 
 local function renderTip(self, fold)
     -- like the game's: no item tooltip while a context menu is up (but while it folds into the menu)
-    if not fold and ISContextMenu.instance and ISContextMenu.instance.visibleCheck then return end
+    local preview = self.knoxPreview
+    if not preview and not fold and ISContextMenu.instance and ISContextMenu.instance.visibleCheck then return end
     if not self.item then return end
     -- it fades in when it comes up and on each next thing (the author, 2026-10-30:
     -- it popped up at once); not while it folds into a menu
     local k = 1
-    if not fold and self.knoxShowMs and not (T.animOn and not T.animOn()) then
+    if not fold and self.knoxShowMs and not (T.animOn and not T.animOn("anim.tips")) then
         k = K.ease((getTimestampMs() - self.knoxShowMs) / TIP_FADE_MS)
     end
+    if preview and self.knoxPreviewAlpha then k = self.knoxPreviewAlpha end
 
     local mx, my = getMouseX() + 24, getMouseY() + 24
     if not self.followMouse then
@@ -597,7 +626,7 @@ local function renderTip(self, fold)
     -- and the description are wrapped to fill it too
     local header = withHeader(self.item)
     local m = math.max(8, math.floor(fontSize() * 0.9 + 0.5))   -- the game part's side padding
-    local footW, footH = footerSize()
+    local footW, footH = footerSize(preview)
     local baseW = math.max(footW + m * 2, math.floor(fontSize() * 15) + m * 2)
     -- the header at a plate width: the name wrapped to fill its frame (more
     -- lines rather than a wider tooltip, but no more than 3)
@@ -642,12 +671,13 @@ local function renderTip(self, fold)
         -- the quick items' key: after the hints, or under them
         if K.stack and K.wanted == self.item then quick = quickHint(true)
         else quick = hasQuick(self) and quickHint(false) or nil end
-        if quick and footW + HINT_GAP + quick.w > W - m * 2 then
+        if quick and footW + HINT_GAP + (preview and quick.previewW or quick.w) > W - m * 2 then
             quickRow = true
             footH = footH + T.fontTileH + 4 + HINT_ROW_GAP
         end
         -- meter rows of other mods, right under the game's lines
-        rows = extraRows(self.item)
+        local sample = self.knoxModuleSample
+        rows = extraRows(self.item, sample)
         if #rows > 0 then
             local leading = descLineH - T.fontH(T.fontText)
             rowsH = #rows * descLineH - leading
@@ -668,6 +698,10 @@ local function renderTip(self, fold)
             end
         end
         local notes = knoxTooltipNotes() or ""
+        if sample and worldless(self.item, sample) and instanceof(self.item, "HandWeapon") and self.item:isTwoHandWeapon() then
+            notesN = 1
+            addLines(getText("Tooltip_item_TwoHandWeapon"), T.color.text, bullet, true)
+        end
         for note in string.gmatch(notes, "[^\n]+") do
             local r, g, b, text = string.match(note, "^([^;]+);([^;]+);([^;]+);(.*)$")
             if text then
@@ -702,35 +736,43 @@ local function renderTip(self, fold)
 
     -- where: next to the cursor / the menu option, on screen, never under the cursor
     local x, y = mx, my
-    if not self.followMouse and self.anchorBottomLeft then y = my - H end
-    if self.contextMenu and self.contextMenu.joyfocus then
-        local playerNum = self.contextMenu.player
-        x, y = getPlayerScreenLeft(playerNum) + 60, getPlayerScreenTop(playerNum) + 60
-    elseif self.contextMenu and self.contextMenu.currentOptionRect then
-        local r = self.contextMenu.currentOptionRect
-        x, y = r.x + r.width + 8, r.y
-        if x + W > maxX then x = r.x - W - 8 end
-    end
-    x = math.max(0, math.min(x, maxX - W - 1))
-    y = math.max(0, math.min(y, maxY - H - 1))
-    -- a top-level element under the cursor takes the mouse from the tile below
-    -- (the game's isMouseOver): the tile dropped the tooltip, the next frame
-    -- wanted it again - it flickered and never showed
-    local cx, cy = getMouseX(), getMouseY()
-    if cx >= x - 4 and cx < x + W + 4 and cy >= y - 4 and cy < y + H + 4 then
-        if cx - W - 16 >= 0 then
-            x = cx - W - 16
-        elseif cy - H - 16 >= 0 then
-            y = cy - H - 16
-        else
-            y = math.min(maxY - H - 1, cy + 24)
+    if preview then
+        local b = preview
+        if b[3] < W + 6 or b[4] < H + 8 then return end
+        x = math.max(b[1], math.min(b[5], b[1] + b[3] - W - 6))
+        y = math.max(b[2], math.min(b[6], b[2] + b[4] - H - 8))
+    else
+        if not self.followMouse and self.anchorBottomLeft then y = my - H end
+        if self.contextMenu and self.contextMenu.joyfocus then
+            local playerNum = self.contextMenu.player
+            x, y = getPlayerScreenLeft(playerNum) + 60, getPlayerScreenTop(playerNum) + 60
+        elseif self.contextMenu and self.contextMenu.currentOptionRect then
+            local r = self.contextMenu.currentOptionRect
+            x, y = r.x + r.width + 8, r.y
+            if x + W > maxX then x = r.x - W - 8 end
         end
+        x = math.max(0, math.min(x, maxX - W - 1))
+        y = math.max(0, math.min(y, maxY - H - 1))
+        -- a top-level element under the cursor takes the mouse from the tile below
+        -- (the game's isMouseOver): the tile dropped the tooltip, the next frame
+        -- wanted it again - it flickered and never showed
+        local cx, cy = getMouseX(), getMouseY()
+        if cx >= x - 4 and cx < x + W + 4 and cy >= y - 4 and cy < y + H + 4 then
+            if cx - W - 16 >= 0 then
+                x = cx - W - 16
+            elseif cy - H - 16 >= 0 then
+                y = cy - H - 16
+            else
+                y = math.min(maxY - H - 1, cy + 24)
+            end
+        end
+        if fold then x, y = fold.x, fold.y end   -- (folding: where it was, the menu lies over it)
     end
-    if fold then x, y = fold.x, fold.y end   -- (folding: where it was, the menu lies over it)
     self:setX(x)
     self:setY(y)
     self:setWidth(W)
     self:setHeight(H)
+    if preview then x, y = self:getAbsoluteX(), self:getAbsoluteY() end
 
     -- plate: shadow, window color, frame
     self:drawRect(4, 6, W, H, 0.45 * k, 0, 0, 0)
@@ -759,8 +801,14 @@ local function renderTip(self, fold)
     if rows then
         local ry = GAP + hd.h + GAP + bodyH
         if bodyH > 0 then ry = ry + descLineH - T.fontH(T.fontText) end
+        local meterStart
+        if self.knoxModuleSample then
+            for _, row in ipairs(rows) do
+                if row.frac then meterStart = math.max(meterStart or 0, T.measure(T.fontText, row.label) + 12) end
+            end
+        end
         for _, row in ipairs(rows) do
-            drawMeterRow(self, row, m, ry, W - m * 2, k)
+            drawMeterRow(self, row, m, ry, W - m * 2, k, meterStart)
             ry = ry + descLineH
         end
     end
@@ -799,20 +847,35 @@ local function renderTip(self, fold)
     local hx = m
     local kh = T.fontTileH + 4
     for _, h in ipairs(hints()) do
-        T.keyHint(self, hx, fy + GAP + 1 + GAP, h.key, h.label, kh, k)
-        hx = hx + h.w + HINT_GAP
+        T.keyHint(self, hx, fy + GAP + 1 + GAP, preview and h.previewKey or h.key, h.label, kh, k)
+        hx = hx + (preview and h.previewW or h.w) + HINT_GAP
     end
     if quick then
+        local key = preview and quick.previewKey or quick.key
         if quickRow then
-            T.keyHint(self, m, fy + GAP + 1 + GAP + kh + HINT_ROW_GAP, quick.key, quick.label, kh, k)
+            T.keyHint(self, m, fy + GAP + 1 + GAP + kh + HINT_ROW_GAP, key, quick.label, kh, k)
         else
-            T.keyHint(self, hx, fy + GAP + 1 + GAP, quick.key, quick.label, kh, k)
+            T.keyHint(self, hx, fy + GAP + 1 + GAP, key, quick.label, kh, k)
         end
     end
 end
 
+-- Settings preview, 2026-11-23: reuse the item's full tooltip in the
+-- card without taking over the normal mouse tooltip or checking the live load offer.
+function K.newPreview(host, item, quick)
+    if not item then return end
+    local tip = ISToolTipInv:new(item)
+    tip.followMouse = false
+    tip.knoxPreview = {}
+    tip.knoxQuickFor, tip.knoxQuick = item, quick
+    tip:initialise()
+    tip:instantiate()
+    host:addChild(tip)
+    return tip
+end
+
 function ISToolTipInv:render()
-    local fold = (self == K.tip) and folding() or nil
+    local fold = not self.knoxPreview and (self == K.tip) and folding() or nil
     if not fold then return renderTip(self, nil) end
     -- turning into the menu: under the menu's plate, cut to the plate's height
     -- as it goes to the menu's (fold.toH, set by the menu)

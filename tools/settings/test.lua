@@ -15,8 +15,14 @@ local function run(name, f)
 end
 
 local W
+local function finishClose(win)
+    win:close()
+    clock = clock + 301
+    win.modal:prerender()
+    win.modal:render()
+end
 local function open()
-    if S.instance then S.instance:close() end
+    if S.instance then finishClose(S.instance) end
     S.open()
     W = S.instance
 end
@@ -52,9 +58,264 @@ run("opens", function()
     check("seven pages", #S.PAGES == 7)
 end)
 
+run("settings consume background input from opening to the end of the closing fade", function()
+    local cover = W.modal
+    check("behind settings and above the main screen", W.parent == cover and cover.inUIManager and cover.alwaysOnTop)
+    check("covers the screen", cover:getWidth() == getCore():getScreenWidth() and cover:getHeight() == getCore():getScreenHeight())
+    check("background mouse and keys consumed", cover:onMouseDown(0, 0) and cover:onMouseUp(0, 0)
+        and cover:onRightMouseDown(0, 0) and cover:onRightMouseUp(0, 0) and cover:onMouseWheel(1) and cover:isKeyConsumed())
+    local wasAnim = T.settings.anim
+    T.settings.anim = "1"
+    clock = clock + 175
+    cover:prerender()
+    W:prerender()
+    check("window and backdrop share half the opening transition", cover.fade == 0.5 and T.settingsWindowAlpha == 0.5 and W.transitionY > 0)
+    cover:render()
+    check("scope ends after the window and its children", T.settingsWindowAlpha == nil)
+    clock = clock + 175
+    cover:prerender()
+    W:prerender()
+    check("fully open and centered", cover.fade == 1 and W.transitionY == 0)
+    cover:onKeyRelease(Keyboard.KEY_ESCAPE)
+    check("Escape begins closing the settings", S.instance == W and W.closing and W:getIsVisible())
+    clock = clock + 150
+    cover:prerender()
+    check("closing fade still protects the background", cover.inUIManager and cover.fade == 0.5 and cover:onMouseDown(0, 0))
+    cover:render()
+    clock = clock + 151
+    cover:prerender()
+    check("background released", not cover.inUIManager and S.instance == nil and not W:getIsVisible())
+    T.settings.anim = wasAnim
+    open()
+end)
+
+run("closing while a settings slider is held saves it and clears the gesture", function()
+    local cards = KnoxSettingsCards
+    cards.drag = {kind = "slider"}
+    W.pressed, W.catDrag, W.moduleSlotDrag = "close", {}, {}
+    local saved = 0
+    local saveSettings = T.saveSettings
+    T.saveSettings = function() saved = saved + 1 end
+    W:close()
+    T.saveSettings = saveSettings
+    check("slider is saved and released as the close starts", saved == 1 and cards.drag == nil)
+    check("other pressed or dragged controls are cleared", not W.pressed and not W.catDrag and not W.moduleSlotDrag)
+    S.open()
+    check("reversing the close keeps the same window and starts idle", S.instance == W and not W.closing and cards.drag == nil)
+end)
+
+run("container borders and header icons in whole screen pixels", function()
+    local K = KnoxFirstRunPics.kit
+    local previous = KnoxLootPanel
+    local icons, bands = {}, {}
+    KnoxLootPanel = {drawIcon = function(_, r, kind)
+        icons[#icons + 1] = {x = r[1], y = r[2], width = r[3], height = r[4], kind = kind}
+    end}
+    local ui = ISPanel:new(0, 0, 1000, 400)
+    ui.drawRect = function(_, x, y, w, h, a, r, g, b)
+        local c = T.color.border
+        if r == c.r and g == c.g and b == c.b then bands[#bands + 1] = {x, y, w, h} end
+    end
+    local ok, err = pcall(function()
+        for _, z in ipairs({1, 4 / 3}) do
+            icons, bands = {}, {}
+            K.at(ui, 13, 17, z)
+            K.cells(13, 29, 3, 96, true, 3)
+            check("same three-pixel perimeter at scale " .. z, #bands == 4 and bands[1][4] == 3 and bands[2][4] == 3
+                and bands[3][3] == 3 and bands[4][3] == 3)
+            K.hbutton(73, 4, 16, "sort", T.color.text, T.color.tileEdge)
+            K.lootHeader(1, 0, 250, "CUPBOARD", "5x4", nil, 24)
+            local side = math.floor(16 * z + 0.5)
+            check("stock sort and take icons use equal square buttons at scale " .. z, #icons == 3
+                and icons[1].kind == "sort" and icons[2].kind == "sort" and icons[3].kind == "take"
+                and icons[1].width == side and icons[2].width == side and icons[3].width == side
+                and icons[1].height == side and icons[2].height == side and icons[3].height == side)
+            K.lootHeader(1, 0, 250, "CUPBOARD", "5x4", nil, nil, nil, 3)
+            local sort, take = icons[4], icons[5]
+            local rimTop = K.sy(28) - 2
+            local gap = sort.y - K.sy(0)
+            check("equal gaps around loot buttons and above the grid rim at scale " .. z,
+                take.y == sort.y and gap > 0 and gap == rimTop - sort.y - sort.height
+                and gap == K.sx(251) - sort.x - sort.width and gap == sort.x - take.x - take.width)
+        end
+    end)
+    KnoxLootPanel = previous
+    check("geometry fixture completed", ok, err)
+end)
+
+run("animation preview fades after child windows and inside the preview bounds", function()
+    local D = KnoxSettingsPics
+    local ui, state = ISPanel:new(0, 0, 900, 450), {focus = "anim.needles"}
+    local alpha, bounds
+    ui.drawRect = function(_, x, y, w, h, a) alpha, bounds = a, {x, y, w, h} end
+    T.clipBound(ui, 10, 20, 850, 400)
+    D.anim(ui, state, 5, 5, 890, 352, 1, 1)
+    D.drawCycleFade(ui)
+    check("closed cycle starts fully covered", alpha == 1 and bounds[1] == 10 and bounds[2] == 20 and bounds[3] == 850 and bounds[4] == 307)
+    D.anim(ui, state, 5, 5, 890, 352, 1, 1.1)
+    D.drawCycleFade(ui)
+    check("visible halfway through fade in", math.abs(alpha - 0.5) < 0.001)
+    D.anim(ui, state, 5, 5, 890, 352, 1, 1.3)
+    alpha = nil
+    D.drawCycleFade(ui)
+    check("no veil over the scene at steady state", alpha == nil)
+    D.anim(ui, state, 5, 5, 890, 352, 1, 1 + state.duration - 0.15)
+    D.drawCycleFade(ui)
+    check("visible halfway through fade out", math.abs(alpha - 0.5) < 0.001)
+    T.clipBound(ui)
+end)
+
+run("controls draw the complete scrolling title and the cursor after the demo windows", function()
+    local D = KnoxSettingsPics
+    local ui, st = ISPanel:new(0, 0, 1100, 400), {}
+    local title, room, alignment, drew = nil, nil, nil, 0
+    local marquee, names, translate = T.marquee, getItemNameFromFullType, getText
+    getItemNameFromFullType = function(name)
+        return name == "Base.Bag_Schoolbag" and "Very Long School Backpack Name" or name
+    end
+    getText = function(key, ...) return key == "IGUI_Knox_Kg" and "kg" or translate(key, ...) end
+    D.words()
+    T.marquee = function(p, state, s, x, y, w, c, f, a, outer)
+        title, room, alignment = s, w, outer
+        marquee(p, state, s, x, y, w, c, f, a, outer)
+    end
+    T.clipBound(ui, 10, 10, 1050, 380)
+    local ok, err = pcall(D.controls, ui, st, 0, 0, 1100, 400, 1, 1, "menu")
+    T.marquee, getItemNameFromFullType, getText = marquee, names, translate
+    D.words()
+    check("long title reaches the shared marquee with a clip", ok and title == "VERY LONG SCHOOL BACKPACK NAME"
+        and room > 0 and room < 289 and alignment == ui.knoxClipBound, err or (tostring(title) .. " / " .. tostring(room)))
+    T.clipBound(ui)
+    local P = KnoxFirstRunPics
+    local tex, cursor = P.tex, {}
+    P.tex = function() return cursor end
+    ui.drawTexture = function(_, image)
+        if image == cursor then drew = drew + 1 end
+    end
+    D.drawPreviewCursor(ui)
+    P.tex = tex
+    check("late cursor draws the actual cursor texture once and balances clip", ui.previewCursor ~= nil and drew == 1 and ui.stencils == 0)
+end)
+
+run("detached inspect uses an independent 3D viewport and existing camera controls", function()
+    local oldType, scripts, bounds = instanceof, getScriptManager, knoxModelBounds
+    local footprint, weight, sceneAlpha = KnoxFootprint, KnoxGrid.weightOf, knoxInspectSceneAlpha
+    local keyDown, rightDown = isKeyDown, MOUSE.down[1]
+    local gun = {getWorldStaticModel = function() return "Base.PistolModel" end, getMaxAmmo = function() return 15 end,
+        getDisplayName = function() return "M9 Pistol" end, getDisplayCategory = function() return "Weapon" end,
+        getFullType = function() return "Base.Pistol" end,
+        getConditionMax = function() return 10 end, isRanged = function() return true end, isCustomColor = function() return false end,
+        IsDrainable = function() return false end, getFluidContainer = function() return nil end}
+    setmetatable(gun, {__index = function() return function() return 1 end end})
+    instanceof = function(item, kind) return item == gun and kind == "HandWeapon" end
+    getScriptManager = function() return {getModelScript = function(_, key)
+        return {getName = function() return key end, getFullType = function() return key end}
+    end} end
+    knoxModelBounds = function() return "0,0,0,2,4,6" end
+    KnoxFootprint, KnoxGrid.weightOf = {overrides = {}, get = function() return 1, 2 end}, function() return 1.5 end
+    local sent
+    knoxInspectSceneAlpha = function(_, a) sent = a end
+    local ok, err = pcall(function()
+        gun.getVisual, gun.getClothingItem, gun.getClothingItemName, gun.getTooltip = false, false, false, false
+        local host = ISPanel:new(0, 0, 1100, 400)
+        local panel = KnoxInspectWindow.newPreview(host, gun, 348)
+        local scene = panel.scene
+        local scale, shift = scene.commands.getObjectScale, scene.commands.getObjectTranslation
+        check("native model and spacious viewport requested", scene.model == "Base.PistolModel" and scene.commands.createModel[2] == scene.model
+            and panel.sceneH >= 90 and panel.infoY > scene:getY() + scene:getHeight() and panel:getHeight() <= 348)
+        check("model bounds centered in all axes", shift[1] == -scale[1] and shift[2] == -2 * scale[2] and shift[3] == -3 * scale[3])
+        scene:onMouseDown(5, 5)
+        scene:onMouseMove(12, 8)
+        check("drag orbits the camera", scene.ry == 36 and scene.rx == 24)
+        isKeyDown = function(key) return key == Keyboard.KEY_LSHIFT end
+        scene:onMouseMove(16, 0)
+        check("Shift drag rolls the camera", scene.rz == 8 and scene.ry == 36)
+        scene:onMouseUp(5, 5)
+        MOUSE.down[1] = true
+        scene:onRightMouseDown(5, 5)
+        scene:onMouseMove(7, -3)
+        scene:onRightMouseUp(5, 5)
+        check("right drag pans the camera", scene.panX == 7 and scene.panY == -3)
+        scene:onMouseWheel(-1)
+        check("wheel zooms", scene.zoom == scene.baseZoom + 1)
+        scene:onMouseDown(5, 5)
+        check("double click resets camera without activating a live window", scene.rx == 20 and scene.ry == 30 and scene.rz == 0
+            and scene.panX == 0 and scene.panY == 0 and scene.zoom == scene.baseZoom and KnoxInspectWindow.active == nil and #KnoxInspectWindow.list == 0)
+        panel.previewAlpha, T.settingsWindowAlpha = 0.5, 0.5
+        scene:prerender()
+        check("3D opacity follows both settings transitions", sent == 0.25)
+        local compact = KnoxInspectWindow.newPreview(host, gun, 240)
+        compact:prerender()
+        check("small previews leave usable height for the 3D model and keep all stats",
+            compact.sceneH >= 70 and compact.statColumns == 2 and #compact.rows == #panel.rows and compact:getHeight() <= 240)
+    end)
+    T.settingsWindowAlpha = nil
+    instanceof, getScriptManager, knoxModelBounds = oldType, scripts, bounds
+    KnoxFootprint, KnoxGrid.weightOf, knoxInspectSceneAlpha = footprint, weight, sceneAlpha
+    isKeyDown, MOUSE.down[1] = keyDown, rightDown
+    check("inspect fixture completed", ok, err)
+end)
+
+run("quick transfer moves the source icon but keeps its tile in place", function()
+    local D, K = KnoxSettingsPics, KnoxFirstRunPics.kit
+    local ui, state, moved = ISPanel:new(0, 0, 1100, 400), {}, false
+    local tile = K.tile
+    K.tile = function(x, y, item, alpha, jx, jy)
+        if (jx or 0) ~= 0 or (jy or 0) ~= 0 then moved = true end
+        return tile(x, y, item, alpha, jx, jy)
+    end
+    local ok, err = pcall(function()
+        for i = 0, 40 do D.controls(ui, state, 0, 0, 1100, 400, 1, 1 + i / 24, "quickMove") end
+    end)
+    K.tile = tile
+    check("transfer motion rendered", ok and moved, err)
+end)
+
+run("control hints and the preview windows have separate vertical space", function()
+    local D = KnoxSettingsPics
+    local ui = ISPanel:new(0, 0, 1100, 400)
+    local rect = T.rect
+    local fixedY
+    for _, sample in ipairs({{"alt", 1.3, 212}, {"open", 1.5, 259}}) do
+        local hintY
+        T.rect = function(panel, x, y, w, h, color, a)
+            if color == T.color.header and y > sample[3] then hintY = y end
+            return rect(panel, x, y, w, h, color, a)
+        end
+        local ok, err = pcall(function()
+            local st = {}
+            D.controls(ui, st, 0, 0, 1100, 400, 1, 1, sample[1])
+            D.controls(ui, st, 0, 0, 1100, 400, 1, 1 + sample[2], sample[1])
+        end)
+        T.rect = rect
+        check(sample[1] .. " hint below the window and shadow", ok and hintY and hintY > sample[3] + 6, err)
+        fixedY = fixedY or hintY
+        check(sample[1] .. " hint uses the same bottom row", hintY ~= nil and hintY == fixedY)
+    end
+end)
+
 run("every setting once", function()
     local seen = {}
+    -- (the card pages, settings_v2 2026-11-17: their cards' settings; each kind as the old rows name it)
+    local kinds = {}
+    for _, s in ipairs(T.LOOK) do kinds[s.key] = "slider" end
+    for _, s in ipairs(T.SWITCHES) do kinds[s.key] = "switch" end
+    for _, s in ipairs(T.CHOICES) do kinds[s.key] = "choice" end
+    kinds.skin = "skin"
     for _, p in ipairs(S.PAGES) do
+        if KnoxSettingsCards.has(p) then
+            for _, key in ipairs(KnoxSettingsCards.keysOf(p)) do
+                -- (Viewpoint's and the health's: on their page whether there or not - dimmed without Viewpoint)
+                local k = (kinds[key] or "?") .. ":" .. key
+                local s = nil
+                for _, x in ipairs(T.SWITCHES) do if x.key == key then s = x end end
+                for _, x in ipairs(T.LOOK) do if x.key == key then s = x end end
+                if not (s and s.only) then
+                    check("once " .. k, not seen[k], p)
+                    seen[k] = true
+                end
+            end
+        end
         for _, e in ipairs(W.L.pages[p].items) do
             if e.key and e.kind ~= "sec" then
                 local k = e.kind .. ":" .. e.key
@@ -76,11 +337,32 @@ run("every setting once", function()
         else check("switch " .. s.key, seen["switch:" .. s.key]) end
     end
     for _, s in ipairs(T.CHOICES) do check("choice " .. s.key, seen["choice:" .. s.key]) end
-    for _, name in ipairs(T.MODULES) do check("module " .. name, seen["mod:" .. name]) end
+    local order = {}
+    for _, row in ipairs(W.L.pages.modules.items) do
+        if row.kind == "mod" then order[#order+1] = row.key end
+    end
+    check("approved module order", table.concat(order,",") ==
+        "menu,newgame,inventory,tooltips,menus,rmenu,hotbar,fluids,stove,dashboard,generator")
+    for _, name in ipairs(T.MODULES) do
+        check("module " .. name, (seen["mod:" .. name] == true) == (name ~= "devices"))
+    end
     for _, a in ipairs(KnoxControls.ACTIONS) do check("bind " .. a.id, seen["bind:" .. a.id]) end
-    check("camp", item("menu", "camp") ~= nil)
-    check("cats", item("order", "cats") ~= nil)
-    check("skins", item("look", "skins") ~= nil)
+    check("camp", KnoxSettingsCards.hasKind("menu", "camp"))
+    check("cats", KnoxSettingsCards.hasKind("order", "cats"))
+    check("skins", seen["skin:skin"] == true)
+end)
+
+run("animation switches preserve their own settings", function()
+    local oldMaster, oldRoll = T.settings.anim, T.settings["anim.roll"]
+    T.settings.anim = "1"
+    T.settings["anim.roll"] = "0"
+    check("rolling disabled", not T.animOn("anim.roll") and T.anim(0.25, "anim.roll") == 1)
+    check("container switching still animated", T.animOn("anim.switch") and T.anim(0.25, "anim.switch") == 0.25)
+    T.settings.anim = "0"
+    check("master turns both off", not T.animOn("anim.switch") and not T.animOn("anim.roll"))
+    T.settings.anim = "1"
+    check("individual choice preserved", not T.animOn("anim.roll") and T.animOn("anim.switch"))
+    T.settings.anim, T.settings["anim.roll"] = oldMaster, oldRoll
 end)
 
 run("every page draws", function()
@@ -95,10 +377,11 @@ run("every page draws", function()
     end
 end)
 
-run("one height, within 15 cells", function()
-    local L = W.L
-    check("content", L.viewH <= T.cell * 15 + 1, L.viewH)
-    check("fits 1080", W:getHeight() <= 1080 - T.cell * 2, W:getHeight())
+-- (the frame of settings_v2, the author 2026-11-17: the mockup's 1480 x 920 at 1080p)
+run("the frame at 1080p", function()
+    check("1480 wide", W:getWidth() == 1480, W:getWidth())
+    check("920 high", W:getHeight() == 920, W:getHeight())
+    check("the view between the head and the foot", W.L.viewY == 105 and W.L.viewH == 736, W.L.viewY .. " " .. W.L.viewH)
 end)
 
 run("720p", function()
@@ -106,7 +389,7 @@ run("720p", function()
     T.refresh()
     open()
     local L = W.L
-    check("fits 720", W:getHeight() <= 720 - T.cell * 2, W:getHeight())
+    check("fits 720", W:getHeight() <= 720 - 16 and W:getWidth() <= 1920 - 16, W:getHeight())
     check("view", L.viewH > T.cell * 4, L.viewH)
     -- (the test's texts are shorter than the real ones: a lower screen, so pages scroll)
     SCREEN.h = 560
@@ -162,54 +445,232 @@ run("thumb and track", function()
 end)
 
 run("slider on a scrolled page", function()
+    -- (the look's cards, settings_v2 2026-11-17: the background's slider among the opacities, scrolled to)
+    local C = KnoxSettingsCards
     page("look")
-    local e = item("look", "slider", "look.bg")
-    local L = W.L
-    -- scrolled so the slider is in the view, but not where it was at the top
-    W.target = math.min(W:maxScroll(), e.y - L.viewH / 2)
+    W.target = 0
     settle()
+    local L = W.L
+    local b
+    for _ = 1, 40 do
+        frames()
+        b = C.boxOf("slider", "look.bg")
+        if b and W.scroll > 0 and b.y > L.viewY + 10 and b.y < L.viewY + L.viewH - 40 then break end
+        W:onMouseWheel(1)
+        settle()
+        b = nil
+    end
     check("scrolled", W.scroll > 0, W.scroll)
-    local oy = W:pageTop()
-    local y = oy + e.y + math.floor(L.sliderH / 2)
-    check("in view", y > L.viewY and y < L.viewY + L.viewH, y)
-    mouse(L.sliderX + L.sliderW, y)
-    W:onMouseDown(L.sliderX + L.sliderW, y)
-    check("sliding", W.sliding == e)
+    check("in view", b ~= nil)
+    if not b then return end
+    local y = b.y + 4
+    mouse(b.x + b.w - 2, y)
+    W:onMouseDown(b.x + b.w - 2, y)
+    check("sliding", C.drag ~= nil)
     MOUSE.down[0] = true
     frames()
-    check("max", tonumber(T.settings["look.bg"]) == e.spec.max, T.settings["look.bg"])
-    mouse(L.sliderX - 50, y)
+    check("max", T.look("look.bg") == 100, T.settings["look.bg"])
+    mouse(b.x - 50, y)
     frames()
-    check("min", tonumber(T.settings["look.bg"]) == e.spec.min, T.settings["look.bg"])
+    check("min", T.look("look.bg") == 0, T.settings["look.bg"])
     MOUSE.down[0] = false
     frames()
-    W:onMouseUp(L.sliderX, y)
-    check("let go", W.sliding == nil)
+    W:onMouseUp(b.x, y)
+    check("let go", C.drag == nil)
+    T.settings["look.bg"] = "100"
+end)
+
+run("cards: the sound", function()
+    local C = KnoxSettingsCards
+    local was = SCREEN.h
+    SCREEN.h = 1080
+    T.refresh()
+    open()
+    page("sound")
+    W.target = 0
+    settle()
+    mouse(W.L.x0 + 10, W.L.viewY + 40)
+    frames(2)
+    check("a card page", W.L.pages.sound.cards == true)
+    check("search's slider", C.boxOf("slider", "search.sound") ~= nil)
+    check("the hands' slider", C.boxOf("slider", "ui.sound") ~= nil)
+    -- the music: two switches, the volume only while others are heard
+    local hear
+    for _ = 1, 40 do
+        frames()
+        hear = C.boxOf("switch", "musicHear")
+        if hear and hear.y > W.L.viewY + 10 and hear.y < W.L.viewY + W.L.viewH - 40 then break end
+        W:onMouseWheel(1)
+        settle()
+        hear = nil
+    end
+    check("hear's switch in view", hear ~= nil)
+    check("share's switch", C.boxOf("switch", "musicShare") ~= nil)
+    if hear then
+        T.settings["musicHear"] = "0"
+        frames()
+        check("volume dead with hear off", C.boxOf("slider", "music.others") == nil)
+        W:onMouseDown(hear.x + 3, hear.y + 3)
+        W:onMouseUp(hear.x + 3, hear.y + 3)
+        check("hear on", T.switch("musicHear"))
+        frames()
+        local v = C.boxOf("slider", "music.others")
+        check("volume live with hear on", v ~= nil)
+        if v and hear then check("the volume as wide as the card", v.w > hear.w * 10, v.w) end
+    end
+    T.settings["musicHear"] = nil
+    SCREEN.h = was
+    T.refresh()
+    open()
+end)
+
+run("menu hover pauses without accruing time behind settings", function()
+    local old = T.settings.anim
+    T.settings.anim = "1"
+    local state = {k = 0.5, ms = 100, untilMs = 600}
+    check("paused opacity stays put", T.menuHoverAlpha(state, true, 1100, true) == 0.5)
+    check("paused hover retains remaining hold", state.untilMs == 1600)
+    check("normal fade resumes", T.menuHoverAlpha(state, true, 1200) == 1)
+    T.settings.anim = "0"
+    check("hover steps without animation", T.menuHoverAlpha(state, false, 1300) == 0)
+    T.settings.anim = old
+end)
+
+run("cards: the menu", function()
+    local C = KnoxSettingsCards
+    local was = SCREEN.h
+    SCREEN.h = 1080
+    T.refresh()
+    -- (a camp with one keepsake: the button puts it back in one press)
+    local reset = 0
+    local keepWas = KnoxMenuKeep
+    KnoxMenuKeep = {list = {{type = "Base.Axe"}}}
+    function KnoxMenuKeep.load() return KnoxMenuKeep.list end
+    function KnoxMenuKeep.reset() reset = reset + 1 KnoxMenuKeep.list = {} end
+    open()
+    page("menu")
+    W.target = 0
+    settle()
+    mouse(W.L.x0 + 10, W.L.viewY + 40)
+    frames(2)
+    check("a card page", W.L.pages.menu.cards == true)
+    check("news consolidated in menu elements", C.boxOf("tri", "menu.knews") ~= nil and C.boxOf("switch", "news") == nil)
+    check("menu defaults: visible", T.choice("menu.mods") == "show" and T.choice("menu.zb") == "show" and T.choice("menu.knews") == "show")
+    check("menu defaults: hidden", T.choice("menu.version") == "hide" and T.choice("menu.bug") == "hide" and T.choice("menu.terms") == "hide")
+    local oldNews, oldMode = T.settings.news, T.settings["menu.knews"]
+    T.settings.news = "0"
+    check("legacy news off preserved", T.choice("menu.knews") == "hide")
+    T.settings["menu.knews"] = "hover"
+    check("explicit news mode overrides legacy setting", T.choice("menu.knews") == "hover")
+    T.settings.news, T.settings["menu.knews"] = oldNews, oldMode
+    local b
+    for _ = 1, 40 do
+        frames()
+        b = C.boxOf("camp", "camp")
+        if b and b.y > W.L.viewY + 10 and b.y < W.L.viewY + W.L.viewH - 40 then break end
+        W:onMouseWheel(1)
+        settle()
+        b = nil
+    end
+    check("the camp's button in view", b ~= nil)
+    check("the bar's switch", C.boxOf("switch", "barHigh") ~= nil)
+    if b then
+        W:onMouseDown(b.x + 5, b.y + 5)
+        W:onMouseUp(b.x + 5, b.y + 5)
+        check("camp put back", reset == 1, reset)
+        frames()
+        check("nothing to take: no button", C.boxOf("camp", "camp") == nil)
+    end
+    KnoxMenuKeep = keepWas
+    SCREEN.h = was
+    T.refresh()
+    open()
+end)
+
+run("cards: the look", function()
+    local C = KnoxSettingsCards
+    local was = SCREEN.h
+    SCREEN.h = 1080
+    T.refresh()
+    open()
+    page("look")
+    W.target = 0
+    settle()
+    mouse(W.L.x0 + 10, W.L.viewY + 40)
+    frames(2)
+    check("a card page", W.L.pages.look.cards == true)
+    -- the skin's switch: a place clicked puts that skin on - its colours flowing over, then worn
+    T.settings["skin"] = "sand"
+    T.applySkin()
+    local tri = C.boxOf("tri", "skin")
+    check("the skin's switch", tri ~= nil)
+    if tri then
+        check("eight places", tri.w >= 24 * 7 + 26 - 2 and tri.w <= 24 * 7 + 26 + 2, tri.w)
+        W:onMouseDown(tri.x + 24 * 2 + 10, tri.y + 10)
+        W:onMouseUp(tri.x + 24 * 2 + 10, tri.y + 10)
+        check("blood picked", T.settings["skin"] == "blood", T.settings["skin"])
+        for _ = 1, 40 do frames() end
+        check("blood worn", T.skin() == "blood", T.skin())
+    end
+    -- its own colour: a slider moved puts the custom skin on
+    local hue = C.boxOf("slider", "skin.hue")
+    check("the hue's slider", hue ~= nil)
+    if hue then
+        mouse(hue.x + 30, hue.y + 4)
+        W:onMouseDown(hue.x + 30, hue.y + 4)
+        MOUSE.down[0] = true
+        frames()
+        MOUSE.down[0] = false
+        frames()
+        W:onMouseUp(hue.x + 30, hue.y + 4)
+        check("custom on", T.settings["skin"] == "custom", T.settings["skin"])
+        for _ = 1, 20 do frames() end
+    end
+    T.settings["skin"] = "sand"
+    T.settings["skin.hue"] = nil
+    T.applySkin()
+    -- the hotbar: its switch on the row, the wait's slider only with it on
+    local sw
+    for _ = 1, 40 do
+        frames()
+        sw = C.boxOf("switch", "hotbar.hide")
+        if sw and sw.y > W.L.viewY + 10 and sw.y < W.L.viewY + W.L.viewH - 40 then break end
+        W:onMouseWheel(1)
+        settle()
+        sw = nil
+    end
+    check("the hotbar's switch in view", sw ~= nil)
+    if sw then
+        T.settings["hotbar.hide"] = "0"
+        frames()
+        check("its wait dead with it off", C.boxOf("slider", "hotbar.hideTime") == nil)
+        check("its opacity live", C.boxOf("slider", "hotbar.alpha") ~= nil)
+        W:onMouseDown(sw.x + 3, sw.y + 3)
+        W:onMouseUp(sw.x + 3, sw.y + 3)
+        check("hide on", T.switch("hotbar.hide"))
+        frames()
+        check("its wait live with it on", C.boxOf("slider", "hotbar.hideTime") ~= nil)
+        T.settings["hotbar.hide"] = "0"
+    end
+    SCREEN.h = was
+    T.refresh()
+    open()
 end)
 
 run("a click out of the view", function()
     page("modules")
     local L = W.L
-    -- a module's row scrolled out of the view - under the header or over the
-    -- foot - but still inside the window: its place there is not it
-    local e, y
-    for _, s in ipairs({0, W:maxScroll()}) do
-        W.target = s
-        settle()
-        for _, it in ipairs(W.L.pages.modules.items) do
-            local iy = W:pageTop() + it.y + 4
-            local out = iy < L.viewY or iy >= L.viewY + L.viewH
-            if not e and it.kind == "mod" and out and iy > 0 and iy < W:getHeight() - T.pad * 2 - L.footH then e, y = it, iy end
-        end
-        if e then break end
-    end
-    check("one out", e ~= nil, W:maxScroll())
-    if e then
-        local was = W.want[e.key]
-        W:onMouseDown(L.x0 + 10, y)
-        W:onMouseUp(L.x0 + 10, y)
-        check("not taken", W.want[e.key] == was)
-    end
+    local e = item("modules","mod","menu")
+    local y = L.viewY - 5
+    W.scroll = e.y + e.switchY + 9
+    W.target = W.scroll
+    frames()
+    local x = L.x0 + 28*L.z
+    check("switch under header", W:pageTop()+e.y+e.switchY+4 == y)
+    local was = W.want[e.key]
+    W:onMouseDown(x,y)
+    W:onMouseUp(x,y)
+    check("not taken", W.want[e.key] == was)
     KnoxWindowDrag.stop(W)
 end)
 
@@ -222,17 +683,141 @@ run("page change: back to the top", function()
     check("remembered", S.lastPage == "order")
 end)
 
+-- the card pages (settings_v2, the author 2026-11-17): a switch, a slider dragged, the three-place switch, the modes
+run("cards: loot and bags", function()
+    local C = KnoxSettingsCards
+    -- (at 1080p again: the tests before left a low screen)
+    local was = SCREEN.h
+    SCREEN.h = 1080
+    T.refresh()
+    open()
+    page("game")
+    W.target = 0
+    settle()
+    mouse(W.L.x0 + 10, W.L.viewY + 40)
+    frames(2)
+    check("a card page", W.L.pages.game.cards == true)
+    check("it scrolls", W:maxScroll() > 0, W:maxScroll())
+    -- the modes: Tetris's switch picks Tetris, No Limit's No Limit
+    T.settings["grid.free"] = "0"
+    local b = C.boxOf("mode", "grid.free", "1")
+    check("no limit's switch", b ~= nil)
+    if b then
+        W:onMouseDown(b.x + 2, b.y + 2)
+        W:onMouseUp(b.x + 2, b.y + 2)
+        check("no limit on", T.switch("grid.free"))
+        frames()
+        b = C.boxOf("mode", "grid.free", "1")
+        W:onMouseDown(b.x + 2, b.y + 2)
+        W:onMouseUp(b.x + 2, b.y + 2)
+        check("its switch again: tetris", not T.switch("grid.free"))
+    end
+    -- scrolled down to the search's card: its switch, its slider
+    local s
+    for _ = 1, 40 do
+        frames()
+        s = C.boxOf("switch", "search")
+        if s and s.y > W.L.viewY + 10 and s.y < W.L.viewY + W.L.viewH - 40 then break end
+        W:onMouseWheel(1)
+        settle()
+        s = nil
+    end
+    check("search's switch in view", s ~= nil)
+    if s then
+        T.settings["search"] = "0"
+        W:onMouseDown(s.x + 3, s.y + 3)
+        W:onMouseUp(s.x + 3, s.y + 3)
+        check("search on", T.switch("search"))
+        frames()
+        local sl = C.boxOf("slider", "search.time")
+        check("its slider live with it on", sl ~= nil)
+        if sl then
+            mouse(sl.x + sl.w - 2, sl.y + 4)
+            W:onMouseDown(sl.x + sl.w - 2, sl.y + 4)
+            MOUSE.down[0] = true
+            frames()
+            check("slider max", T.look("search.time") == 400, T.look("search.time"))
+            mouse(sl.x - 40, sl.y + 4)
+            frames()
+            check("slider min", T.look("search.time") == 25, T.look("search.time"))
+            MOUSE.down[0] = false
+            frames()
+            W:onMouseUp(sl.x, sl.y + 4)
+            check("let go", KnoxSettingsCards.drag == nil)
+            T.settings["search.time"] = "100"
+        end
+        T.settings["search"] = "0"
+        frames()
+        check("its slider dead with it off", C.boxOf("slider", "search.time") == nil)
+    end
+    -- the surroundings: a third of the switch clicked picks that place
+    local tri
+    for _ = 1, 40 do
+        frames()
+        tri = C.boxOf("tri", "loot.scope")
+        if tri and tri.y > W.L.viewY + 10 and tri.y < W.L.viewY + W.L.viewH - 40 then break end
+        W:onMouseWheel(1)
+        settle()
+        tri = nil
+    end
+    check("the surroundings' switch in view", tri ~= nil)
+    if tri then
+        W:onMouseDown(tri.x + 2, tri.y + 4)
+        W:onMouseUp(tri.x + 2, tri.y + 4)
+        check("first place", T.choice("loot.scope") == "auto", T.choice("loot.scope"))
+        W:onMouseDown(tri.x + tri.w - 2, tri.y + 4)
+        W:onMouseUp(tri.x + tri.w - 2, tri.y + 4)
+        check("last place", T.choice("loot.scope") == "all", T.choice("loot.scope"))
+        frames()
+        local tl = C.boxOf("tril", "loot.scope")
+        W:onMouseDown(tl.x + 2, tl.y + 6)
+        W:onMouseUp(tl.x + 2, tl.y + 6)
+        check("its name turns it over", T.choice("loot.scope") == "auto", T.choice("loot.scope"))
+        T.settings["loot.scope"] = "all"
+    end
+    check("stencil", W.stencils == 0, W.stencils)
+    SCREEN.h = was
+    T.refresh()
+    open()
+end)
+
+run("changing tabs invalidates card controls before the next draw", function()
+    local cards = KnoxSettingsCards
+    page("look")
+    mouse(W.L.x0 + 10, W.L.viewY + 40)
+    frames()
+    local tri = cards.boxOf("tri", "skin")
+    check("skin control drawn", tri ~= nil)
+    if not tri then return end
+    local x, y = tri.x + 2, tri.y + 2
+    for _, name in ipairs({"modules", "look"}) do
+        for i, p in ipairs(S.PAGES) do
+            if p == name then
+                local r = W:sideRect(i)
+                W:onMouseDown(r[1] + 2, r[2] + 2)
+                break
+            end
+        end
+    end
+    check("tab round trip clears old controls", W.page == "look" and not cards.mouseDown(W, x, y))
+end)
+
+-- (the mockup's: Apply in the foot on the modules' page while a module waits; Close 40 px from the right)
 run("apply only where it means something", function()
     page("look")
     check("none on look", not W:hasApply())
     local cr = W:closeButtonRect()
-    check("close at the right", cr[1] + cr[3] == W:getWidth() - T.pad * 2, cr[1] + cr[3])
+    check("close at the right", cr[1] + cr[3] == math.floor((1480 - 1 - 40) * W.L.z + 0.5), cr[1] + cr[3])
     page("modules")
-    check("on modules", W:hasApply())
+    check("none on modules unchanged", not W:hasApply())
     local name = T.MODULES[1]
     W.want[name] = not W.want[name]
+    check("changed: on modules", W:hasApply())
+    local ar = W.L.applyR
+    check("apply left of close", ar[1] + ar[3] < cr[1], ar[1] + ar[3])
     page("look")
-    check("changed: on look", W:hasApply())
+    check("changed: not on look", not W:hasApply())
+    page("modules")
     W.want[name] = not W.want[name]
     check("back: gone", not W:hasApply())
 end)
@@ -244,11 +829,11 @@ run("module row with the scroll", function()
     local items = W.L.pages.modules.items
     local last
     for _, e in ipairs(items) do if e.kind == "mod" then last = e end end
-    local y = W:pageTop() + last.y + 4
+    local y = W:pageTop() + last.y + last.switchY + 4
     local was = W.want[last.key]
     if y > W.L.viewY and y < W.L.viewY + W.L.viewH then
-        W:onMouseDown(W.L.x0 + 10, y)
-        W:onMouseUp(W.L.x0 + 10, y)
+        W:onMouseDown(W.L.x0 + 28*W.L.z, y)
+        W:onMouseUp(W.L.x0 + 28*W.L.z, y)
         check("toggled", W.want[last.key] == not was)
         W.want[last.key] = was
     else
@@ -256,13 +841,211 @@ run("module row with the scroll", function()
     end
 end)
 
+run("the main menu card advances the video on each visible frame",function()
+    page("modules")
+    local P=KnoxFirstRunPics
+    local oldFrame,oldTex=P.frame,P.videoTex
+    local stamp,shown=0,{}
+    P.frame=function() stamp=stamp+1 oldFrame() end
+    P.videoTex=function(name)
+        if name=="modules_settings" then shown[#shown+1]=stamp end
+        return nil
+    end
+    local want,animations=W.want.menu,T.settings.anim
+    W.want.menu,T.settings.anim=true,"1"
+    W.scroll,W.target=0,0
+    frames(3)
+    check("video receives three distinct game frames",#shown==3 and shown[1]<shown[2] and shown[2]<shown[3])
+    W.scroll,W.target=W:maxScroll(),W:maxScroll()
+    frames(2)
+    check("hidden video does not advance",#shown==3)
+    P.frame,P.videoTex=oldFrame,oldTex
+    W.want.menu,T.settings.anim=want,animations
+end)
+
+run("live animation previews in the Russian settings window", function()
+    local core=getCore()
+    local lang, anim = core.getOptionLanguageName, T.settings.anim
+    core.getOptionLanguageName=function() return "RU" end
+    KnoxSettingsPics.words()
+    local st={}
+    local now=10
+    for _,group in ipairs(T.ANIM_GROUPS) do
+        for _,id in ipairs(group.keys) do
+            st.focus=id
+            for _, mode in ipairs({"1", "0"}) do
+                T.settings.anim = mode
+                local before = DRAWN
+                KnoxSettingsPics.anim(W,st,0,0,800,230,.65,now)
+                check("live " .. id .. " mode " .. mode, st.playing == id and st.labelKey == id
+                    and st.scene.on == T.animOn(id) and DRAWN > before)
+                now=now+.2
+            end
+        end
+    end
+    core.getOptionLanguageName, T.settings.anim = lang, anim
+    KnoxSettingsPics.words()
+end)
+
+run("module samples use their own state", function()
+    page("modules")
+    local M = KnoxSettingsModules
+    for _, group in ipairs(M.groups) do
+        for _, name in ipairs(group.list) do
+            local e = item("modules","mod",name)
+            local saved = W.want[name]
+            W.want[name] = true
+            W.scroll = math.min(W:maxScroll(),e.y)
+            W.target = W.scroll
+            mouse(W.L.x0+100,W.L.viewY+100)
+            frames()
+            check("draw " .. name,e.sample.time ~= nil)
+            if name == "rmenu" then
+                local st=e.sample
+                mouse(st.x+120*st.scale,st.y+80*st.scale)
+                frames()
+                st.selected=1
+                check("wheel wraps to last reload row", M.input(W,"wheel",-1) and st.selected==8)
+                check("arrow wraps to first reload row", M.input(W,"arrow",1) and st.selected==1)
+            end
+            check("interaction preserves switch " .. name,W.want[name])
+            W.want[name]=saved
+        end
+    end
+end)
+
+run("module clicks use the event position even before the next redraw", function()
+    local st = {x = 100, y = 50, scale = 2, time = 0, target = 1, count = 2,
+        left = 0, top = 0, right = 100, bottom = 50,
+        controls = {{id = 1, x = 0, y = 0, w = 40, h = 50}, {id = 2, x = 60, y = 0, w = 40, h = 50}}}
+    local ui = {page = "modules", want = {newgame = true}, inView = function() return true end,
+        moduleUnder = {key = "newgame", sample = st}}
+    local M = KnoxSettingsModules
+    check("click selects the second control despite the stale hover", M.input(ui,"click",nil,240,70) and st.mode == 1)
+    check("click in the gap does not select the old control", not M.input(ui,"click",nil,200,70) and st.mode == 1)
+    ui.closing = true
+    check("closing blocks preview input", not M.input(ui,"click",nil,110,70) and st.mode == 1)
+end)
+
+run("fluid preview forwards input to the game window only in its visible bounds", function()
+    local fluid = {getX = function() return 100 end, getY = function() return 50 end,
+        getWidth = function() return 200 end, getHeight = function() return 150 end,
+        mouseOverWindow = function(_, x, y) return x >= 0 and y >= 20 end,
+        onMouseDown = function(self, x, y)
+            self.clickX, self.clickY, self.dragging = x, y, true
+            return true
+        end}
+    local ui = {page = "modules", want = {fluids = true}, inView = function() return true end,
+        moduleUnder = {key = "fluids"}, previewGuests = {fluids = fluid}}
+    local M = KnoxSettingsModules
+    check("clipped part does not receive clicks", not M.input(ui,"click",nil,130,60) and not fluid.dragging)
+    check("visible part receives local coordinates", M.input(ui,"click",nil,130,90)
+        and fluid.clickX == 30 and fluid.clickY == 40)
+    ui.closing = true
+    M.input(ui,"release")
+    check("release also clears the fluid slider while closing", not fluid.dragging)
+end)
+
+run("oven preview uses the same temperature scale as the game", function()
+    local degree = string.char(176)
+    local stove, microwave = T.OVEN_TEMPERATURES.stove, T.OVEN_TEMPERATURES.microwave
+    check("stove upper stop in Celsius", T.ovenTemperatureText(stove[#stove], true) == "150" .. degree .. "C")
+    check("microwave upper stop in Fahrenheit",
+        T.ovenTemperatureText(microwave[#microwave], false) == "130" .. degree .. "F")
+end)
+
+run("expanded animations keep their controls within the card", function()
+    local C = KnoxSettingsCards
+    page("look")
+    mouse(W.L.x0 + 10, W.L.viewY + 40)
+    local fold
+    for scroll = 0, W:maxScroll(), 48 do
+        W.scroll, W.target = scroll, scroll
+        frames()
+        local b = C.boxOf("animFold", "anim")
+        if b and b.y >= W.L.viewY and b.y + b.h < W.L.viewY + W.L.viewH then
+            fold = b
+            break
+        end
+    end
+    check("fold visible", fold ~= nil)
+    if not fold then return end
+    local knob = C.boxOf("switch", "anim")
+    if knob then
+        local old, painted, draw = T.settings.anim, false, W.drawRect
+        local bx, by, bw, bh = knob.x, knob.y, knob.w, knob.h
+        W.drawRect = function(self, x, y, w, h, a, r, g, b)
+            if x == bx and y == by and w == bw and h == bh and a == 0.15 then painted = true end
+            return draw(self, x, y, w, h, a, r, g, b)
+        end
+        mouse(bx + 3, by + 3)
+        for _, value in ipairs({"0", "1"}) do
+            T.settings.anim, painted = value, false
+            frames()
+            check("hover fill for anim=" .. value, painted)
+        end
+        W.drawRect, T.settings.anim = draw, old
+        mouse(W.L.x0 + 10, W.L.viewY + 40)
+    else
+        check("animation switch found for hover test", false)
+    end
+    local x, y = fold.x + 4, fold.y + 4
+    local collapsedHeight = W:maxScroll()
+    local previousMaster = T.settings.anim
+    T.settings.anim = "1"
+    local start = clock
+    W:onMouseDown(x, y)
+    W:onMouseUp(x, y)
+    W:prerender()
+    check("starts at collapsed height", W:maxScroll() == collapsedHeight)
+    clock = start + 125
+    W:prerender()
+    fold = C.boxOf("animFold", "anim")
+    check("fold stays in place during opening", fold and fold.y + 4 == y)
+    local mid = W:maxScroll()
+    clock = start + 250
+    W:prerender()
+    local full = W:maxScroll()
+    check("halfway at 125 ms", mid > collapsedHeight and full > mid and math.abs(mid * 2 - full - collapsedHeight) <= 1)
+    check("fully open at 250 ms", full > collapsedHeight)
+    W:onMouseDown(x, y)
+    clock = clock + 125
+    W:prerender()
+    check("halfway at 125 ms on close", math.abs(W:maxScroll() - mid) <= 1)
+    W:onMouseDown(x, y)
+    W:prerender()
+    check("reversing preserves current height", math.abs(W:maxScroll() - mid) <= 1)
+    clock = clock + 250
+    W:prerender()
+    check("reopened after reversing", W:maxScroll() == full)
+
+    local group = T.ANIM_GROUPS[1]
+    local key = group.keys[1]
+    local previous = T.settings[key]
+    local on = T.switch(key)
+    for scroll = W.scroll, W:maxScroll(), 24 do
+        W.scroll, W.target = scroll, scroll
+        frames()
+        local b = C.boxOf("switch", key)
+        if b and b.y >= W.L.viewY and b.y + b.h < W.L.viewY + W.L.viewH then
+            W:onMouseDown(b.x + 3, b.y + 3)
+            W:onMouseUp(b.x + 3, b.y + 3)
+            break
+        end
+    end
+    check("a revealed animation switch can be clicked", T.switch(key) ~= on)
+    T.settings[key], T.settings.anim = previous, previousMaster
+end)
+
 run("categories dragged on a scrolled page", function()
     page("order")
     W.target = W:maxScroll()
     settle()
+    check("category list is in the right column", W.L.cats.x0 > (W.L.x0 + W.L.x1) / 2)
     local before = KnoxOrder.catOrder()
     local oy = W:pageTop()
-    local row = W:catRects(1, oy)
+    local row = W:catRect(1, oy)
+    check("category plate fills the column without arrow space", row[1] == W.L.cats.x0 and row[3] == W.L.cats.x1 - W.L.cats.x0)
     local x, y = row[1] + 20, row[2] + 3
     if y < W.L.viewY then
         -- (the first row scrolled away at this size: take the last in view)
@@ -273,20 +1056,114 @@ run("categories dragged on a scrolled page", function()
     W:onMouseDown(x, y)
     check("taken", W.catDrag ~= nil)
     MOUSE.down[0] = true
-    local row3 = W:catRects(3, oy)
+    local row3 = W:catRect(3, oy)
     local ty = row3[2] + 3
     mouse(x, ty)
+    local anim, animSettings = T.settings.anim, T.settings["anim.settings"]
+    T.settings.anim, T.settings["anim.settings"] = "1", "1"
     frames()
+    check("held plate follows the cursor", math.abs(W.catSlots[before[1]] - 3) < 0.01)
+    check("adjacent plate starts sliding", W.catSlots[before[2]] > 1 and W.catSlots[before[2]] < 2)
     MOUSE.down[0] = false
     W:onMouseUp(x, ty)
     local after = KnoxOrder.catOrder()
     check("moved", after[3] == before[1] and after[1] == before[2], table.concat(after, ","))
-    -- and an arrow: down on the first
-    local _, _, down = W:catRects(1, W:pageTop())
-    W:onMouseDown(down[1] + 2, down[2] + 2)
-    W:onMouseUp(down[1] + 2, down[2] + 2)
-    local again = KnoxOrder.catOrder()
-    check("arrow", again[2] == after[1], table.concat(again, ","))
+    frames(25)
+    check("adjacent plate settles in its new slot", W.catSlots[before[2]] == 1)
+    T.settings.anim, T.settings["anim.settings"] = anim, animSettings
+end)
+
+run("animation previews pick the hovered scene and restart on toggle", function()
+    local ui = ISPanel:new(0, 0, 1000, 352)
+    local pics, st = KnoxSettingsPics, {}
+    local count = 0
+    for _, group in ipairs(T.ANIM_GROUPS) do
+        for _, key in ipairs(group.keys) do
+            st.focus = key
+            pics.anim(ui, st, 0, 0, 1000, 352, 1, 0)
+            pics.anim(ui, st, 0, 0, 1000, 352, 1, 1.5)
+            check(key .. " starts at its own time", st.playing == key and st.scene.at == 0)
+            count = count + 1
+        end
+    end
+    check("all 23 animation rows", count == 23)
+    st.focus = "anim.settle"
+    pics.anim(ui, st, 0, 0, 1000, 352, 1, 2)
+    local old = T.settings[st.focus]
+    T.settings[st.focus] = st.scene.on and "0" or "1"
+    pics.anim(ui, st, 0, 0, 1000, 352, 1, 2.5)
+    check("toggle resets the scene", st.scene.at == 2.5 and st.scene.on == T.animOn(st.focus))
+    T.settings[st.focus] = old
+    T.unclip(ui)
+end)
+
+run("controls preview pins above its bindings", function()
+    page("controls")
+    local L = W.L
+    local cd = L.pages.controls.controlCards[1]
+    local e = cd.binds[1]
+    check("inventory preview has room", cd.picH > 0 and cd.st ~= nil)
+    W.scroll = math.max(0, cd.y + L.viewH - 40)
+    W.target = W.scroll
+    local r = W:plateRect(e, W:pageTop())
+    mouse(r[1] + 4, r[2] + 4)
+    frames(1)
+    check("preview still draws when scrolled", cd.st.id ~= nil)
+    check("the binding lies under the pinned preview", r[2] >= L.viewY and r[2] + 4 < L.viewY + cd.picH)
+    W:onMouseDown(r[1] + 4, r[2] + 4)
+    W:onMouseUp(r[1] + 4, r[2] + 4)
+    check("covered binding cannot capture", W.capture == nil)
+end)
+
+run("control previews draw and change when a gesture is hovered", function()
+    local pics = KnoxSettingsPics
+    local state = {}
+    local ui = ISPanel:new(0, 0, 1000, 400)
+    for _, id in ipairs({"toggle", "quickMove", "select", "alt", "open", "rotate", "lock", "sort", "hotbarMove", "menu", "inspect", "quickItems"}) do
+        pics.controls(ui, state, 0, 0, 1000, 400, 1, 0, id)
+        pics.controls(ui, state, 0, 0, 1000, 400, 1, 1.9, id)
+        check(id .. " selected", state.id == id)
+    end
+end)
+
+run("Viewpoint at 160 percent fits both card sizes with long names and extra rows", function()
+    local keepSearch, keepScale = T.settings.search, T.settings["vp.scale"]
+    T.settings["vp.scale"] = "160"
+    local items, order = {}, {}
+    for i = 1, 12 do
+        items[i] = {type = "Base.Pop", name = "Item " .. i .. " with an unusually long translated name and a trailing word",
+            c = i + 2, kg = 0.3, cat = "food", w = 1, h = 1, use = "drink"}
+        order[i] = i
+    end
+    local maxH = KnoxSettingsPics.vpH(true)
+    for _, size in ipairs({{565, 352}, {564, maxH}}) do
+        local w, h = size[1], size[2]
+        local ui = ISPanel:new(0, 0, w, h)
+        local plate, allInside, ellipsis
+        ui.drawRect = function(_, x, y, rw, rh, a, r, g, b)
+            local c = T.color.window
+            if a == 1 and r == c.r and g == c.g and b == c.b and rw > 70 and rh > 80 then
+                plate = {x, y, rw, rh}
+                allInside = allInside ~= false and x > 0 and y > 0 and x + rw + 4 < w and y + rh + 6 < h
+            end
+        end
+        local first, last = "with an unusually long", "..."
+        ui.drawText = function(_, s)
+            if string.find(s, first, 1, true) and string.find(s, last, 1, true) then ellipsis = true end
+            if string.find(s, last, 1, true) then ellipsis = true end
+        end
+        local state = KnoxFirstRunPics.newVp(true, items, order)
+        T.settings.search = "0"
+        T.clipBound(ui, 0, 0, w, h)
+        for i = 0, 19 do KnoxFirstRunPics.vp(ui, state, 0, 0, w, h, 1.6, i / 2, true) end
+        T.settings.search = "1"
+        for i = 20, 40 do KnoxFirstRunPics.vp(ui, state, 0, 0, w, h, 1.6, i / 4 + 10, true) end
+        check("panel and shadow stay in " .. w .. "x" .. h, plate and allInside)
+        check("long row names are fitted", ellipsis)
+        T.clipBound(ui)
+        check("stencil balanced", ui.stencils == 0)
+    end
+    T.settings.search, T.settings["vp.scale"] = keepSearch, keepScale
 end)
 
 run("a plate catches a key", function()
@@ -308,7 +1185,7 @@ run("a plate catches a key", function()
     check("bound", KnoxControls.get(e.key) == "key:30", KnoxControls.get(e.key))
     check("done", W.capture == nil)
     clock = clock + 200
-    check("esc closes", W:keyReleased(Keyboard.KEY_ESCAPE) and S.instance == nil)
+    check("esc closes", W:keyReleased(Keyboard.KEY_ESCAPE) and W.closing)
 end)
 
 run("main menu: the modules first", function()
@@ -450,5 +1327,50 @@ do
     check("in a game: the second module named keeps it", gone[other2] == nil)
     T.active, T.modules = active, modules
 end
+
+run("setup wizard starts once over either main menu", function()
+    local F, B = KnoxFirstRun, KnoxFirstRunBye
+    local watch = Events.OnPreUIDraw.list[#Events.OnPreUIDraw.list]
+    local key = Events.OnKeyPressed.list[#Events.OnKeyPressed.list]
+    local active, module, finished = T.active, T.modules.menu, T.settings.firstrun
+    local main, scene = MainScreen.instance, KnoxMenuScene
+    if S.instance then finishClose(S.instance) end
+    local place, current, toggle = "camp", KnoxMenuPlace.current, KnoxMenuPlace.toggle
+    KnoxMenuPlace.current = function() return place end
+    KnoxMenuPlace.toggle = function() place = place == "camp" and "bar" or "camp" return place end
+    local stock = ISPanel:new(0, 0, 0, 0)
+    stock.bottomPanel = ISPanel:new(0, 0, 0, 0)
+    MainScreen.instance = stock
+    T.active, T.modules.menu, T.settings.firstrun = true, false, nil
+    KnoxMenuScene = {}
+    watch()
+    check("stock menu: wizard waits for the title screen", F.instance == nil)
+    clock = clock + 1600
+    watch()
+    check("stock menu: wizard opens without a Knox scene", F.instance ~= nil and not F.hiding)
+    F.instance:apply("menu", "bar")
+    check("stock menu: saves the scene choice while keeping Knox menu off", place == "bar" and not T.on("menu"))
+    F.instance:finish()
+    F.close(true)
+    check("stock menu: completion is saved and logo plays", T.settings.firstrun == "1" and B.instance ~= nil)
+    B.stop()
+    watch()
+    check("stock menu: completed wizard does not reopen", not F.busy())
+    key(Keyboard.KEY_M)
+    check("stock menu: M reopens the wizard", F.instance ~= nil)
+    F.close(false)
+
+    T.modules.menu, T.settings.firstrun = true, nil
+    KnoxMenuScene.instance = {mode = "idle", startMs = clock - 1600}
+    watch()
+    check("Knox menu: waits for scene controls to hide", F.hiding and KnoxMenuScene.uiHidden and not F.instance)
+    KnoxMenuScene.instance.uiOff = true
+    watch()
+    check("Knox menu: wizard opens as soon as the controls are hidden", F.instance ~= nil and not F.hiding)
+    F.close(false)
+    T.active, T.modules.menu, T.settings.firstrun = active, module, finished
+    MainScreen.instance, KnoxMenuScene = main, scene
+    KnoxMenuPlace.current, KnoxMenuPlace.toggle = current, toggle
+end)
 
 print(string.format("settings: %d pass, %d FAIL", pass, fail))

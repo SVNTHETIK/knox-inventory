@@ -7,23 +7,21 @@
 -- Source on the left, target on the right, each a slot and a tank: the fluid
 -- in its color, what leaves the source shaded, what the target gets lit in the
 -- color the mix will have. In the middle: swap, the amount (presets, slider,
--- wheel), the pour button that fills with the action's progress.
+-- wheel), the pour button that fills with the action's progress in the game.
 -- A slot of an item offers the carried containers that fit it in the quick
 -- pick panel when the mouse is over it (as the equipment slots), takes a tile
 -- dragged from a Knox grid, and is cleared with a right click.
 
 require "ISUI/ISPanel"
+require "Fluids/ISFluidContainer"
 require "Knox/KnoxTheme"
 require "Knox/KnoxWindowDrag"
 require "Knox/KnoxThread"
 require "Knox/KnoxSlotPicker"
 
-KnoxFluidWindow = ISPanel:derive("KnoxFluidWindow")
+KnoxFluidWindow = KnoxFluidWindow or ISPanel:derive("KnoxFluidWindow")
 local F = KnoxFluidWindow
 local T = KnoxTheme
-
-F.instance = nil
-F.lastX, F.lastY = nil, nil
 
 local inRect = T.inRect
 
@@ -86,7 +84,7 @@ function KnoxFluidWindow:new(player, container, source)
     setmetatable(o, self)
     self.__index = self
     o.player = player
-    o.playerNum = player:getPlayerNum()
+    o.playerNum = player and player:getPlayerNum() or 0
     o.home = container
     o.isIso = not (container:isItem() or container:isResource())
     -- as the game: the container goes left when it was asked as the source or has fluid in it
@@ -101,7 +99,7 @@ function KnoxFluidWindow:new(player, container, source)
 end
 
 function KnoxFluidWindow:createChildren()
-    local c, pad = T.cell, T.pad
+    local c, pad = self.previewCell or T.cell, T.pad
     local L = {}
     L.headerH = T.sectionH + 4
     L.colW = math.floor(c * 3.4)
@@ -126,6 +124,7 @@ function KnoxFluidWindow:createChildren()
     L.midX = pad * 2 + L.colW
     L.rightX = pad * 3 + L.colW + L.midW
     self.L = L
+    self.previewRects = nil
     self:setWidth(L.w)
     self:setHeight(L.h)
 end
@@ -185,43 +184,51 @@ function KnoxFluidWindow:setSide(side, item)
     side.wrap = item and ISFluidContainer:new(item:getFluidContainer()) or nil
     self.frac = 1
     self.previewKey = nil
+    self.checkedFrac = nil
 end
 
 function KnoxFluidWindow:swap()
     self.left, self.right = self.right, self.left
     self.frac = 1
     self.previewKey = nil
+    self.checkedFrac = nil
     getSoundManager():playUISound("UIActivateButton")
 end
 
 -- Frame: checks, amounts, preview ------------------------------------------------------
 
 function KnoxFluidWindow:validate()
-    -- (the character dead: it goes, as the TV's and the radio's windows do)
-    if self.player:isDead() then
-        self:close()
-        return false
-    end
-    -- a barrel or a sink: the window closes when the character walks away
-    if self.isIso then
-        local owner = self.home:getOwner()
-        local sq = owner and owner.getSquare and owner:getSquare()
-        local d = ISFluidUtil.isoMaxPanelDist
-        if not ISFluidUtil.validateContainer(self.home) or not sq
-            or math.abs(self.player:getX() - sq:getX()) > d + 0.5 or math.abs(self.player:getY() - sq:getY()) > d + 0.5 then
+    if self.preview then
+        -- The demo owns both containers. Only its controls can change their contents.
+        if self.previewStarted or self.checkedFrac == self.frac then return true end
+        self.checkedFrac = self.frac
+    else
+        -- (the character dead: it goes, as the TV's and the radio's windows do)
+        if self.player:isDead() then
             self:close()
             return false
         end
-    end
-    -- an item that left the inventory leaves its slot (the world container closes the window)
-    for _, side in ipairs({self.left, self.right}) do
-        if side.wrap and not ISFluidUtil.validateContainer(side.wrap) then
-            if side.wrap == self.home then self:close() return false end
-            self:setSide(side, nil)
+        -- a barrel or a sink: the window closes when the character walks away
+        if self.isIso then
+            local owner = self.home:getOwner()
+            local sq = owner and owner.getSquare and owner:getSquare()
+            local d = ISFluidUtil.isoMaxPanelDist
+            if not ISFluidUtil.validateContainer(self.home) or not sq
+                or math.abs(self.player:getX() - sq:getX()) > d + 0.5 or math.abs(self.player:getY() - sq:getY()) > d + 0.5 then
+                self:close()
+                return false
+            end
         end
+        -- an item that left the inventory leaves its slot (the world container closes the window)
+        for _, side in ipairs({self.left, self.right}) do
+            if side.wrap and not ISFluidUtil.validateContainer(side.wrap) then
+                if side.wrap == self.home then self:close() return false end
+                self:setSide(side, nil)
+            end
+        end
+        if self.action and not ISTimedActionQueue.hasAction(self.action) then self.action = nil end
     end
-    if self.action and not ISTimedActionQueue.hasAction(self.action) then self.action = nil end
-    self.locked = self.action ~= nil
+    self.locked = self.action ~= nil or self.previewStarted ~= nil
 
     local from, to = fluidOf(self.left), fluidOf(self.right)
     self.canPour, self.maxPour, self.amount, self.error = false, 0, 0, nil
@@ -234,7 +241,7 @@ function KnoxFluidWindow:validate()
     end
     -- the target's look after pouring: the game's transfer on a copy of it
     local key = tostring(from) .. tostring(to) .. tostring(self.amount) .. (to and tostring(to:getAmount()) or "")
-    if to and from and self.amount > 0 and key ~= self.previewKey then
+    if to and from and self.amount > 0 and key ~= self.previewKey and (not self.preview or not self.locked) then
         self.previewKey = key
         if not self.right.copy then self.right.copy = to:copy() end
         self.right.copy:copyFluidsFrom(to)
@@ -294,7 +301,7 @@ end
 function KnoxFluidWindow:drawSide(side, x, caption, mx, my)
     local L, pad = self.L, T.pad
     local fc = fluidOf(side)
-    local over = self:isMouseOver()
+    local over = self:mouseOverWindow(mx, my)
     T.caps(self, caption, x + math.floor((L.colW - T.measure(T.fontCaps, T.upper(caption))) / 2), L.capY, T.color.dim)
 
     -- slot: the item's icon, the world object's picture, or "+" to choose
@@ -306,7 +313,7 @@ function KnoxFluidWindow:drawSide(side, x, caption, mx, my)
         T.rect(self, r[1], r[2], r[3], r[4], T.category[T.categoryOf(item)])
         local s = math.floor(r[3] * 0.8)
         ISInventoryItem.renderItemIcon(self, item, r[1] + math.floor((r[3] - s) / 2), r[2] + math.floor((r[4] - s) / 2), 1, s, s)
-        if hot and not KnoxDrag.isActive() then KnoxTooltip.want(item, self.playerNum) end
+        if hot and not self.preview and not KnoxDrag.isActive() then KnoxTooltip.want(item, self.playerNum) end
     elseif side.wrap then
         local owner = side.wrap:getOwner()
         local tex = owner and owner.getTextureName and owner:getTextureName() and getTexture(owner:getTextureName())
@@ -315,8 +322,8 @@ function KnoxFluidWindow:drawSide(side, x, caption, mx, my)
     -- the quick pick panel of carried containers, as the equipment slots
     local offered = 0
     local ref = self:refOf(side)
-    local open = KnoxSlotPicker.isOpenFor(ref)
-    if self:isItemSide(side) and not self.locked and not KnoxDrag.isActive() and (hot or open) then
+    local open = not self.preview and KnoxSlotPicker.isOpenFor(ref)
+    if not self.preview and self:isItemSide(side) and not self.locked and not KnoxDrag.isActive() and (hot or open) then
         local cands = self:candidates(side)
         offered = #cands
         if hot and not side.wrap then
@@ -340,7 +347,7 @@ function KnoxFluidWindow:drawSide(side, x, caption, mx, my)
     end
     local edge = (item or side.wrap) and T.color.tileFrame or T.color.tileEdge
     if hot and not side.wrap or (hot and item) then edge = T.color.tileHover end
-    if KnoxDrag.isActive() and hot then
+    if not self.preview and KnoxDrag.isActive() and hot then
         local ok = self:accepts(side, KnoxDrag.entity.item)
         local c = ok and T.color.ok or T.color.bad
         self:drawRect(r[1], r[2], r[3], r[4], 0.22, c.r, c.g, c.b)
@@ -354,7 +361,7 @@ function KnoxFluidWindow:drawSide(side, x, caption, mx, my)
     T.textCentre(self, T.fit(name, T.fontText, L.colW), x + math.floor(L.colW / 2), L.nameY, fc and T.color.text or T.color.dim, T.fontText)
     local tx = x + math.floor((L.colW - L.tankW) / 2)
     local newRatio, newColor = nil, nil
-    if fc and self.amount > 0 and fc:getCapacity() > 0 then
+    if fc and self.amount > 0 and fc:getCapacity() > 0 and (not self.preview or not self.locked) then
         if side == self.left then
             newRatio = (fc:getAmount() - self.amount) / fc:getCapacity()
         else
@@ -378,6 +385,7 @@ function KnoxFluidWindow:drawSide(side, x, caption, mx, my)
 end
 
 function KnoxFluidWindow:rects()
+    if self.previewRects then return self.previewRects end
     local L, pad = self.L, T.pad
     local R = {}
     local mx, mw = L.midX, L.midW
@@ -388,7 +396,9 @@ function KnoxFluidWindow:rects()
     for i, f in ipairs({0.25, 0.5, 0.75, 1}) do
         table.insert(R.presets, {mx + (i - 1) * (pw + 4), y, pw, L.btnH, f})
     end
-    R.track = {mx, y + L.btnH + pad, mw, math.max(12, math.floor(T.cell / 3))}
+    R.track = {mx, y + L.btnH + pad, mw, math.max(12, math.floor((self.previewCell or T.cell) / 3))}
+    local tr = R.track
+    R.trackHit = {tr[1] - 6, tr[2] - 6, tr[3] + 12, tr[4] + 12}
     R.amountY = R.track[2] + R.track[4] + pad
     local pourT, closeT = getText("Fluid_Transfer"), getText("Fluid_Close")
     local pw2, cw = T.buttonW(pourT), T.buttonW(closeT)
@@ -396,24 +406,46 @@ function KnoxFluidWindow:rects()
     R.pour = {L.w - pad * 2 - cw - pw2, L.btnY, pw2, L.btnH, pourT}
     local s = L.headerH - 8
     R.x = {L.w - s - 4, 4, s, s}
+    if self.preview then self.previewRects = R end
     return R
 end
 
+function KnoxFluidWindow:mouseOverWindow(x, y)
+    if self.preview then return self.previewHit and inRect(x, y, self.previewClip) end
+    return self:isMouseOver()
+end
+
 function KnoxFluidWindow:prerender()
-    if T.unfold(self) then return end   -- opening or closing: only its plate
+    if not self.preview and T.unfold(self) then return end   -- opening or closing: only its plate
+    if self.previewStarted then
+        self:updatePreviewPour(getTimestampMs())
+    end
     if not self:validate() then return end
-    KnoxSlotPicker.sync(self)   -- its own quick pick panel (drawn over the screen with it)
+    if not self.preview then KnoxSlotPicker.sync(self) end
     if self.dragging then
         if isMouseButtonDown(0) then self:slideTo(self:getMouseX()) else self.dragging = false end
     end
+    if self.preview then
+        local b = self.previewClip
+        local clipped = b[2] > 0 or b[4] < self.L.h + 6
+        if clipped then self:setStencilRect(b[1], b[2], b[3], b[4]) end
+        self:drawContents()
+        if clipped then self:clearStencilRect() end
+    else self:drawContents() end
+end
+
+local presetLabels = {"25%", "50%", "75%"}
+local buttonState = {}
+
+function KnoxFluidWindow:drawContents()
     local L, pad = self.L, T.pad
     local w, h = self:getWidth(), self:getHeight()
     local mx, my = self:getMouseX(), self:getMouseY()
-    local over = self:isMouseOver()
+    local over = self:mouseOverWindow(mx, my)
     local R = self:rects()
 
     -- threads from the items' tiles (with the Knox screen open)
-    if KnoxScreen and KnoxScreen.instance then
+    if not self.preview and KnoxScreen and KnoxScreen.instance then
         for _, side in ipairs({self.left, self.right}) do
             local item = ownerItem(side)
             if item then
@@ -433,7 +465,7 @@ function KnoxFluidWindow:prerender()
     self:drawRectBorder(0, 0, w, h, a, ac.r, ac.g, ac.b)
     self:drawRectBorder(1, 1, w - 2, h - 2, a, ac.r, ac.g, ac.b)
     T.caps(self, getText("Fluid_Transfer_Fluids"), pad, math.floor((L.headerH - T.fontH(T.fontCaps)) / 2), T.color.bright)
-    T.closeButton(self, R.x[1], R.x[2], R.x[3], over and inRect(mx, my, R.x))
+    T.closeButton(self, R.x[1], R.x[2], R.x[3], not self.preview and over and inRect(mx, my, R.x))
 
     self:drawSide(self.left, L.leftX, getText("Fluid_Source"), mx, my)
     self:drawSide(self.right, L.rightX, getText("Fluid_Target"), mx, my)
@@ -441,7 +473,8 @@ function KnoxFluidWindow:prerender()
     -- middle: swap, the fluid, presets, slider, amount
     local cx = L.midX + math.floor(L.midW / 2)
     local sHot = over and inRect(mx, my, R.swap) and not self.locked
-    T.button(self, R.swap, "", {hover = sHot, disabled = self.locked})
+    buttonState.hover, buttonState.disabled = sHot, self.locked
+    T.button(self, R.swap, "", buttonState)
     -- the arrows and the caption together, centred in the button
     local swapC = sHot and T.color.accent or T.color.text
     local swapText = T.upper(getText("Fluid_Swap"))
@@ -463,10 +496,11 @@ function KnoxFluidWindow:prerender()
         T.text(self, fname, x0 + d + 6, L.tankY, T.color.bright, T.fontText)
     end
     for i, p in ipairs(R.presets) do
-        local label = i == 4 and getText("IGUI_Knox_FluidAll") or (math.floor(p[5] * 100) .. "%")
-        local on = math.abs(self.frac - p[5]) < 0.001
-        T.button(self, p, label, {hover = over and inRect(mx, my, p) and self.maxPour > 0, active = on,
-            disabled = self.maxPour <= 0, font = T.fontTile})
+        local label = presetLabels[i] or getText("IGUI_Knox_FluidAll")
+        buttonState.hover = over and inRect(mx, my, p) and self.maxPour > 0
+        buttonState.active = math.abs(self.frac - p[5]) < 0.001
+        buttonState.disabled, buttonState.font = self.maxPour <= 0, T.fontTile
+        T.button(self, p, label, buttonState)
     end
     local tr = R.track
     local ty = tr[2] + math.floor(tr[4] / 2) - 1
@@ -489,14 +523,18 @@ function KnoxFluidWindow:prerender()
         T.textCentre(self, T.fit(self.error, T.fontText, ew - 12), math.floor(L.w / 2), L.errY + 4, T.color.bright, T.fontText)
     end
 
-    -- buttons: pour (sand; fills with the action's progress), close
-    T.button(self, R.pour, R.pour[5], {primary = true, hover = over and inRect(mx, my, R.pour) and self.canPour,
-        disabled = not self.canPour})
-    if self.action and self.action.action then
-        local p = math.max(0, math.min(1, self.action:getJobDelta()))
-        self:drawRect(R.pour[1], R.pour[2], math.floor(R.pour[3] * p), R.pour[4], 0.35, 1, 1, 1)
+    -- buttons: pour (sand), close
+    buttonState.active, buttonState.font = nil, nil
+    buttonState.primary, buttonState.disabled = true, not self.canPour
+    buttonState.hover = over and inRect(mx, my, R.pour) and self.canPour
+    T.button(self, R.pour, R.pour[5], buttonState)
+    if not self.preview and self.action and self.action.action then
+        local progress = math.max(0, math.min(1, self.action:getJobDelta()))
+        self:drawRect(R.pour[1], R.pour[2], math.floor(R.pour[3] * progress), R.pour[4], 0.35, 1, 1, 1)
     end
-    T.button(self, R.close, R.close[5], {hover = over and inRect(mx, my, R.close)})
+    buttonState.primary, buttonState.disabled = nil, nil
+    buttonState.hover = not self.preview and over and inRect(mx, my, R.close)
+    T.button(self, R.close, R.close[5], buttonState)
 end
 
 -- Input ---------------------------------------------------------------------------------
@@ -508,10 +546,12 @@ end
 
 function KnoxFluidWindow:onMouseDown(x, y)
     if self.foldMs then return true end
-    self:bringToTop()
+    if not self.preview then self:bringToTop() end
     local R = self:rects()
-    if inRect(x, y, R.x) then self:close() return true end
-    if inRect(x, y, R.close) then self:close() return true end
+    if inRect(x, y, R.x) or inRect(x, y, R.close) then
+        if not self.preview then self:close() end
+        return true
+    end
     if inRect(x, y, R.pour) then self:pour() return true end
     if not self.locked then
         if inRect(x, y, R.swap) then self:swap() return true end
@@ -522,8 +562,7 @@ function KnoxFluidWindow:onMouseDown(x, y)
                 return true
             end
         end
-        local tr = R.track
-        if inRect(x, y, {tr[1] - 6, tr[2] - 6, tr[3] + 12, tr[4] + 12}) then
+        if inRect(x, y, R.trackHit) then
             self.dragging = true
             self:slideTo(x)
             return true
@@ -532,7 +571,7 @@ function KnoxFluidWindow:onMouseDown(x, y)
             if inRect(x, y, self:slotRect(side)) then return true end   -- the quick pick panel does the choosing
         end
     end
-    KnoxWindowDrag.begin(self, x, y, self.L.headerH)
+    if not self.preview then KnoxWindowDrag.begin(self, x, y, self.L.headerH) end
     return true
 end
 
@@ -541,6 +580,7 @@ KnoxWindowDrag.install(KnoxFluidWindow)
 local dragStop = KnoxFluidWindow.onMouseUp
 function KnoxFluidWindow:onMouseUp(x, y)
     self.dragging = false
+    if self.preview then return true end
     -- a tile dropped on a slot from a Knox grid
     if KnoxDrag and KnoxDrag.isActive() then
         local item = KnoxDrag.entity.item
@@ -556,6 +596,7 @@ function KnoxFluidWindow:onMouseUp(x, y)
 end
 
 function KnoxFluidWindow:onRightMouseUp(x, y)
+    if self.preview then return true end
     if KnoxDrag.isActive() then return true end   -- (an item is held: the button may turn it, see KnoxDragLayer)
 
     for _, side in ipairs({self.left, self.right}) do
@@ -574,8 +615,14 @@ function KnoxFluidWindow:onMouseWheel(del)
     return true
 end
 
+function KnoxFluidWindow:previewWheel(del, x, y)
+    if self.locked or self.maxPour <= 0
+        or not inRect(x, y, self:rects().trackHit) then return false end
+    return self:onMouseWheel(del)
+end
+
 function KnoxFluidWindow:isKeyConsumed(key)
-    return key == Keyboard.KEY_ESCAPE
+    return not self.preview and key == Keyboard.KEY_ESCAPE
 end
 
 function KnoxFluidWindow:onKeyRelease(key)
@@ -586,6 +633,13 @@ end
 --- containers for the action).
 function KnoxFluidWindow:pour()
     if not self.canPour then return end
+    if self.preview then
+        self.previewStarted, self.previewAmount = getTimestampMs(), self.amount
+        self.previewSourceStart = fluidOf(self.left):getAmount()
+        self.locked, self.canPour = true, false
+        if not T.animOn() then self:updatePreviewPour(self.previewStarted) end
+        return
+    end
     if self.isIso and not ISFluidUtil.doWalkTo(self.player, self.home) then return end
     local from, to = fluidOf(self.left), fluidOf(self.right)
     if not (from and to and FluidContainer.CanTransfer(from, to)) then return end
@@ -596,6 +650,7 @@ function KnoxFluidWindow:pour()
 end
 
 function KnoxFluidWindow:close()
+    if self.preview then return end
     F.lastX, F.lastY = self:getX(), self:getY()
     if KnoxSlotPicker.instance and KnoxSlotPicker.instance.host == self then KnoxSlotPicker.close() end
     for _, side in ipairs({self.left, self.right}) do
@@ -606,6 +661,72 @@ function KnoxFluidWindow:close()
         w:removeFromUIManager()
     end)
     if F.instance == self then F.instance = nil end
+end
+
+function KnoxFluidWindow:updatePreviewPour(now)
+    -- Like ISFluidTransferAction:update, move the difference to the current
+    -- target level. The same renderer reads the amounts from both containers.
+    local progress = T.animOn() and math.min(1, (now - self.previewStarted) / 520) or 1
+    local from = fluidOf(self.left)
+    local remaining = self.previewSourceStart - self.previewAmount * progress
+    local delta = from:getAmount() - remaining
+    if delta > 0 then FluidContainer.Transfer(from, fluidOf(self.right), delta) end
+    if progress >= 1 then
+        self.previewStarted, self.checkedFrac, self.previewKey = nil, nil, nil
+    end
+end
+
+function F.newPreview(host)
+    if not (instanceItem and FluidType and ISFluidContainer) then return end
+    local bottle, pot = instanceItem("Base.WaterBottle"), instanceItem("Base.Pot")
+    local from, to = bottle and bottle:getFluidContainer(), pot and pot:getFluidContainer()
+    if not from or not to then return end
+    from:Empty()
+    from:addFluid(FluidType.Water, .8)
+    to:Empty()
+    to:addFluid(FluidType.Water, .5)
+    local w = F:new(nil, ISFluidContainer:new(from), true)
+    w.preview, w.previewClip, w.frac = true, {}, .5
+    w.right.wrap = ISFluidContainer:new(to)
+    w:initialise()
+    w:instantiate()
+    w:setWantMouseEvents(false)
+    host:addChild(w)
+    return w
+end
+
+function F:placePreview(x, y, w, h, top, bottom, hot)
+    if self.previewW ~= w or self.previewH ~= h or self.previewBaseCell ~= T.cell then
+        self.previewW, self.previewH, self.previewBaseCell = w, h, T.cell
+        self.previewCell = T.cell
+        self:createChildren()
+        while self.previewCell > 24 and (self.L.w > w - 12 or self.L.h > h - 12) do
+            self.previewCell = self.previewCell - 1
+            self:createChildren()
+        end
+    end
+    local px, py = x + math.floor((w - self.L.w) / 2), y + math.floor((h - self.L.h) / 2)
+    if px ~= self.previewX then self.previewX = px self:setX(px) end
+    if py ~= self.previewY then self.previewY = py self:setY(py) end
+    local b = self.previewClip
+    b[1], b[2], b[3], b[4] = 0, math.max(0, top - py), self.L.w + 4,
+        math.max(0, math.min(bottom, py + self.L.h + 6) - math.max(top, py))
+    self.previewHit = hot
+    if self:isVisible() ~= (b[4] > 0) then self:setVisible(b[4] > 0) end
+end
+
+function F.knoxHotReload()
+    local settings = KnoxSettings and KnoxSettings.instance
+    local preview = settings and settings.previewGuests and settings.previewGuests.fluids
+    if preview then
+        preview.previewRects, preview.previewW, preview.checkedFrac = nil, nil, nil
+        if not preview.previewSourceStart then preview.previewStarted = nil end
+    end
+end
+
+function F:releasePreview()
+    if self.left.copy then FluidContainer.DisposeContainer(self.left.copy) self.left.copy = nil end
+    if self.right.copy then FluidContainer.DisposeContainer(self.right.copy) self.right.copy = nil end
 end
 
 --- Open in place of the game's window.

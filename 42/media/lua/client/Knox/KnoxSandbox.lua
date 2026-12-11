@@ -513,7 +513,7 @@ local function drawHelp(self)
     if label then
         if self.knoxHelpFor ~= label then
             self.knoxHelpFor = label
-            self.knoxHelpT0 = T.animOn() and getTimestampMs() or nil   -- (the help comes up)
+            self.knoxHelpT0 = T.animOn("anim.newgame") and getTimestampMs() or nil   -- (the help comes up)
             self.knoxHelpText = {}
             if advanced then
                 self.knoxHelpTitle = T.wrap(getText("Sandbox_Advanced"), T.fontHeader, k.textW)
@@ -586,7 +586,7 @@ function SandboxOptionsScreen:onPanelChange(...)
     if not ours() or not self.knox then return end
     self.knoxHelp = nil
     -- another page: it comes up out of the page's dark
-    self.knoxPageT0 = T.animOn() and getTimestampMs() or nil
+    self.knoxPageT0 = T.animOn("anim.newgame") and getTimestampMs() or nil
     local ok, err = pcall(layoutPanel, self)
     if not ok then print("[Knox] sandbox screen: page: " .. tostring(err)) end
 end

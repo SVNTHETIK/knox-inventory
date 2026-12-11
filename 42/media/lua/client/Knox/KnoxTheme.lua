@@ -18,7 +18,7 @@ T.MOD_ID = KnoxModId or "KnoxInventory"
 -- the game is replaced - the player gets the game's own UI and a message.
 -- (raised with every change of the jar: Lua of one release with the jar of
 -- another, both "22", failed on calls the older jar lacked - 0.9.5, 14.10.2026)
-T.JAVA_NEEDED = 165
+T.JAVA_NEEDED = 176
 T.javaVersion = knoxJavaVersion and tonumber(knoxJavaVersion()) or nil
 T.active = T.javaVersion ~= nil and T.javaVersion >= T.JAVA_NEEDED
 
@@ -191,15 +191,29 @@ function T.look(key)
     return math.max(s.min, math.min(s.max, math.floor(v + 0.5)))
 end
 
+-- Compose local preview fades with the enclosing settings window transition.
+function T.uiPartAlpha(a)
+    if knoxUiPartAlpha then knoxUiPartAlpha(a * (T.settingsWindowAlpha or 1)) end
+end
+
 -- Animations of the inventory (tiles settling, grids unrolling, bars and hints
 -- easing): on unless the player switched them off in the settings. Every one
 -- of them passes its progress (0..1, or its easing step) through T.anim: with
 -- the animations off it is done at once.
-function T.animOn() return T.settings["anim"] ~= "0" end
+function T.animOn(key)
+    return T.settings["anim"] ~= "0" and (not key or T.settings[key] ~= "0")
+end
 
-function T.anim(t)
-    if T.settings["anim"] == "0" then return 1 end
+function T.anim(t, key)
+    if T.settings["anim"] == "0" or (key and T.settings[key] == "0") then return 1 end
     return t
+end
+
+-- A tile settling into its cell, shared by the grid and the Order preview (2026-12-10).
+T.TILE_SETTLE_MS = 160
+function T.tileSettle(t, cell)
+    local k = (1 - t) * (1 - t)
+    return math.floor(cell * 0.22 * k + 0.5), 0.35 + 0.65 * t
 end
 
 --- Where a scrolled panel's grids go on past its edge, they fade into the column
@@ -243,7 +257,6 @@ end
 --           "they cover the third hero"); the news page in the screen stays
 T.SWITCHES = {
     {key = "anim", default = true},
-    {key = "news", default = true},
     -- barHigh  the winter bar in the menu at its best: the shafts of light in the air, the
     --          motes, the AO, soft shadows, smooth edges (KnoxBarFrame; the author, 2026-10-31)
     {key = "barHigh", default = true, page = "menu"},
@@ -299,6 +312,33 @@ T.CHOICES = {
 }
 
 -- (by key: the search's switch is asked for every tile every frame)
+local MENU_MODES = {"show", "hover", "hide"}
+T.MENU_ITEMS = {
+    {key = "menu.mods", txt = "MenuMods", default = "show"},
+    {key = "menu.bug", txt = "MenuBug", default = "hide"},
+    {key = "menu.version", txt = "MenuVersion", default = "hide"},
+    {key = "menu.knews", txt = "MenuNews", default = "show"},
+    {key = "menu.zb", txt = "MenuZb", default = "show"},
+    {key = "menu.terms", txt = "MenuTerms", default = "hide"},
+    {key = "menu.logo", txt = "MenuLogo", default = "show"},
+}
+for _, item in ipairs(T.MENU_ITEMS) do
+    item.values = MENU_MODES
+    item.page = "menu"
+    table.insert(T.CHOICES, item)
+end
+T.ANIM_GROUPS = {
+    {title = "Inventory", col = 0, keys = {"anim.settle", "anim.fold", "anim.sway", "anim.switch", "anim.sort", "anim.roll", "anim.bars", "anim.hotbar"}},
+    {title = "Car", col = 0, keys = {"anim.needles", "anim.start", "anim.radio", "anim.blink"}},
+    {title = "Windows", col = 1, keys = {"anim.tips", "anim.rmb", "anim.rmenu", "anim.vp", "anim.health", "anim.found", "anim.settings"}},
+    {title = "MainMenu", col = 1, keys = {"anim.place", "anim.bar", "anim.news", "anim.newgame"}},
+}
+for _, group in ipairs(T.ANIM_GROUPS) do
+    for _, key in ipairs(group.keys) do
+        table.insert(T.SWITCHES, {key = key, default = true, page = "look"})
+    end
+end
+
 local CHOICE_BY_KEY, SWITCH_BY_KEY = {}, {}
 for _, c in ipairs(T.CHOICES) do CHOICE_BY_KEY[c.key] = c end
 for _, s in ipairs(T.SWITCHES) do SWITCH_BY_KEY[s.key] = s end
@@ -310,7 +350,41 @@ function T.choice(key)
     for _, ok in ipairs(c.values) do
         if v == ok then return v end
     end
+    if key == "menu.knews" and T.settings.news == "0" then return "hide" end
     return c.default
+end
+
+-- Hidden extras free their space; hover extras retain it.
+function T.menuItemHovered(x, y, w, h)
+    local mx, my = getMouseX(), getMouseY()
+    local pad = 30
+    return mx >= x - pad and mx < x + w + pad and my >= y - pad and my < y + h + pad
+end
+
+function T.menuItemVisible(key, x, y, w, h)
+    local mode = T.choice(key)
+    if mode ~= "hover" then return mode ~= "hide" end
+    return T.menuItemHovered(x, y, w, h)
+end
+
+-- The live menu follows the settings preview: 200 ms in, 500 ms hold, 400 ms out.
+function T.menuHoverAlpha(state, near, now, paused)
+    if paused then
+        if state.untilMs then state.untilMs = state.untilMs + math.max(0, now - (state.ms or now)) end
+        state.ms = now
+        return state.k or 0
+    end
+    if not T.animOn("anim.place") then
+        state.k, state.ms, state.untilMs = near and 1 or 0, now, nil
+        return state.k
+    end
+    if near then state.untilMs = now + 500 end
+    local show = near or now < (state.untilMs or 0)
+    local dt = math.max(0, math.min(100, now - (state.ms or now)))
+    local k = state.k or 0
+    state.ms = now
+    state.k = show and math.min(1, k + dt / 200) or math.max(0, k - dt / 400)
+    return state.k
 end
 
 function T.switch(key)
@@ -327,6 +401,19 @@ function T.bgAlpha() return part("look.bg") end
 function T.gridAlpha() return part("look.grid") end
 function T.gridLineAlpha() return 0.34 + 0.66 * T.gridAlpha() end
 function T.gridLine() return T.look("look.line") end
+
+-- The game's oven stops are in Fahrenheit, including in the settings previews (2026-12-08).
+local OVEN_DEGREE = string.char(176)
+T.OVEN_TEMPERATURES = {stove = {0, 50, 100, 150, 200, 250, 300}, microwave = {50, 70, 90, 110, 130}}
+T.OVEN_TIMERS = {stove = {0, 1, 2, 3, 4, 5, 10, 15, 20, 25, 30, 40, 50, 60, 90, 120},
+    microwave = {0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 15, 20, 25, 30, 45, 60}}
+
+function T.ovenTemperatureText(value, celsius)
+    if celsius then
+        value = value <= 0 and 0 or math.floor((value - 32) / 1.8 / 5 + 0.5) * 5
+    end
+    return tostring(value) .. OVEN_DEGREE .. (celsius and "C" or "F")
+end
 function T.slotAlpha() return part("look.slot") end
 function T.modelAlpha() return part("look.model") end
 
@@ -443,6 +530,48 @@ T.hsv = hsv
 --- The main colour of the custom skin, from its three sliders.
 function T.customAccent()
     return hsv(T.look("skin.hue"), T.look("skin.sat") / 100, T.look("skin.val") / 100)
+end
+
+-- (the settings' cards draw skins not worn - the custom colour's picture, the skin switch's marks, the colours flowing
+-- from one skin to the next; KnoxSettingsCards, the author 2026-11-17: "добавляй настройки в игру")
+local HEX_KEPT = {}
+local NO_OVER = {}
+local customWas, customKept = nil, nil
+--- The colours of the skin `id` filled into `out` (its own tables kept: nothing is made anew once they are there).
+function T.paletteOf(id, out)
+    local over = NO_OVER
+    for _, sk in ipairs(T.SKINS) do
+        if sk.id == id then over = sk end
+    end
+    for k, base in pairs(BASE) do
+        local v = over[k]
+        local src = base
+        if type(v) == "string" then
+            src = HEX_KEPT[v]
+            if not src then src = hex(v) HEX_KEPT[v] = src end
+        end
+        local o = out[k]
+        if not o then o = {} out[k] = o end
+        o.r, o.g, o.b = src.r, src.g, src.b
+    end
+    if id == "custom" then
+        local key = T.look("skin.hue") * 1000000 + T.look("skin.sat") * 1000 + T.look("skin.val")
+        if customWas ~= key then customWas, customKept = key, T.customAccent() end
+        local a = out.accent
+        a.r, a.g, a.b = customKept.r, customKept.g, customKept.b
+    end
+    local a = out.accent
+    local lum = 0.2126 * a.r + 0.7152 * a.g + 0.0722 * a.b
+    local ink = BASE.bright
+    if lum > 0.45 then
+        ink = BASE.ink
+        if type(over.ink) == "string" then
+            ink = HEX_KEPT[over.ink]
+            if not ink then ink = hex(over.ink) HEX_KEPT[over.ink] = ink end
+        end
+    end
+    out.ink.r, out.ink.g, out.ink.b = ink.r, ink.g, ink.b
+    return out
 end
 
 --- Repaint the palette as the chosen skin says (in place: everything holding a
@@ -952,16 +1081,44 @@ function T.plateW(s, font)
     return T.measure(font or T.fontCaps, s or "") + math.floor(T.pad * 1.5) * 2
 end
 
+local function turnChevronDot(ui, tex, cx, cy, x, y, ca, sa, c)
+    local px, py = cx + x * ca - y * sa, cy + x * sa + y * ca
+    local u, v = 2 * ca, 2 * sa
+    T.quad(ui, tex, px, py, px + u, py + v, px + u - v, py + v + u, px - v, py + u, c, 1)
+end
+
+-- Turn the existing chevron around the centre of its pixel bounds (2026-12-10).
+local function turnChevron(ui, tex, r, cs, turn, c)
+    local angle = math.pi * turn
+    local ca, sa = math.cos(angle), math.sin(angle)
+    local cx, cy = r[1] + r[3] / 2, r[2] + r[4] / 2
+    local left, top = -cs - 1, -(cs + 2) / 2
+    for i = 0, cs do
+        turnChevronDot(ui, tex, cx, cy, left + i, top + i, ca, sa, c)
+        if i < cs then turnChevronDot(ui, tex, cx, cy, left + 2 * cs - i, top + i, ca, sa, c) end
+    end
+end
+
 --- The framed square button of a header r = {x, y, s, s}: grey frame, sand
 --- under the mouse (`hot`); glyph "down", "up", "right", "left" (an angle of
---- 2 px dots) or "close" (the cross). opts.off: dimmed.
+--- 2 px dots) or "close" (the cross). opts.off: dimmed; opts.thickness: chevron button frame in pixels.
 function T.iconButton(ui, r, glyph, hot, opts)
     local off = opts and opts.off
     if glyph == "close" then return T.closeButton(ui, r[1], r[2], r[3], hot and not off) end
     local on = hot and not off
-    T.border(ui, r[1], r[2], r[3], r[4], on and T.color.accent or T.color.tileEdge)
+    local edge = on and T.color.accent or T.color.tileEdge
+    if opts and opts.thickness then
+        T.tileFrame(ui, r[1], r[2], r[3], r[4], edge, 1, opts.thickness)
+    else
+        T.border(ui, r[1], r[2], r[3], r[4], edge)
+    end
     local c = off and T.color.dim or (on and T.color.accent or T.color.text)
     local cs = math.max(2, math.floor(r[3] / 5))
+    local turn = opts and opts.turn
+    if turn and turn > 0 and turn < 1 then
+        local tex = T.readyTex("media/white.png")
+        if tex then return turnChevron(ui, tex, r, cs, turn, c) end
+    end
     -- the chevron's whole block (2 px squares: 2cs + 2 across, cs + 2 deep) in the middle of the
     -- button - set by its middle pixel, the squares growing right and down, it stood 1 px right
     -- and 1.5 px low (the critic 2026-11-15, the author: "поправить")
@@ -1046,7 +1203,7 @@ function T.rollNumber(ui, st, s, x, y, w, h, r, g, b, a, font)
         st.text = s
     end
     local old = st.old
-    local t = (old and old ~= "") and T.anim((now - (st.rollMs or 0)) / 180) or 1
+    local t = (old and old ~= "") and T.anim((now - (st.rollMs or 0)) / 180, "anim.roll") or 1
     if t >= 1 or s == "" then
         if s ~= "" then T.inkCentre(ui, s, x, y, w, h, r, g, b, a, font) end
         return
@@ -1218,13 +1375,14 @@ end
 --- Frame of an item tile or a filled slot: 2 px, `c` (default T.color.tileFrame).
 --- (four 2 px bands, the same pixels as two 1 px frames: half the draws - it
 --- is drawn for every tile every frame)
-function T.tileFrame(ui, x, y, w, h, c, a)
+function T.tileFrame(ui, x, y, w, h, c, a, thickness)
     c = c or T.color.tileFrame
     a = a or 1
-    ui:drawRect(x, y, w, 2, a, c.r, c.g, c.b)
-    ui:drawRect(x, y + h - 2, w, 2, a, c.r, c.g, c.b)
-    ui:drawRect(x, y + 2, 2, h - 4, a, c.r, c.g, c.b)
-    ui:drawRect(x + w - 2, y + 2, 2, h - 4, a, c.r, c.g, c.b)
+    local t = thickness or 2
+    ui:drawRect(x, y, w, t, a, c.r, c.g, c.b)
+    ui:drawRect(x, y + h - t, w, t, a, c.r, c.g, c.b)
+    ui:drawRect(x, y + t, t, h - 2 * t, a, c.r, c.g, c.b)
+    ui:drawRect(x + w - t, y + t, t, h - 2 * t, a, c.r, c.g, c.b)
 end
 
 -- The frost in the winter bar's menu (the author, 2026-11-01): under the mouse the edge of the
@@ -1411,6 +1569,13 @@ end
 --- many boxes - its head, the view, the roadmap's cards - 2026-10-25.)
 function T.clip(ui, x, y, w, h)
     if ui.knoxClip then ui:clearStencilRect() end
+    -- (inside a bound: only the part of the box within it - the settings' cards' pictures in their scrolled page)
+    local b = ui.knoxClipBound
+    if b then
+        local x1, y1 = math.max(x, b[1]), math.max(y, b[2])
+        w, h = math.min(x + w, b[1] + b[3]) - x1, math.min(y + h, b[2] + b[4]) - y1
+        x, y = x1, y1
+    end
     ui:setStencilRect(x, y, math.max(0, w), math.max(0, h))
     ui.knoxClip = true
 end
@@ -1419,6 +1584,25 @@ function T.unclip(ui)
     if ui.knoxClip then
         ui:clearStencilRect()
         ui.knoxClip = nil
+    end
+    local b = ui.knoxClipBound
+    if b then
+        ui:setStencilRect(b[1], b[2], b[3], b[4])
+        ui.knoxClip = true
+    end
+end
+
+--- A bound every clip on `ui` stays within, and the clip when none is set (the settings' page view, 2026-11-17: the
+--- pictures clip themselves, the page is clipped to its view round them). nil: no bound, no clip.
+function T.clipBound(ui, x, y, w, h)
+    if x then
+        local b = ui.knoxClipBound or {0, 0, 0, 0}
+        b[1], b[2], b[3], b[4] = x, y, math.max(0, w), math.max(0, h)
+        ui.knoxClipBound = b
+        T.unclip(ui)
+    else
+        ui.knoxClipBound = nil
+        T.unclip(ui)
     end
 end
 
@@ -1474,7 +1658,7 @@ end
 
 --- Button as in the mockup: dark plate, grey frame, caption in capitals;
 --- sand frame on hover; `primary` = sand plate with dark caption.
---- r = {x, y, w, h}; opts = {hover, primary, disabled, active, font}
+--- r = {x, y, w, h}; opts = {hover, primary, disabled, active, font, framePx}
 function T.button(ui, r, text, opts)
     opts = opts or {}
     local font = opts.font or T.fontCaps
@@ -1486,9 +1670,10 @@ function T.button(ui, r, text, opts)
         -- the sand plate lights up, with a bright frame inside
         ui:drawRect(r[1], r[2], r[3], r[4], 0.28, 1, 1, 1)
         edge = T.color.bright
-        T.border(ui, r[1] + 1, r[2] + 1, r[3] - 2, r[4] - 2, edge)
+        if not opts.framePx then T.border(ui, r[1] + 1, r[2] + 1, r[3] - 2, r[4] - 2, edge) end
     end
-    T.border(ui, r[1], r[2], r[3], r[4], edge)
+    if opts.framePx then T.tileFrame(ui, r[1], r[2], r[3], r[4], edge, 1, opts.framePx)
+    else T.border(ui, r[1], r[2], r[3], r[4], edge) end
     if hover and not primary then ui:drawRect(r[1], r[2], r[3], r[4], 0.05, 1, 1, 1) end
     local c = primary and T.color.ink or (opts.color or T.color.text)
     buttonOpts.font, buttonOpts.a = font, disabled and 0.3 or 1
@@ -2149,7 +2334,7 @@ function T.settleIn(holder, item)
         s.ms = item and now or 0
     end
     if not item then return 0, 1 end
-    local t = T.anim((now - s.ms) / 160)
+    local t = T.anim((now - s.ms) / 160, "anim.settle")
     if t >= 1 then return 0, 1 end
     local k = (1 - t) * (1 - t)
     return -math.floor(T.cell * 0.22 * k + 0.5), 0.35 + 0.65 * t
@@ -2192,13 +2377,13 @@ function T.unfold(win, sx, sy, sw, sh)
     local now = getTimestampMs()
     if win.foldMs then
         -- closing: the plate shrinks back to where it came from
-        local t = math.min(1, T.anim((now - win.foldMs) / FOLD_MS))
+        local t = math.min(1, T.anim((now - win.foldMs) / FOLD_MS, win.knoxAnimKey))
         local k = (1 - t) * (1 - t)
         if k > 0.01 then foldPlate(win, k, sx, sy, sw, sh) end
         return true
     end
     if not win.openedMs then win.openedMs = now end
-    local t = T.anim((now - win.openedMs) / UNFOLD_MS)
+    local t = T.anim((now - win.openedMs) / UNFOLD_MS, win.knoxAnimKey)
     if t >= 1 then
         if win.unfoldHid then
             for _, child in ipairs(win.unfoldHid) do child:setVisible(true) end
@@ -2235,7 +2420,7 @@ Events.OnPreUIDraw.Add(function()
     local now = getTimestampMs()
     local keep = {}
     for _, win in ipairs(T.folding) do
-        if T.anim((now - win.foldMs) / FOLD_MS) >= 1 then
+        if T.anim((now - win.foldMs) / FOLD_MS, win.knoxAnimKey) >= 1 then
             local finish = win.foldFinish
             win.foldFinish = nil
             if finish then finish(win) end

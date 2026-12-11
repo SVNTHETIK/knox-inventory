@@ -1,0 +1,22 @@
+[h1]Knox Inventory 1.0 BETA - Update 13: Setup Wizard and Settings[/h1]
+
+[b]New Java part: when ZombieBuddy asks about KnoxInventoryJava.jar, pick Yes / Allow.[/b]
+
+[h2]Set up Knox your way[/h2]
+[list]
+[*]The setup wizard opens the first time you reach the main menu with this build, including if you've turned off the Knox menu. Choose your bag mode, search style and skin. Press M in the main menu to go through the wizard again, or use the gear button above the news in the Knox menu to change individual settings.
+[*]I rebuilt the settings window with interactive previews. Try item controls, sorting and animations, see how your skin looks, and adjust transparency with the game world visible behind the preview.
+[/list]
+
+[h2]Main menu[/h2]
+[list]
+[*]Choose which menu elements are always visible, appear on hover or stay hidden. Press H to hide or restore the Knox menu interface.
+[*]The camera animation switch freezes the camera without stopping the snowfall and other bar animations. Hidden buttons added by other mods no longer leave the PZ Optimization gap in the pause menu.
+[/list]
+
+[h2]Inventory[/h2]
+[list]
+[*]I adjusted the default sizes for several items and redrew the empty back-slot icon.
+[/list]
+
+Join us on [url=https://discord.gg/HKpREqdDqD]Discord[/url].

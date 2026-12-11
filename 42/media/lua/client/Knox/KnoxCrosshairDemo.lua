@@ -121,7 +121,7 @@ end
 -- The source the panel asks (as KnoxCrosshair's LIVE, on the pretend world) -----------------
 
 local function makeSrc(w, demo)
-    local src = {}
+    local src = {fitScale = demo.fitScale}
     local function needs(c)
         if not c then return false end
         for _, it in ipairs(c.items.t) do
@@ -250,7 +250,7 @@ function D:new(which)
     self.__index = self
     o.world = {which = which}
     fill(o.world)
-    o.st = {}
+    o.st = {metrics = {}}
     o.clip = {0, 0, 0, 0}
     return o
 end
@@ -262,6 +262,20 @@ function D:fresh(now)
     P.reset(now)
     P.target, P.visible = {}, true
     P.swap(self.st)
+end
+
+-- Without touching the live Viewpoint state or playing a UI sound.
+function D:previewLook(now, away, reset)
+    if reset then
+        fill(self.world)
+        self.press, self.pressing, self.wheelN = nil, false, 0
+    end
+    self.away = away
+    if away then
+        if self.st.box then self.st.ghost = self.st.box self.st.ghost.ms = now end
+    else
+        self:fresh(now)
+    end
 end
 
 --- The demo of a post's "@vp [place]" line (or the art's) in a window that shows news:
@@ -281,14 +295,27 @@ end
 --- How big: the crosshair, the plate's way from it and the widest plate; as tall as the
 --- plate can get (its list scrolled at its most, the keys under it) - the post's text
 --- doesn't move as the plate grows and shrinks.
-function D:demoSize(maxW)
-    P.sizes()
+function D:demoSize(maxW, maxH, maxScale)
+    P.swap(self.st)
+    if maxH and (self.fitW ~= maxW or self.fitH ~= maxH or self.fitCell ~= T.cell or self.fitMaxScale ~= maxScale) then
+        P.sizes(1)
+        local Z = P.Z
+        -- Settings demo, 2026-11-23: fit the full panel in the scene's visible area.
+        local labels = #self.world.boxes > 1 and Z.LABEL or 0
+        local height = 2 * Z.GAP + Z.PH_SUB + Z.MAXV * Z.ROW + labels + Z.GROW_H
+            + Z.GAP + 1 + Z.GAP + Z.KH + Z.GAP
+        self.fitW, self.fitH, self.fitCell, self.fitMaxScale = maxW, maxH, T.cell, maxScale
+        self.fitScale = math.min(maxScale or 1, maxW / (Z.SRC + Z.AWAY + Z.MAXW + 8), maxH / (height + 12))
+        if P.src then P.src.fitScale = self.fitScale end
+    end
+    P.sizes(maxH and self.fitScale or 1)
     local Z = P.Z
     self.cx = Z.SRC
     self.ox = self.cx + Z.AWAY
     local labels = #self.world.boxes > 1 and Z.LABEL or 0
     local h = Z.GAP + Z.PH_SUB + Z.GAP + Z.MAXV * Z.ROW + labels + Z.GROW_H + Z.GAP + 1 + Z.GAP + Z.KH + Z.GAP
     self.w, self.h = self.ox + Z.MAXW, h
+    P.swap(self.st)
     self:setWidth(self.w)
     self:setHeight(self.h)
     return self.w, self.h
@@ -340,7 +367,7 @@ end
 
 function D:frame(now)
     local w = self.world
-    P.sizes()
+    P.sizes(self.fitScale)
     local Z = P.Z
     local dt = math.min(100, now - (P.ms or now))
     P.ms = now
@@ -420,8 +447,8 @@ function D:keyAt(x, y)
     local st = self.st
     local L, b = st.L, st.box
     if not L or not L.hasFoot or not b then return nil end
-    local ky = b.y + L.footY + 1 + P.Z.GAP
-    if y < ky - 2 or y >= ky + P.Z.KH + 2 then return nil end
+    local ky = b.y + L.footY + 1 + st.metrics.GAP
+    if y < ky - 2 or y >= ky + st.metrics.KH + 2 then return nil end
     for i = 1, st.hintCount or 0 do
         local x0, x1 = st.hintAt[i * 2 - 1], st.hintAt[i * 2]
         if x0 and x >= x0 and x < x1 then return st.shownKeys[i] end
@@ -440,7 +467,7 @@ end
 
 function D:onMouseDown(x, y)
     if not self:inClip(x, y) then return self:toHost("onMouseDown", x, y) end
-    local Z = P.Z
+    local Z = self.st.metrics
     local cy = math.floor(Z.GAP + Z.PH_SUB / 2 + 0.5) + Z.ROW
     if math.abs(x - self.cx) <= Z.SRC and math.abs(y - cy) <= Z.SRC then
         -- the crosshair: look away, and back

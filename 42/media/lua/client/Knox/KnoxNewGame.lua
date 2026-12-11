@@ -49,7 +49,7 @@ local TURN_MS = 260
 local function turned(self)
     local s = self.knoxTurn
     if not s then return 1 end
-    local t = T.anim(math.min(1, (getTimestampMs() - s.t0) / TURN_MS))
+    local t = T.anim(math.min(1, (getTimestampMs() - s.t0) / TURN_MS), "anim.newgame")
     if t >= 1 then
         self.knoxTurn = nil
         return 1
@@ -246,7 +246,7 @@ function NewGameScreen:prerender()
         local fromY = self.knoxShownY
         self.knoxShown = data
         self.knoxShownY = item and item.y or nil
-        if fromY and item and T.animOn() then
+        if fromY and item and T.animOn("anim.newgame") then
             self.knoxTurn = {t0 = getTimestampMs(), fromY = fromY, toY = item.y, dir = item.y >= fromY and 1 or -1,
                 from = {item.x, fromY, item.width, item.height}}
         end
@@ -303,6 +303,63 @@ function NewGameScreen:render(...)
             local r = S.between(s.from, {item.x, item.y, item.width, item.height}, k)
             S.chosenFrame(self, r[1], r[2], r[3], r[4])
         end
+    end
+end
+
+-- Settings preview, 2026-11-23: only the left-hand list is visible in the
+-- reference crop. Use the same mode data, row painter and moving selection
+-- frame without adding a NewGameScreen or changing a game mode.
+local function previewRowPaint(row)
+    local host = row.parent
+    row:setStencilRect(0, 0, row:getWidth(), math.max(0, math.min(row:getHeight(), host:getHeight() - row:getY())))
+    drawRow(row)
+    row:clearStencilRect()
+end
+
+local function previewSelection(el)
+    local k = turned(el)
+    local item, turn = el.selectedItem, el.knoxTurn
+    if item and turn and turn.from then
+        local r = S.between(turn.from, {item.x, item.y, item.width, item.height}, k)
+        el:setStencilRect(0, 0, el:getWidth(), el:getHeight())
+        S.chosenFrame(el, r[1], r[2], r[3], r[4])
+        el:clearStencilRect()
+    end
+end
+
+function NewGameScreen.newKnoxPreview(host, w, h)
+    local el = ISPanel:new(0, 0, w, h)
+    el.background = false
+    el.panels = {}
+    el.render = previewSelection
+    el:initialise()
+    el:instantiate()
+    local gap = math.floor(T.pad / 2)
+    local rh = math.floor((h - 2 * gap) / 3)
+    for i = 1, math.min(3, #NewGameScreen.defaultGameModeData) do
+        local data = NewGameScreen.defaultGameModeData[i]
+        local row = ISPanel:new(0, (i - 1) * (rh + gap), w, rh)
+        row.background, row.render = false, previewRowPaint
+        row.title, row.texture = getText(data.title), data.thumb and getTexture(data.thumb) or nil
+        row:initialise()
+        row:instantiate()
+        row:setWantMouseEvents(false)
+        el:addChild(row)
+        el.panels[i] = row
+    end
+    host:addChild(el)
+    return el
+end
+
+function NewGameScreen.knoxPreviewChoose(el, index, at)
+    local from, item = el.selectedItem, el.panels[index]
+    if not item or from == item then return end
+    if from then from.selected = false end
+    item.selected, el.selectedItem = true, item
+    if from and T.animOn("anim.newgame") then
+        el.knoxTurn = {t0 = at, fromY = from.y, toY = item.y, from = {from.x, from.y, from.width, from.height}}
+    else
+        el.knoxTurn = nil
     end
 end
 

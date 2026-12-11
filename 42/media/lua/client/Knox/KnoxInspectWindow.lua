@@ -175,31 +175,32 @@ function KnoxInspectScene:prerender()
     local dt = (now - self.lastMs) / 1000
     self.lastMs = now
     if self.dragging and not isMouseButtonDown(0) then self.dragging = false end
+    if self.panning and not isMouseButtonDown(1) then self.panning = false end
     -- turns slowly by itself, unless held or touched a moment ago
     if not self.dragging and now - self.touchMs > SPIN_RESUME_MS then
         self.ry = (self.ry + SPIN_DEG_PER_S * dt) % 360
     end
     if self.model then
+        if self.window.previewH and knoxInspectSceneAlpha then
+            local a = (self.window.previewAlpha or 1) * (T.settingsWindowAlpha or 1)
+            if a ~= (self.sentAlpha or 1) then
+                knoxInspectSceneAlpha(self.javaObject, a)
+                self.sentAlpha = a
+            end
+        end
         if not self.fitted then self.fitted = self:fit() end
         self.javaObject:fromLua1("setGizmoVisible", "none")
         self:applyView()
     end
 end
 
-function KnoxInspectScene:render()
-    -- no 3D model: the icon, large
-    if not self.model and self.window.item then
-        local s = math.floor(math.min(self:getWidth(), self:getHeight()) * 0.7)
-        ISInventoryItem.renderItemIcon(self, self.window.item, math.floor((self:getWidth() - s) / 2),
-            math.floor((self:getHeight() - s) / 2), 1, s, s)
-    end
+local function inspectHints(state, width, font)
     -- control hints: whole "key - action" parts per line, as many lines as
     -- the width needs, kept at the bottom
-    local ft = T.fontTileH
-    local maxW = self:getWidth() - 12
-    if self.hintW ~= maxW then
-        self.hintW = maxW
-        self.hintLines = {}
+    local maxW = width - 12
+    if state.hintW ~= maxW or state.hintFont ~= font then
+        state.hintW, state.hintFont = maxW, font
+        state.hintLines = {}
         local line = ""
         local text = getText("IGUI_Knox_InspectHint")
         local parts = {}
@@ -207,22 +208,39 @@ function KnoxInspectScene:render()
         if #parts == 0 then parts = {text} end
         for _, part in ipairs(parts) do
             local try = line == "" and part or (line .. "   " .. part)
-            if line ~= "" and T.measure(T.fontTile, try) > maxW then
-                table.insert(self.hintLines, line)
+            if line ~= "" and T.measure(font, try) > maxW then
+                table.insert(state.hintLines, line)
                 line = part
             else
                 line = try
             end
         end
-        if line ~= "" then table.insert(self.hintLines, line) end
+        if line ~= "" then table.insert(state.hintLines, line) end
     end
-    local n = #self.hintLines
-    for i, l in ipairs(self.hintLines) do
-        T.text(self, l, 6, self:getHeight() - (n - i + 1) * (ft + 2) - 2, T.color.dim, T.fontTile, 0.8)
+    return state.hintLines
+end
+
+local function drawInspectHints(ui, hints, x, y, font)
+    local ft = T.fontH(font)
+    for i, line in ipairs(hints) do T.text(ui, line, x + 6, y + (i - 1) * (ft + 2), T.color.dim, font, 0.8) end
+end
+
+function KnoxInspectScene:render()
+    local item = self.window.item
+    local width, height = self:getWidth(), self:getHeight()
+    if not self.model and item then
+        local size = math.floor(math.min(width, height) * 0.7)
+        ISInventoryItem.renderItemIcon(self, item, math.floor((width - size) / 2), math.floor((height - size) / 2), 1, size, size)
+    end
+    if not self.window.previewH then
+        local hints = inspectHints(self, width, T.fontTile)
+        drawInspectHints(self, hints, 0, height - #hints * (T.fontTileH + 2) - 2, T.fontTile)
     end
 end
 
 function KnoxInspectScene:onMouseDown(x, y)
+    if self.window.previewH and self.window.host.closing then return true end
+    if self.window.previewH and self.window.host.capture then return false end
     self.window:activate()
     local now = getTimestampMs()
     if now - (self.lastDownMs or 0) < 350 then
@@ -238,6 +256,8 @@ end
 
 -- right button held: move the view
 function KnoxInspectScene:onRightMouseDown(x, y)
+    if self.window.previewH and self.window.host.closing then return true end
+    if self.window.previewH and self.window.host.capture then return false end
     self.window:activate()
     self.panning = true
     self.touchMs = getTimestampMs()
@@ -246,6 +266,7 @@ end
 
 function KnoxInspectScene:onRightMouseUp(x, y)
     self.panning = false
+    if self.window.previewH and self.window.host.capture then return false end
     return true
 end
 
@@ -274,10 +295,15 @@ end
 
 function KnoxInspectScene:onMouseMove(dx, dy) turn(self, dx, dy) return true end
 function KnoxInspectScene:onMouseMoveOutside(dx, dy) turn(self, dx, dy) return true end
-function KnoxInspectScene:onMouseUp(x, y) self.dragging = false return true end
+function KnoxInspectScene:onMouseUp(x, y)
+    self.dragging = false
+    return not (self.window.previewH and self.window.host.capture)
+end
 function KnoxInspectScene:onMouseUpOutside(x, y) self.dragging = false return true end
 
 function KnoxInspectScene:onMouseWheel(del)
+    if self.window.previewH and self.window.host.closing then return true end
+    if self.window.previewH and self.window.host.capture then return false end
     self.zoom = math.max(4, math.min(30, self.zoom - del))
     self.touchMs = getTimestampMs()
     return true
@@ -393,32 +419,66 @@ function KnoxInspectWindow:new(host, item, playerNum)
 end
 
 function KnoxInspectWindow:createChildren()
-    local ft = T.fontH(T.fontText)
-    local fh = T.fontH(T.fontHeader)
-    local pad = T.pad
     local w = T.cell * 9
-    self.headerH = T.sectionH + 4
-    self.sceneH = math.floor(w * 0.55)
+    self.rows = statsOf(self.item)
+    local c = self.previewH and math.min(T.cell, self.previewH / 10) or T.cell
+    self.pad = self.previewH and math.max(4, math.floor(c * 0.18)) or T.pad
+    self.textFont = T.fontText
+    self.titleFont = T.fontHeader
+    local caps, hintFont = T.fontCaps, T.fontTile
+    if self.previewH and T.javaFonts then
+        self.textFont, self.titleFont = T.makeFont("body", c * 0.31), T.makeFont("title", c * 0.42)
+        caps, hintFont = T.makeFont("head", c * 0.29), T.makeFont("head", c * 0.25)
+    end
+    self.caps = caps
+    local pad, ft, fh = self.pad, T.fontH(self.textFont), T.fontH(self.titleFont)
+    self.headerH = self.previewH and math.max(18, T.fontH(caps) + 6) or T.sectionH + 4
+    self.rowH = ft + (self.previewH and math.max(2, math.floor(c * 0.09)) or 6)
+    local desc = descriptionOf(self.item)
+    self.descLines = desc and T.wrap(desc, self.textFont, w - pad * 2) or {}
+    local hintH = 0
+    local statRows = #self.rows
+    self.statColumns = 1
+    if self.previewH then
+        local hints = inspectHints(self, w - pad * 2, hintFont)
+        hintH = #hints * (T.fontH(hintFont) + 2) + 4
+        local room = self.previewH - self.headerH - 4 * pad - fh - ft - hintH
+        local minScene = math.floor(self.previewH * 0.44)
+        if statRows * self.rowH > room - minScene then
+            self.statColumns, statRows = 2, math.ceil(statRows / 2)
+        end
+        local lines = math.max(0, math.floor((room - minScene - statRows * self.rowH - pad) / ft))
+        for i = #self.descLines, lines + 1, -1 do self.descLines[i] = nil end
+    end
+    local detailsH = fh + ft + pad + statRows * self.rowH
+    if #self.descLines > 0 then detailsH = detailsH + pad + #self.descLines * ft end
+    local fixed = self.headerH + 3 * pad + detailsH + hintH
+    self.sceneH = self.previewH and math.max(1, self.previewH - fixed) or math.floor(w * 0.55)
+    self.infoY = self.headerH + 2 * pad + self.sceneH + hintH
 
     self.scene = KnoxInspectScene:new(pad, self.headerH + pad, w - pad * 2, self.sceneH, self)
     self.scene:initialise()
     self.scene:instantiate()
     self:addChild(self.scene)
     self.scene:setup(self.item)
-
-    -- text below the model
-    self.rows = statsOf(self.item)
-    self.rowH = ft + 6
-    local desc = descriptionOf(self.item)
-    self.descLines = desc and T.wrap(desc, T.fontText, w - pad * 2) or {}
-    self.infoY = self.headerH + pad + self.sceneH + pad
-    local h = self.infoY + fh + ft + pad + #self.rows * self.rowH
-    if #self.descLines > 0 then h = h + pad + #self.descLines * ft end
     self:setWidth(w)
-    self:setHeight(h + pad)
+    self:setHeight(self.infoY + detailsH + pad)
+end
+
+-- Detached instance for the settings demonstration. The list of open
+-- inventory windows is untouched. The viewport uses the same 3D scene.
+function KnoxInspectWindow.newPreview(host, item, maxH)
+    if not item then return end
+    local win = KnoxInspectWindow:new(host, item, 0)
+    win.previewH = maxH
+    win:initialise()
+    win:instantiate()
+    host:addChild(win)
+    return win
 end
 
 function KnoxInspectWindow:activate()
+    if self.previewH then return end
     KnoxInspectWindow.active = self
     self.raise = true
 end
@@ -430,23 +490,27 @@ end
 
 function KnoxInspectWindow:prerender()
     local w, h = self:getWidth(), self:getHeight()
-    local ft = T.fontH(T.fontText)
-    local fh = T.fontH(T.fontHeader)
-    local pad = T.pad
+    local font, title = self.previewH and self.textFont or T.fontText, self.previewH and self.titleFont or T.fontHeader
+    local ft, fh = T.fontH(font), T.fontH(title)
+    local pad = self.pad
     local item = self.item
 
     -- thread from the item's tile or slot to this window
-    local sx, sy, sw, sh = KnoxThread.sourceRect(item)
-    -- just opened: it unfolds out of that tile or slot
-    if T.unfold(self, sx, sy, sw, sh) then return end
-    KnoxThread.draw(self, sx, sy, sw, sh, self.headerH, KnoxInspectWindow.active == self)
+    if not self.previewH then
+        local sx, sy, sw, sh = KnoxThread.sourceRect(item)
+        -- just opened: it unfolds out of that tile or slot
+        if T.unfold(self, sx, sy, sw, sh) then return end
+        KnoxThread.draw(self, sx, sy, sw, sh, self.headerH, KnoxInspectWindow.active == self)
+    elseif T.uiPartAlpha and self.previewAlpha then
+        T.uiPartAlpha(self.previewAlpha)
+    end
 
     self:drawRect(4, 6, w, h, 0.45, 0, 0, 0)
     T.rect(self, 0, 0, w, h, T.color.window)
     T.rect(self, 0, 0, w, self.headerH, T.color.header)
     T.rect(self, 0, self.headerH, w, 1, T.color.border)
     T.border(self, 0, 0, w, h, T.color.hoverEdge)
-    if KnoxInspectWindow.active == self then
+    if self.previewH or KnoxInspectWindow.active == self then
         local ac = T.color.accent
         local a = self.knoxMove and 1 or 0.5
         self:drawRectBorder(0, 0, w, h, a, ac.r, ac.g, ac.b)
@@ -455,50 +519,57 @@ function KnoxInspectWindow:prerender()
 
     -- header
     local cx, cy, cw, ch = self:closeRect()
-    T.caps(self, getText("IGUI_Knox_InspectTitle"), 8, math.floor((self.headerH - T.fontH(T.fontCaps)) / 2), T.color.dim)
+    T.inkLeft(self, T.upper(getText("IGUI_Knox_InspectTitle")), 8, 0, self.headerH, T.color.dim, self.caps)
     T.closeButton(self, cx, cy, cw, self:isMouseOver() and T.inRect(self:getMouseX(), self:getMouseY(), {cx, cy, cw, ch}))
 
     -- model backdrop, tinted by category
-    local sx, sy, sw, sh = pad, self.headerH + pad, w - pad * 2, self.sceneH
+    local sx, sy, sw = pad, self.headerH + pad, w - pad * 2
+    local sh = self.infoY - sy - pad
     T.rect(self, sx, sy, sw, sh, T.color.cell)
     T.rect(self, sx, sy, sw, sh, T.category[T.categoryOf(item)], 0.35)
     T.border(self, sx, sy, sw, sh, T.color.border)
+    if self.previewH then drawInspectHints(self, self.hintLines, sx, sy + self.sceneH + 2, self.hintFont) end
 
     -- name and category
     local y = self.infoY
-    T.text(self, T.fit(item:getDisplayName(), T.fontHeader, w - pad * 2), pad, y, T.color.bright, T.fontHeader)
+    T.text(self, T.fit(item:getDisplayName(), title, w - pad * 2), pad, y, T.color.bright, title)
     y = y + fh
     local cat = item:getDisplayCategory() or ""
     local catName = getTextOrNull("IGUI_ItemCat_" .. cat) or cat
-    T.text(self, catName, pad, y, T.color.dim, T.fontText)
+    T.text(self, catName, pad, y, T.color.dim, font)
     y = y + ft + pad
 
     -- stats: label, bar, value
-    local labelW = math.floor((w - pad * 2) * 0.36)
-    local valueW = math.floor((w - pad * 2) * 0.26)
-    local barX = pad + labelW
-    local barW = w - pad * 2 - labelW - valueW - 8
-    for _, r in ipairs(self.rows) do
-        T.text(self, T.fit(r.label, T.fontText, labelW - 6), pad, y, T.color.dim, T.fontText)
+    local columns = self.statColumns
+    local statRows = math.ceil(#self.rows / columns)
+    local colW = math.floor((w - pad * (columns + 1)) / columns)
+    local labelW = math.floor(colW * 0.36)
+    local valueW = math.floor(colW * 0.26)
+    local barW = colW - labelW - valueW - 8
+    for i, r in ipairs(self.rows) do
+        local left = pad + math.floor((i - 1) / statRows) * (colW + pad)
+        local rowY = y + ((i - 1) % statRows) * self.rowH
+        T.text(self, T.fit(r.label, font, labelW - 6), left, rowY, T.color.dim, font)
         if r.frac then
             local bc = r.color or T.color.accent
-            local by = y + math.floor(ft / 2) - 1
+            local by, barX = rowY + math.floor(ft / 2) - 1, left + labelW
             T.rect(self, barX, by, barW, 3, T.color.line)
             T.rect(self, barX, by, math.floor(barW * math.max(0, math.min(1, r.frac))), 3, bc)
         end
-        T.textRight(self, r.value, w - pad, y, r.color or T.color.bright, T.fontText)
-        self:drawRect(pad, y + self.rowH - 3, w - pad * 2, 1, 1, T.color.line.r, T.color.line.g, T.color.line.b)
-        y = y + self.rowH
+        T.textRight(self, r.value, left + colW, rowY, r.color or T.color.bright, font)
+        self:drawRect(left, rowY + self.rowH - 3, colW, 1, 1, T.color.line.r, T.color.line.g, T.color.line.b)
     end
+    y = y + statRows * self.rowH
 
     -- description
     if #self.descLines > 0 then
         y = y + pad
         for _, line in ipairs(self.descLines) do
-            T.text(self, line, pad, y, T.color.text, T.fontText)
+            T.text(self, line, pad, y, T.color.text, font)
             y = y + ft
         end
     end
+    if self.previewH then T.uiPartAlpha(1) end
 end
 
 function KnoxInspectWindow:onMouseDown(x, y)

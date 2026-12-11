@@ -98,8 +98,12 @@ public class KnoxFonts {
             return;
         }
         float sc = scaleOf(size);
-        if (sc != 1f) f.drawString((float) x, (float) y, sc, text, (float) r, (float) g, (float) b, (float) a);
-        else f.drawString((float) x, (float) y, text, (float) r, (float) g, (float) b, (float) a);
+        if (sc != 1f) {
+            // Scaled AngelCodeFont glyphs bypass SpriteRenderer and its fades.
+            f.drawString((float) x, (float) y, sc, text, (float) r, (float) g, (float) b, KnoxUiFade.opacity((float) a));
+        } else {
+            f.drawString((float) x, (float) y, text, (float) r, (float) g, (float) b, (float) a);
+        }
     }
 
     /**

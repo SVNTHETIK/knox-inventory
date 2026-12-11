@@ -898,6 +898,7 @@ function B:menuTaken()
     local radio = KnoxRadioCard and KnoxRadioCard.instance
     if radio and radio:getIsVisible() then return true end
     if KnoxMenuNewsReader and KnoxMenuNewsReader.instance then return true end
+    if KnoxFirstRun and KnoxFirstRun.busy and KnoxFirstRun.busy() then return true end   -- (the first run, 2026-11-17)
     return (KnoxSettings ~= nil and KnoxSettings.instance ~= nil) or (KnoxEditor ~= nil and KnoxEditor.instance ~= nil)
 end
 
@@ -961,7 +962,7 @@ function B:updateWalk(ex, ey, ez, tx, ty, tz)
     if esc and not self.walkEscWas then knoxBarWalkLeave() end
     self.walkEscWas = esc
     self:walkTuneKeys()
-    if knoxBarWalkStep(self.scene.javaObject, self.cfg.fov, ex, ey, ez, tx, ty, tz, not T.animOn()) then
+    if knoxBarWalkStep(self.scene.javaObject, self.cfg.fov, ex, ey, ez, tx, ty, tz, not T.animOn("anim.bar")) then
         self.viewFov = knoxBarWalkView(9)
         return true
     end
@@ -1006,13 +1007,15 @@ function B:updateEyes(t)
         press = down and not c.bWas
         c.bWas = down
     end
+    -- The narrator must not take the camera while its animation is off (author, 2026-11-30).
+    local animated = T.animOn("anim.bar")
     if c.busy then
-        if not c.hurried and (not c.posedAt or self:menuTaken() or isMouseButtonDown(0) or isMouseButtonDown(1)
+        if not c.hurried and (not animated or not c.posedAt or self:menuTaken() or isMouseButtonDown(0) or isMouseButtonDown(1)
             or isKeyDown(Keyboard.KEY_TAB) or isKeyDown(Keyboard.KEY_ESCAPE)) then
             c.hurried = true
             knoxBiteHurry()
         end
-    elseif c.posedAt and (press or not self.hover and not self.radioHover and not self.bagHover and not self.switchHover
+    elseif animated and c.posedAt and (press or not self.hover and not self.radioHover and not self.bagHover and not self.switchHover
         and not self.keepHover and t >= c.nextAt and t - (c.stillSince or t) >= EYES_STILL and self:menuIdle())
         and self:walkFree() then
         c.byKey = press
@@ -1021,7 +1024,7 @@ function B:updateEyes(t)
         c.busy = knoxBiteStart(j, c.id, c.bitten) == true
         c.wasBusy = c.busy
     end
-    self.lookHeld = c.busy == true
+    self.lookHeld = animated and c.busy == true
     self.uiAway = self.lookHeld and self.mode == "idle"
     self.uiAwayAt = self.frames   -- (M:frame: said this frame)
 end
@@ -1049,7 +1052,7 @@ function B:viewOffset(ex, ey, ez, tx, ty, tz, dt)
     c.s = c.busy and 1 or 0.001
     self:place(c)
     self:lightCharacter(c, 1)
-    if not c.busy then return ex, ey, ez, tx, ty, tz end
+    if not c.busy or not T.animOn("anim.bar") then return ex, ey, ez, tx, ty, tz end
     local nx, ny, nz = ex + ahead * sf + left * cf, ey + up, ez + ahead * cf - left * sf
     local p, a = math.rad(rest + pitch), face + math.rad(yaw)
     local dist = math.sqrt(dx * dx + dy * dy + dz * dz)
@@ -1335,7 +1338,7 @@ local FOCUS_BAND, FOCUS_BAND_ARM = 0.12, 0.35 -- how far off the focus stays sha
 --- asleep at the counter stayed soft).
 function B:focusPoint()
     local eyes = self.eyes
-    if eyes and eyes.busy then return "arm" end
+    if eyes and eyes.busy and T.animOn("anim.bar") then return "arm" end
     if self.mode ~= "idle" or self.ctxMenu or self.tuning then return nil end
     local c = self.hover
     if c and c.empty then return JOURNAL_X, JOURNAL_Y, JOURNAL_Z end
@@ -1389,7 +1392,7 @@ function B:drawFx(el)
     if self.frameOpen then
         self.frameOpen = false
         self:updateFocus()
-        -- (animations off: the snow and the wind stand)
+        -- The camera switch only changes the view; the bar effects follow the master switch (2026-12-11).
         knoxBarEnd(self.scene.javaObject, T.animOn())
     end
     knoxMenuResetGL()

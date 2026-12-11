@@ -55,25 +55,27 @@ function KnoxContainerWindow.isOpen(item)
     return nil
 end
 
-function KnoxContainerWindow:new(host, item, playerNum)
+function KnoxContainerWindow:new(host, item, playerNum, preview)
     local o = ISPanel:new(0, 0, 10, 10)
     setmetatable(o, self)
     self.__index = self
     o.host = host
     o.item = item
     o.playerNum = playerNum
+    o.previewOnly = preview
     o.background = false
     o.moveWithMouse = false   -- moved by its header, see KnoxWindowDrag
     return o
 end
 
 function KnoxContainerWindow:player()
+    if self.previewOnly then return nil end
     return getSpecificPlayer(self.playerNum)
 end
 
 function KnoxContainerWindow:createChildren()
     self.headerH = T.sectionH + 4
-    self.view = KnoxGridView:new(T.pad, self.headerH + T.pad, self.item:getInventory(), self.playerNum)
+    self.view = KnoxGridView:new(T.pad, self.headerH + T.pad, self.item:getInventory(), self.playerNum, self.previewOnly)
     self.view:initialise()
     self:addChild(self.view)
     self:fitToView()
@@ -138,11 +140,13 @@ end
 function KnoxContainerWindow:prerender()
     local player = self:player()
     local inv = self.item:getInventory()
-    if not inv or not player then return end
+    if not inv or (not player and not self.previewOnly) then return end
 
-    -- just opened: it unfolds out of the bag's tile
-    if T.unfold(self, KnoxThread.sourceRect(self.item, self.view)) then return end
-    self:drawThread()
+    if not self.previewOnly then
+        -- just opened: it unfolds out of the bag's tile
+        if T.unfold(self, KnoxThread.sourceRect(self.item, self.view)) then return end
+        self:drawThread()
+    end
     local w, h = self:getWidth(), self:getHeight()
     local ft = T.fontH(T.fontText)
     -- soft shadow, then the frame
@@ -151,7 +155,7 @@ function KnoxContainerWindow:prerender()
     T.rect(self, 0, 0, w, self.headerH, T.color.header)
     T.rect(self, 0, self.headerH, w, 1, T.color.border)
     -- frame: sand on the active window (bright while dragged), grey otherwise
-    local hl = self:highlight()
+    local hl = self.previewOnly and ACTIVE_DIM or self:highlight()
     T.border(self, 0, 0, w, h, T.color.hoverEdge)
     if hl > 0 then
         local ac = T.color.accent
@@ -166,7 +170,7 @@ function KnoxContainerWindow:prerender()
     end
     local L = self.view.layout
     local info = KnoxGrid.sizeText(L) .. "  " .. KnoxInventoryPanel.round1(inv:getCapacityWeight())
-        .. "/" .. KnoxInventoryPanel.round1(inv:getEffectiveCapacity(player))
+        .. "/" .. KnoxInventoryPanel.round1(player and inv:getEffectiveCapacity(player) or inv:getCapacity())
     if #L.overflow > 0 then info = getText("IGUI_Knox_Overflow", #L.overflow) .. "  " .. info end
     -- being searched (KnoxSearch): how much is found, as the surroundings say it
     if KnoxSearch and KnoxSearch.busy(inv) then info = getText("IGUI_Knox_Searching", KnoxSearch.found(), inv:getItems():size()) end
@@ -180,6 +184,35 @@ function KnoxContainerWindow:prerender()
         cx - 16 - infoW - 8, T.color.text, T.fontCaps)
 
     T.closeButton(self, cx, cy, cw, self:isMouseOver() and T.inRect(self:getMouseX(), self:getMouseY(), {cx, cy, cw, ch}))
+end
+
+-- Settings preview, 2026-11-23: render the bag and its grid with no input,
+-- live mouse polling, or tooltip requests. Items belong to this detached bag.
+local function previewNoInput() return false end
+local function previewDraw(element, draw, owner)
+    local clip = owner.previewClip
+    if not clip then return end
+    local ox, oy = element:getAbsoluteX() - owner.host:getAbsoluteX(), element:getAbsoluteY() - owner.host:getAbsoluteY()
+    element:setStencilRect(clip[1] - ox, clip[2] - oy, clip[3], clip[4])
+    draw(element)
+    element:clearStencilRect()
+end
+
+function KnoxContainerWindow.newPreview(host, item)
+    if not item then return end
+    local win = KnoxContainerWindow:new(host, item, 0, true)
+    win:initialise()
+    win:instantiate()
+    local view = win.view
+    view.prerender, view.isMouseOver, view.updateTooltip = previewNoInput, previewNoInput, previewNoInput
+    view.onMouseDown, view.onMouseUp, view.onRightMouseUp = previewNoInput, previewNoInput, previewNoInput
+    view.onMouseMove, view.onMouseUpOutside, view.onMouseMoveOutside = previewNoInput, previewNoInput, previewNoInput
+    view.onMouseWheel = previewNoInput
+    view:setWantMouseEvents(false)
+    view.render = function(v) previewDraw(v, KnoxGridView.render, win) end
+    win.prerender = function(o) previewDraw(o, KnoxContainerWindow.prerender, o) end
+    host:addChild(win)
+    return win
 end
 
 function KnoxContainerWindow:onMouseDown(x, y)
