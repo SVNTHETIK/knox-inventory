@@ -56,8 +56,18 @@ function KnoxLootGridArea:onMouseWheel(del)
     return true
 end
 
+function KnoxLootGridArea:onMouseDown(x, y)
+    local screen = self.parent and self.parent.parent
+    if screen and screen.startSelectionBand then
+        screen:startSelectionBand()
+        return true
+    end
+    return ISPanel.onMouseDown(self, x, y)
+end
+
 function KnoxLootGridArea:prerender()
-    self.contentH = self.view and self.view:getHeight() or 0
+    local outset = KnoxGridView.FRAME_OUTSET
+    self.contentH = self.view and self.view:getHeight() + outset or 0
     self:setScrollChildren(true)
     self:setScrollHeight(self.contentH)
     self:clampScroll()
@@ -65,7 +75,8 @@ function KnoxLootGridArea:prerender()
     -- its first row lifted under the mouse keeps its top frame - KnoxGridView
     -- lift; scrolled down, the rows above must stay hidden)
     local up = self:getYScroll() >= 0 and math.max(4, math.floor(T.cell / 10)) or 0
-    self:setStencilRect(0, -up, self:getWidth(), self:getHeight() + up)
+    -- Include the two pixels of the grid frame outside the cells.
+    self:setStencilRect(-outset, -up, self:getWidth() + outset, self:getHeight() + up)
 end
 
 function KnoxLootGridArea:render()
@@ -515,7 +526,7 @@ end
 --- right end - Sort, Take all, then one for each action the object itself
 --- offers (move to the floor, remove all, switch on, settings, lock the
 --- boot...). A button's name shows under it while the mouse is on it.
---- @return {w, h, info, bad, textRight, buttons = {{rect, title, id, icon, action}}}
+--- @return {x, w, h, info, bad, textRight, buttons = {{rect, title, id, icon, action}}}
 function KnoxLootPanel:headerLayout()
     local m, pad = self.m, T.pad
     local L = self.view and self.view.layout
@@ -528,7 +539,10 @@ function KnoxLootPanel:headerLayout()
         local w0 = math.min(self:getWidth() - m.gridX, math.max(morph.w, 6 * T.cell + 1))
         w = math.floor(w0 + (w - w0) * e + 0.5)
     end
-    local out = {w = w, h = m.headerH, buttons = {}, info = "", textRight = m.gridX + w - pad}
+    -- Include the outside of the frame while keeping the grid at gridX (2026-12-11).
+    local left = m.gridX - KnoxGridView.FRAME_OUTSET
+    local right = math.min(self:getWidth(), m.gridX + w + KnoxGridView.FRAME_OUTSET)
+    local out = {x = left, w = right - left, h = m.headerH, buttons = {}, info = "", textRight = right - pad}
     if not (L and self.selected) then return out end
     out.info = KnoxGrid.sizeText(L)
     -- being searched: how many things are found so far, of all in it - things,
@@ -552,7 +566,7 @@ function KnoxLootPanel:headerLayout()
         table.insert(list, {title = a.title, id = "act", icon = actionIcon(a.type), action = a})
     end
     local s = m.headerH - 6
-    local x = m.gridX + w - 3
+    local x = right - 3
     for _, b in ipairs(list) do
         b.rect = {x - s, 3, s, s}
         out.textRight = b.rect[1] - pad
@@ -764,6 +778,11 @@ end
 -- The rows of the container list: ready lists by the row's place, a set per player,
 -- for good (the inventory's FPS, stage 2 - the author, 2026-10-29)
 local rowLists = {}
+local SELECTED_ROW_FRAME = 3
+
+function KnoxLootPanel.knoxHotReload()
+    T.listEpoch = T.listEpoch + 1
+end
 
 function KnoxLootPanel:prerender()
     if self.queuedAction then
@@ -901,26 +920,28 @@ function KnoxLootPanel:prerender()
                 end
                 local flags = (active and 1 or 0) + (hover and 2 or 0) + (c.locked and 4 or 0) + (seen and 8 or 0)
                     + (zero and 16 or 0) + (partial and 32 or 0) + (plateOff and 64 or 0)
-                if T.listDraw(self, L, c, y, flags, countText, c.name, c.icon or false, m) then L = false end
+                if T.listDraw(self, L, c, y, flags, countText, c.name, c.icon or false, m, SELECTED_ROW_FRAME) then L = false end
             end
         end
         if L ~= false then
             T.rect(self, r[1], r[2], r[3], r[4], active and T.color.header or T.color.cell, T.bgAlpha())
             if hover then self:drawRect(r[1], r[2], r[3], r[4], 0.05, 1, 1, 1) end
-            T.tileFrame(self, r[1], r[2], r[3], r[4], (active and not sliding) and T.color.accent or T.color.border)   -- two pixels thick
+            local selectedFrame = active and not sliding
+            T.tileFrame(self, r[1], r[2], r[3], r[4], selectedFrame and T.color.accent or T.color.border,
+                1, selectedFrame and SELECTED_ROW_FRAME or 2)
             -- an item held over the row: it can be dropped on it, into that container
             -- (green: it may go there, red: it may not)
             if dragOver then
                 local dc = (KnoxDrag.canDropInto(c.container, player) and not KnoxDrag.tooFarFor(player, c.container)) and T.color.ok or T.color.bad
                 self:drawRect(r[1], r[2], r[3], r[4], 0.18, dc.r, dc.g, dc.b)
-                T.tileFrame(self, r[1], r[2], r[3], r[4], dc)
+                T.tileFrame(self, r[1], r[2], r[3], r[4], dc, 1, active and SELECTED_ROW_FRAME or 2)
             end
             -- the picture sits on a small framed plate of its own, like an item on
             -- its tile (bare on the row it looked lost); sand frame on the chosen one
             local fp = 3
             T.rect(self, ix - fp, iy - fp, iconS + fp * 2, iconS + fp * 2, T.color.header)
             T.tileFrame(self, ix - fp, iy - fp, iconS + fp * 2, iconS + fp * 2, active and T.color.accent or T.color.tileEdge,
-                c.locked and 0.4 or 1)
+                c.locked and 0.4 or 1, active and SELECTED_ROW_FRAME or 2)
             if c.icon then
                 -- the game's container pictures are small pixel art: stretched or
                 -- squeezed to an odd size they blur. Drawn at their own size or a
@@ -949,9 +970,8 @@ function KnoxLootPanel:prerender()
             T.rect(self, boxX, ty - 2, boxW, boxH, base, pa)
             if st.part > 0 then
                 -- half searched: a sand frame and a sand number on the dark plate
-                -- (2 px, as the frame of the row's icon - the user, 14.10)
                 local a = T.color.accent
-                T.tileFrame(self, boxX, ty - 2, boxW, boxH, a, st.part * pa)
+                T.tileFrame(self, boxX, ty - 2, boxW, boxH, a, st.part * pa, 3)
                 T.rollNumber(self, st, countText, boxX, ty - 2, boxW, boxH, a.r, a.g, a.b, st.part, cf)
             else
                 T.rollNumber(self, st, countText, boxX, ty - 2, boxW, boxH, 0.08, 0.08, 0.08, st.mix, cf)
@@ -981,7 +1001,7 @@ function KnoxLootPanel:prerender()
             local k = 1 - (1 - t) * (1 - t)
             local r = self.selRow
             local from = self.selFrom - self.listScroll
-            T.tileFrame(self, r[1], math.floor(from + (r[2] - from) * k + 0.5), r[3], r[4], T.color.accent)
+            T.tileFrame(self, r[1], math.floor(from + (r[2] - from) * k + 0.5), r[3], r[4], T.color.accent, 1, SELECTED_ROW_FRAME)
         end
     end
     self.selRow = nil
@@ -994,14 +1014,15 @@ function KnoxLootPanel:prerender()
     end
 
     -- header of the chosen container
-    local hx = m.gridX
+    local gx = m.gridX
     local H = self:headerLayout()
+    local hx = H.x
     self.header = H
     if self.view then
-        local gx = self:gridOffset()
-        if self.view:getX() ~= gx then self.view:setX(gx) end
+        local offset = self:gridOffset()
+        if self.view:getX() ~= offset then self.view:setX(offset) end
     end
-    self.iconHint = nil
+    self.iconHint, self.headerEdge = nil, nil
     if self.area:getY() ~= H.h then self.area:setY(H.h) end
     if self.area:getHeight() ~= self:getHeight() - H.h then self.area:setHeight(self:getHeight() - H.h) end
     T.rect(self, hx, 0, H.w, H.h, T.color.header, T.bgAlpha())
@@ -1023,24 +1044,18 @@ function KnoxLootPanel:prerender()
             if shape then
                 -- into a bag with compartments: the plate gives way to them as it
                 -- takes their size (not a plain grid that snaps into them at the end)
-                T.rect(self, hx, H.h, gw, gh, T.color.cell, T.gridAlpha() * (1 - e))
-                KnoxGridView.drawShape(self, hx + self:gridOffset(), H.h, shape, cs, gh, e)
+                T.rect(self, gx, H.h, gw, gh, T.color.cell, T.gridAlpha() * (1 - e))
+                KnoxGridView.drawShape(self, gx + self:gridOffset(), H.h, shape, cs, gh, e)
             else
-                T.rect(self, hx, H.h, gw, gh, T.color.cell, T.gridAlpha())
-                local line = T.color.line
-                local la = T.gridLineAlpha()
-                for i = 0, math.floor(gw / cs) do self:drawRect(hx + i * cs, H.h, 1, gh, la, line.r, line.g, line.b) end
-                for j = 0, math.floor(gh / cs) do self:drawRect(hx, H.h + j * cs, gw, 1, la, line.r, line.g, line.b) end
-                self:drawRect(hx + gw - 1, H.h, 1, gh, la, line.r, line.g, line.b)
-                self:drawRect(hx, H.h + gh - 1, gw, 1, la, line.r, line.g, line.b)
+                KnoxGridView.drawRectGrid(self, gx, H.h, gw - 1, gh - 1, cs, 1)
             end
             -- the last container's things, fading out where they lay
             local fade = (1 - t) * (1 - t)
             for _, o in ipairs(morph.gone or {}) do
-                local tx, ty = hx + o.x, H.h + o.y
+                local tx, ty = gx + o.x, H.h + o.y
                 local pw, ph = o.w, o.h
                 if o.searchPlate and ty + ph <= self:getHeight() then
-                    KnoxSearch.drawCurrent(self, tx, ty, pw, ph, o.frac or 0, o.a * fade)
+                    KnoxSearch.drawCurrent(self, tx, ty, pw, ph, o.frac or 0, o.a * fade, 3)
                 elseif ty + ph <= self:getHeight() then
                     local a = o.a * fade
                     T.tileFill(self, tx, ty, pw, ph, o.level, T.category[T.categoryOf(o.item)], a)
@@ -1060,7 +1075,7 @@ function KnoxLootPanel:prerender()
     if self.selected and KnoxDrag.isActive() and over and inRect(mx, my, {hx, 0, H.w, H.h}) then
         local dc = (KnoxDrag.canDropInto(self.selected, player) and not KnoxDrag.tooFarFor(player, self.selected)) and T.color.ok or T.color.bad
         self:drawRect(hx, 0, H.w, H.h, 0.18, dc.r, dc.g, dc.b)
-        T.border(self, hx, 0, H.w, H.h, dc)
+        self.headerEdge, self.headerEdgeAlpha = dc, 1
     end
     -- a container that is a thing to carry (a bag lying around): under the
     -- mouse its header gets a faint sand frame - it can be taken by it
@@ -1070,7 +1085,7 @@ function KnoxLootPanel:prerender()
         for _, b in ipairs(H.buttons) do
             if inRect(mx, my, b.rect) then onButton = true end
         end
-        if not onButton then T.border(self, hx, 0, H.w, H.h, T.color.accent, 0.55) end
+        if not onButton then self.headerEdge, self.headerEdgeAlpha = T.color.accent, 0.55 end
     end
     if self.view and self.selected then
         local name = ""
@@ -1111,14 +1126,18 @@ function KnoxLootPanel:prerender()
     end
 end
 
---- Over the grid (drawn after it): the name of the header button under the mouse.
+--- Over the grid: the header frame and the name of the button under the mouse.
 function KnoxLootPanel:render()
+    local H = self.header
+    if H and self.headerEdge then
+        T.tileFrame(self, H.x, 0, H.w, H.h, self.headerEdge, self.headerEdgeAlpha, 3)
+    end
     local b = self.iconHint
     if not b then return end
     local f = T.fontCaps
     local w = T.measure(f, T.upper(b.title)) + 16
     local h = T.fontH(f) + 8
-    local x = math.max(self.m.gridX, b.rect[1] + b.rect[3] - w)
+    local x = math.max(self.header.x, b.rect[1] + b.rect[3] - w)
     local y = b.rect[2] + b.rect[4] + 4
     T.rect(self, x, y, w, h, T.color.window)
     T.border(self, x, y, w, h, T.color.accent)
@@ -1213,7 +1232,7 @@ function KnoxLootPanel:onMouseUp(x, y)
         end
     end
     local H = self.header
-    if not target and H and self.selected and inRect(x, y, {self.m.gridX, 0, H.w, H.h}) then target = self.selected end
+    if not target and H and self.selected and inRect(x, y, {H.x, 0, H.w, H.h}) then target = self.selected end
     if target then
         KnoxDrag.dropInto(target, self:player())
     else
@@ -1258,8 +1277,12 @@ function KnoxLootPanel:onMouseDown(x, y)
         end
         -- the header itself (not a button): the container may be taken by it
         local H = self.header
-        if H and inRect(x, y, {self.m.gridX, 0, H.w, H.h}) then self:grabAt(self.selected) end
+        if H and inRect(x, y, {H.x, 0, H.w, H.h}) then
+            self:grabAt(self.selected)
+            return true
+        end
     end
+    if self.parent and self.parent.startSelectionBand then self.parent:startSelectionBand() end
     return true
 end
 
@@ -1267,7 +1290,7 @@ end
 function KnoxLootPanel:onRightMouseUp(x, y)
     if KnoxDrag.isActive() then return true end
     local H = self.header
-    if self.view and H and self.selected and inRect(x, y, {self.m.gridX, 0, H.w, H.h}) then
+    if self.view and H and self.selected and inRect(x, y, {H.x, 0, H.w, H.h}) then
         local menu = ISContextMenu.get(self:player():getPlayerNum(), self:getAbsoluteX() + x, self:getAbsoluteY() + y)
         KnoxOrder.addMenu(menu, self.view)
     end

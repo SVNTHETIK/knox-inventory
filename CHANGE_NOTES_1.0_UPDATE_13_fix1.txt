@@ -1,0 +1,13 @@
+[h1]Knox Inventory 1.0 BETA: a small fix[/h1]
+
+[list]
+[*]Item selection can start in empty space and cover several inventory grids in one drag. Hold Ctrl to add to your selection.
+[*]Inventory borders and highlights are easier to read. The equipment panel, search field, speed controls, and hotbar have been refined.
+[*]Equipment slots with several worn items show a segmented indicator. Scroll over the slot to switch items.
+[*]The inventory character uses the same layered clothing models as the world character, including knee pads worn over trousers.
+[*]Hold the reload key for 120 ms to open the reload menu.
+[/list]
+
+ZombieBuddy will ask you to allow Knox Inventory's updated Java file. Select Allow to enable the mod.
+
+Join us on [url=https://discord.gg/HKpREqdDqD]Discord[/url].

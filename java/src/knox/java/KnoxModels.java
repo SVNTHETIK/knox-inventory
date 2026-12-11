@@ -120,7 +120,9 @@ public class KnoxModels {
     /** Version of the Java part, for the Lua side to check it is loaded. */
     @LuaMethod(name = "knoxJavaVersion", global = true)
     public static String knoxJavaVersion() {
-        return "176";   // 176: the equipment model fades behind the Transparency card (2026-12-11)
+        return "180";   // 180: center and shorten the inventory search caret (2026-12-12)
+                        // 179: layered clothing meshes on the avatar (2026-12-11)
+                        // 176: the equipment model fades behind the Transparency card (2026-12-11)
                         // 174: ZombieBuddy watermark opacity follows menu hover (2026-12-08)
                         // 173: smooth sampling of recorded menu previews (2026-12-07)
                         // 172: settings preview atlas playback (2026-12-07)

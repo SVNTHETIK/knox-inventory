@@ -588,7 +588,11 @@ function A.alt(entity, view, player)
     if KnoxEquip.wearLoc(item) ~= "" then
         KnoxEquip.wearItem(player, item, source)
     elseif instanceof(item, "HandWeapon") then
-        KnoxEquip.equipHand(player, item, true, source)
+        if item:isTwoHandWeapon() or item:isRequiresEquippedBothHands() then
+            KnoxEquip.equipBoth(player, item, source)
+        else
+            KnoxEquip.equipHand(player, item, true, source)
+        end
     end
 end
 

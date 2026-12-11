@@ -27,7 +27,7 @@ local T = KnoxTheme
 local L = KnoxLoad
 local K = KnoxMagKnown
 
-local HOLD_MS = 500               -- (the game's: ISFirearmRadialMenu)
+local HOLD_MS = 120               -- quicker response to the reload key (author, 2026-12-12)
 local DOUBLE_MS = 250             -- two right clicks within this: unload
 local UNFOLD_MS, FOLD_MS, SHOW_MS = 170, 130, 110   -- (as the crosshair panel's)
 local HINT_MS = 200
@@ -875,10 +875,31 @@ M.tried = false    -- this press found nothing to show
 M.heldRack = nil   -- the gun the game would have stopped loading and racked on this press
 
 local FRM = ISFirearmRadialMenu
+local onRepeat = M.baseKeyRepeat or FRM.onKeyRepeat
+M.baseKeyRepeat = onRepeat
+
+function FRM.onKeyRepeat(key)
+    if not isReload(key) or not M.on() then return onRepeat(key) end
+    if M.state == "open" or M.tried or not M.pressMs then return end
+    local delay = getCore():getOptionReloadRadialInstant() and 0 or HOLD_MS
+    if getTimestampMs() - M.pressMs < delay then return end
+    local player = getSpecificPlayer(0)
+    if not canHold(player) then return end
+    local ok, opened = pcall(M.open, player, key)
+    if not ok then
+        M.fail(opened)
+    elseif not opened then
+        M.tried = true
+    end
+end
+
+-- OnGameStart registers the function itself. In a running DEV game, give the
+-- reloader a new handler to put in its place (author, 2026-12-12).
+if M.wrapped and M.layer then Events.OnKeyKeepPressed.Add(FRM.onKeyRepeat) end
+
 if not M.wrapped then
     M.wrapped = true
-    -- (the game hooks these three up at OnGameStart, reading them off the table then)
-    local onPressed, onRepeat, onReleased = FRM.onKeyPressed, FRM.onKeyRepeat, FRM.onKeyReleased
+    local onPressed, onReleased = FRM.onKeyPressed, FRM.onKeyReleased
 
     -- R pressed while loading: the game stops it and racks at once (QA 2026-10-31: R held
     -- again to see the menu over a shotgun being loaded from it cut the loading short). Put
@@ -903,21 +924,6 @@ if not M.wrapped then
             M.pressMs, M.tried = getTimestampMs(), false
         end
         return onPressed(key)   -- (the game's reload on a short press hangs on it)
-    end
-
-    function FRM.onKeyRepeat(key)
-        if not isReload(key) or not M.on() then return onRepeat(key) end
-        if M.state == "open" or M.tried or not M.pressMs then return end
-        local delay = getCore():getOptionReloadRadialInstant() and 0 or HOLD_MS
-        if getTimestampMs() - M.pressMs < delay then return end
-        local player = getSpecificPlayer(0)
-        if not canHold(player) then return end
-        local ok, opened = pcall(M.open, player, key)
-        if not ok then
-            M.fail(opened)
-        elseif not opened then
-            M.tried = true
-        end
     end
 
     function FRM.onKeyReleased(key)

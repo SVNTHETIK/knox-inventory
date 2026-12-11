@@ -948,15 +948,21 @@ steps[#steps + 1] = function(p)
     check("surroundings column shown", s.loot ~= nil, "screen too narrow: " .. last.w .. " px")
     local tabs = s:tabRects()
     local tabsEnd = tabs[#tabs].x + tabs[#tabs].w
-    -- left to right: tabs ... DEV, weight bar, close
+    -- Reserve room between the tabs and the right-hand controls.
     local dx = s:devRect()
-    local closeX = s:closeRect()
-    local limit = dx or (closeX - T.pad * 2 - T.cell * 5)
-    check("tabs clear of the weight bar", tabsEnd < limit, tabsEnd .. " >= " .. limit)
-    s:setTab("News")     -- (Skills, Crafting... open the game's own windows and close the screen)
-    check("tab switch hides columns", not s.inventory:getIsVisible(), "inventory still visible")
-    s:setTab("Equipment")
-    check("tab switch back", s.inventory:getIsVisible() and s.equipment:getIsVisible(), "columns hidden")
+    local settingsX = s:settingsRect()
+    local limit = dx or (settingsX - T.pad * 2 - T.cell * 5)
+    check("tabs clear of the right-hand controls", tabsEnd < limit, tabsEnd .. " >= " .. limit)
+    if T.on("health") and KnoxHealthPanel then
+        local oldTab = s.tab
+        s:setTab("Health")
+        check("tab switch hides columns", not s.inventory:getIsVisible(), "inventory still visible")
+        s:setTab("Equipment")
+        check("tab switch back", s.inventory:getIsVisible() and s.equipment:getIsVisible(), "columns hidden")
+        s:setTab(oldTab)
+    else
+        skip("inventory tab switch", "Knox Health is off")
+    end
     if not wasOpen then s:close() end
 end
 

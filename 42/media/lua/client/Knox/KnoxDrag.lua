@@ -722,7 +722,7 @@ function KnoxHandOffLayer:render()
     local cs = T.cell
     local x, y = getMouseX() - math.floor(cs / 2), getMouseY() - math.floor(cs / 2)
     T.rect(self, x, y, cs, cs, T.category[T.categoryOf(self.item)], 0.85)
-    T.border(self, x, y, cs, cs, T.color.accent, 1)
+    T.tileFrame(self, x, y, cs, cs, T.color.accent, 1, 3)
     local side = math.floor(cs * 0.72)
     ISInventoryItem.renderItemIcon(self, self.item, x + math.floor((cs - side) / 2), y + math.floor((cs - side) / 2), 0.9, side, side)
 end

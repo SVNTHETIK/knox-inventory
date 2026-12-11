@@ -2,6 +2,7 @@ package knox.java;
 
 import java.lang.reflect.Field;
 import java.util.Collections;
+import java.util.Locale;
 import java.util.Map;
 import java.util.WeakHashMap;
 
@@ -11,9 +12,13 @@ import se.krka.kahlua.integration.annotations.LuaMethod;
 import zombie.characters.CharacterTimedActions.BaseAction;
 import zombie.characters.IsoGameCharacter;
 import zombie.characters.animals.IsoAnimal;
+import zombie.core.skinnedmodel.ModelManager;
 import zombie.core.skinnedmodel.advancedanimation.AnimatedModel;
 import zombie.core.skinnedmodel.animation.AnimationPlayer;
+import zombie.core.skinnedmodel.model.Model;
 import zombie.core.skinnedmodel.model.ModelInstance;
+import zombie.core.skinnedmodel.population.ClothingItem;
+import zombie.core.skinnedmodel.population.PopTemplateManager;
 import zombie.core.skinnedmodel.visual.BaseVisual;
 import zombie.core.skinnedmodel.visual.ItemVisual;
 import zombie.core.skinnedmodel.visual.ItemVisuals;
@@ -160,7 +165,7 @@ public class KnoxAvatar {
      * doesn't, so items with a scaled script (bacon, a sheet...) came out huge.
      * Applied here to the props just added to one of our models.
      */
-    public static void scaleHands(AnimatedModel model) {
+    public static void finishEquipment(AnimatedModel model) {
         String[] h = HANDS.get(model);
         if (h == null) return;
         try {
@@ -170,12 +175,43 @@ public class KnoxAvatar {
             }
             ModelInstance root = (ModelInstance) modelInstanceField.get(model);
             if (root == null || root.sub == null) return;
+            useLayeredClothing(model, root);
             for (ModelInstance mi : root.sub) {
                 if (h[0] != null && "Bip01_Prop1".equals(mi.parentBoneName)) mi.applyModelScriptScale(h[0]);
                 if (h[1] != null && "Bip01_Prop2".equals(mi.parentBoneName)) mi.applyModelScriptScale(h[1]);
             }
         } catch (ReflectiveOperationException | RuntimeException e) {
-            // keep the unscaled props
+            // Keep the game's preview if its model instance is unavailable.
+        }
+    }
+
+    // AnimatedModel always uses the base clothing mesh. The world uses an
+    // alternate mesh for some layers, e.g. knee pads over jeans (author, 2026-12-11).
+    private static void useLayeredClothing(AnimatedModel avatar, ModelInstance root) {
+        IsoGameCharacter chr = avatar.getCharacter();
+        if (chr == null) return;
+        ItemVisuals worn = null;
+        ModelManager models = ModelManager.instance;
+        for (ModelInstance part : root.sub) {
+            ItemVisual visual = part.getItemVisual();
+            ClothingItem clothing = visual == null ? null : visual.getClothingItem();
+            if (clothing == null || part.model == null) continue;
+            String mesh = clothing.getAltModel(avatar.isFemale());
+            if (mesh == null || mesh.isBlank()) continue;
+            if (worn == null) {
+                worn = new ItemVisuals();
+                chr.getItemVisuals(worn);
+            }
+            if (!PopTemplateManager.instance.isItemModelAlt(chr.getBodyLocationGroup(), worn, visual)) continue;
+            mesh = mesh.replace('\\', '/').toLowerCase(Locale.ENGLISH);
+            String texture = visual.getTextureChoice(clothing);
+            boolean isStatic = part.model.isStatic;
+            Model alt = models.tryGetLoadedModel(mesh, texture, isStatic, clothing.shader, false);
+            if (alt == null) {
+                models.loadAdditionalModel(mesh, texture, isStatic, clothing.shader);
+                alt = models.getLoadedModel(mesh, texture, isStatic, clothing.shader);
+            }
+            if (alt != null) part.init(alt, null, part.animPlayer);
         }
     }
 
@@ -183,7 +219,7 @@ public class KnoxAvatar {
     public static class EquippedScale {
         @Patch.OnExit
         public static void exit(@Patch.This AnimatedModel self) {
-            if (!HANDS.isEmpty()) scaleHands(self);
+            if (!HANDS.isEmpty()) finishEquipment(self);
         }
     }
 

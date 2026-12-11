@@ -23,6 +23,16 @@ end
 
 function S.clear()
     S.items = {}
+    S.band = nil
+end
+
+function S.newBand(x, y)
+    if not (isKeyDown(Keyboard.KEY_LCONTROL) or isKeyDown(Keyboard.KEY_RCONTROL)) then
+        S.clear()
+    end
+    local base = {}
+    for it in pairs(S.items) do base[it] = true end
+    return {x0 = x, y0 = y, mx = getMouseX(), my = getMouseY(), base = base, active = false}
 end
 
 function S.isEmpty()

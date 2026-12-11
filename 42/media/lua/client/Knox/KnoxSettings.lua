@@ -1799,30 +1799,11 @@ function KnoxSettingsTab:drawTool(entry, hot, inset, side)
     tool.icon = tool.icon or T.readyTex(tool.texture)
     if not tool.icon then return end
     local x, y = r[1] + inset, r[2] + inset
-    if tool == menuTools[1] and T.animOn() then
-        -- Freeze in place when the mouse leaves, and resume from the same angle.
-        if hot or KnoxSettingsTab.returnHint then
-            local now = getTimestampMs()
-            local dt = math.max(0, math.min(50, now - (self.gearSpinAt or now)))
-            self.gearSpin = ((self.gearSpin or 0) + dt) % 3000
-            self.gearSpinAt = now
-        else
-            self.gearSpinAt = nil
-        end
-        if self.gearSpin and self.gearSpin > 0 then
-            local half = side / 2
-            local angle = self.gearSpin * (2 * math.pi / 3000)
-            local ca, sa = math.cos(angle) * half, math.sin(angle) * half
-            local cx, cy = x + half, y + half
-            T.quad(self, tool.icon,
-                cx - ca + sa, cy - sa - ca, cx + ca + sa, cy + sa - ca,
-                cx + ca - sa, cy + sa + ca, cx - ca - sa, cy - sa + ca, c, 1)
-            return
-        end
-    elseif tool == menuTools[1] then
-        self.gearSpin, self.gearSpinAt = nil, nil
+    if tool == menuTools[1] then
+        T.drawSettingsGear(self, tool.icon, x, y, side, c, hot or KnoxSettingsTab.returnHint)
+    else
+        self:drawTextureScaledAspect(tool.icon, x, y, side, side, 1, c.r, c.g, c.b)
     end
-    self:drawTextureScaledAspect(tool.icon, x, y, side, side, 1, c.r, c.g, c.b)
 end
 
 -- After the wizard's logo (author, 2026-12-11): leave the actual gear clickable through the dimmer.

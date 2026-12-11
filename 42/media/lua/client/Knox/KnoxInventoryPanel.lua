@@ -27,7 +27,11 @@ end
 --- Width of every section's header: the whole column, however narrow the grid
 --- under it is (the pockets are four cells wide, a fanny pack two).
 function KnoxInventoryPanel.headerW()
-    return 8 * T.cell + 1
+    return 8 * T.cell + 1 + KnoxGridView.FRAME_OUTSET * 2
+end
+
+function KnoxInventoryPanel.headerX()
+    return T.pad - KnoxGridView.FRAME_OUTSET
 end
 
 function KnoxInventoryPanel:new(x, y, w, h, playerNum)
@@ -163,7 +167,7 @@ end
 --- under its header (symmetric, as its compartments are); a plain grid at its left.
 local function gridOffset(shape, viewW)
     if not shape then return 0 end
-    return math.max(0, math.floor((KnoxInventoryPanel.headerW() - viewW) / 2))
+    return math.max(0, math.floor((8 * T.cell + 1 - viewW) / 2))
 end
 
 local function shapeW(shape)
@@ -191,11 +195,7 @@ local function drawUnrolled(ui, x, y, cols, px, strength, shape)
         return
     end
     local w = cols * cs
-    T.rect(ui, x, y, w, px, T.color.cell, T.gridAlpha() * strength)
-    local line = T.color.line
-    local la = T.gridLineAlpha() * strength
-    for i = 0, cols do ui:drawRect(x + i * cs, y, 1, px, la, line.r, line.g, line.b) end
-    for j = 0, math.floor(px / cs) do ui:drawRect(x, y + j * cs, w + 1, 1, la, line.r, line.g, line.b) end
+    KnoxGridView.drawRectGrid(ui, x, y, w, px - 1, cs, strength)
     -- the edge it unrolls at
     local c = T.color.accent
     ui:drawRect(x, y + px - 1, w + 1, 1, 0.7 * strength, c.r, c.g, c.b)
@@ -474,9 +474,10 @@ function KnoxInventoryPanel:prerender()
     for _, g in ipairs(self.ghosts or {}) do
         if g.shown and g.shown > 0 then
             local hh = math.min(T.sectionH, g.shown)
-            T.rect(self, T.pad, g.y, KnoxInventoryPanel.headerW(), hh, T.color.header, T.bgAlpha() * g.k)
+            local hx = KnoxInventoryPanel.headerX()
+            T.rect(self, hx, g.y, KnoxInventoryPanel.headerW(), hh, T.color.header, T.bgAlpha() * g.k)
             if hh >= T.sectionH then
-                T.text(self, T.upper(g.title or ""), T.pad + 8, g.y + math.floor((T.sectionH - T.fontH(T.fontCaps)) / 2),
+                T.text(self, T.upper(g.title or ""), hx + 8, g.y + math.floor((T.sectionH - T.fontH(T.fontCaps)) / 2),
                     T.color.dim, T.fontCaps, g.k)
             end
             drawUnrolled(self, T.pad, g.y + T.sectionH + GRID_TOP, g.cols or 1, g.shown - T.sectionH - GRID_TOP, g.k, g.shape)
@@ -489,16 +490,13 @@ function KnoxInventoryPanel:prerender()
       end
       do
         local L = s.view.layout
-        local vw = KnoxInventoryPanel.headerW()
+        local hx, vw = KnoxInventoryPanel.headerX(), KnoxInventoryPanel.headerW()
         local sy = s.y
         local isActive = s.view.container == active
-        T.rect(self, s.x, sy, vw, T.sectionH, T.color.header, T.bgAlpha())
-        if hover == s and not isActive then self:drawRect(s.x, sy, vw, T.sectionH, 0.05, 1, 1, 1) end
+        T.rect(self, hx, sy, vw, T.sectionH, T.color.header, T.bgAlpha())
+        if hover == s and not isActive then self:drawRect(hx, sy, vw, T.sectionH, 0.05, 1, 1, 1) end
         if isActive then
-            -- the active container: a 2 px sand frame around the header, wider on the left
-            T.border(self, s.x, sy, vw, T.sectionH, T.color.accent)
-            T.border(self, s.x + 1, sy + 1, vw - 2, T.sectionH - 2, T.color.accent)
-            T.rect(self, s.x, sy, 3, T.sectionH, T.color.accent)
+            T.tileFrame(self, hx, sy, vw, T.sectionH, T.color.accent, 1, 3)
         end
         -- how full it is: cubes of the cells and of the weight (see drawMeters);
         -- a note goes left of them (things that did not fit), or instead of them
@@ -550,14 +548,14 @@ function KnoxInventoryPanel:prerender()
         -- (a long container's name slides instead of being cut with a dot - the author,
         -- 2026-10-21; on the height the layout kit would put it at)
         local title = T.upper(s.title)
-        local _, tyInk = T.inkOrigin(title, s.x + 8, sy, 0, T.sectionH, T.fontCaps)
+        local _, tyInk = T.inkOrigin(title, hx + 8, sy, 0, T.sectionH, T.fontCaps)
         self.titleSt = self.titleSt or {}
         local tst = self.titleSt[s.title]
         if not tst then
             tst = {}
             self.titleSt[s.title] = tst
         end
-        T.marquee(self, tst, title, s.x + 8, tyInk, infoRight - s.x - infoW - 18, isActive and T.color.accent or T.color.text, T.fontCaps, 1, box)
+        T.marquee(self, tst, title, hx + 8, tyInk, infoRight - hx - infoW - 18, isActive and T.color.accent or T.color.text, T.fontCaps, 1, box)
       end
     end
 end
@@ -565,7 +563,7 @@ end
 --- The collapse button of a section's header, in content coordinates.
 function KnoxInventoryPanel:collapseRect(s)
     local bs = T.sectionH - 8
-    return {s.x + KnoxInventoryPanel.headerW() - bs - 4, s.y + 4, bs, bs}
+    return {KnoxInventoryPanel.headerX() + KnoxInventoryPanel.headerW() - bs - 4, s.y + 4, bs, bs}
 end
 
 --- The Sort button, left of the collapse button.
@@ -605,9 +603,10 @@ end
 --- twice, and with the column scrolled the clicks hit the wrong bag: EvilToaster's
 --- report, 2026-10-16).
 function KnoxInventoryPanel:sectionAtHeader(x, y)
-    local cy = y
+    local hx = KnoxInventoryPanel.headerX()
+    if x < hx or x >= hx + KnoxInventoryPanel.headerW() then return nil end
     for _, s in ipairs(self.sections) do
-        if x >= s.x and x < s.x + KnoxInventoryPanel.headerW() and cy >= s.y and cy < s.y + T.sectionH then return s end
+        if y >= s.y and y < s.y + T.sectionH then return s end
     end
     return nil
 end
@@ -642,6 +641,9 @@ function KnoxInventoryPanel:onMouseDown(x, y)
         return true
     end
     self.press = s and {section = s, x = getMouseX(), y = getMouseY()} or nil
+    if not s and self.parent and self.parent.startSelectionBand then
+        self.parent:startSelectionBand()
+    end
     return true
 end
 
@@ -704,6 +706,7 @@ function KnoxInventoryPanel:onMouseMoveOutside(dx, dy)
 end
 
 -- Free space under the last grid: dropping a bag or clothes there puts it on.
+local WEAR_ZONE_FRAME = 3
 
 --- The dragged item, when it could be put on from here.
 function KnoxInventoryPanel:wearableDragged()
@@ -716,7 +719,10 @@ end
 --- The free area in content coordinates {x, y, w, h}, or nil when there is none.
 function KnoxInventoryPanel:wearZone()
     local y = self.contentH
-    local bottom = self:getHeight() - self:getYScroll() - T.pad
+    -- Match the gap below the grid's visible edge to the gap above the
+    -- column's inner edge. The viewport already ends a pad above the column.
+    local inset = math.max(0, T.gap - KnoxGridView.FRAME_OUTSET + WEAR_ZONE_FRAME - T.pad)
+    local bottom = self:getHeight() - self:getYScroll() - inset
     if bottom - y < T.cell then return nil end
     return {T.pad, y, self:getWidth() - T.pad * 2, bottom - y}
 end
@@ -792,7 +798,7 @@ function KnoxInventoryPanel:drawMoving()
     local s = self:movingSection()
     if not s then return end
     local c = T.color.accent
-    local w = KnoxInventoryPanel.headerW()
+    local x, w = KnoxInventoryPanel.headerX(), KnoxInventoryPanel.headerW()
     local at = self:insertAt(s, self:getMouseX(), self:getMouseY())
     if at then
         local y
@@ -801,17 +807,17 @@ function KnoxInventoryPanel:drawMoving()
         else
             y = self.contentH - math.floor(T.gap / 2)
         end
-        self:drawRect(s.x, y - 2, w, 4, 1, c.r, c.g, c.b)
-        self:drawRect(s.x, y - 6, 3, 12, 1, c.r, c.g, c.b)
-        self:drawRect(s.x + w - 3, y - 6, 3, 12, 1, c.r, c.g, c.b)
+        self:drawRect(x, y - 2, w, 4, 1, c.r, c.g, c.b)
+        self:drawRect(x, y - 6, 3, 12, 1, c.r, c.g, c.b)
+        self:drawRect(x + w - 3, y - 6, 3, 12, 1, c.r, c.g, c.b)
     end
     -- the dragged section's own header dims while it is being moved
-    self:drawRect(s.x, s.y, w, T.sectionH, 0.45, 0, 0, 0)
+    self:drawRect(x, s.y, w, T.sectionH, 0.45, 0, 0, 0)
     if self.moving then
         local my = self:getMouseY() - math.floor(T.sectionH / 2)
-        T.rect(self, s.x, my, w, T.sectionH, T.color.header, 0.85 * T.bgAlpha())
-        T.border(self, s.x, my, w, T.sectionH, c)
-        T.text(self, T.upper(s.title), s.x + 8, my + math.floor((T.sectionH - T.fontH(T.fontCaps)) / 2), T.color.accent, T.fontCaps)
+        T.rect(self, x, my, w, T.sectionH, T.color.header, 0.85 * T.bgAlpha())
+        T.tileFrame(self, x, my, w, T.sectionH, c, 1, 3)
+        T.text(self, T.upper(s.title), x + 8, my + math.floor((T.sectionH - T.fontH(T.fontCaps)) / 2), T.color.accent, T.fontCaps)
     end
 end
 
@@ -864,7 +870,7 @@ function KnoxInventoryPanel:drawNoRoom()
             if not f.ok then
                 -- the header plate here; the grid darkens itself, on its own cells
                 -- and compartments (KnoxGridView:drawNoRoomMask)
-                self:drawRect(s.x, s.y, KnoxInventoryPanel.headerW(), T.sectionH, 0.55, 0.03, 0.03, 0.03)
+                self:drawRect(KnoxInventoryPanel.headerX(), s.y, KnoxInventoryPanel.headerW(), T.sectionH, 0.55, 0.03, 0.03, 0.03)
                 if not s.collapsed then s.view.knoxNoRoom = true end
             end
         end
@@ -908,11 +914,10 @@ function KnoxInventoryPanel:render()
         local hot = self:wearableDragged() ~= nil and self:mouseInWearZone(z)
         local c = T.color.accent
         self:drawRect(z[1], z[2], z[3], z[4], (hot and 0.14 or 0.05) * shown, c.r, c.g, c.b)
-        T.border(self, z[1], z[2], z[3], z[4], c, (hot and 1 or 0.45) * shown)
-        if hot then T.border(self, z[1] + 1, z[2] + 1, z[3] - 2, z[4] - 2, c, shown) end
-        local fh = T.fontH(T.fontCaps)
-        T.textCentre(self, T.upper(getText("IGUI_Knox_DropToWear")), z[1] + math.floor(z[3] / 2),
-            z[2] + math.floor((z[4] - fh) / 2), hot and T.color.accent or T.color.dim, T.fontCaps, shown)
+        T.tileFrame(self, z[1], z[2], z[3], z[4], c, (hot and 1 or 0.45) * shown, WEAR_ZONE_FRAME)
+        local ink = hot and T.color.accent or T.color.dim
+        T.inkCentre(self, T.upper(getText("IGUI_Knox_DropToWear")), z[1], z[2], z[3], z[4],
+            ink.r, ink.g, ink.b, shown, T.fontCaps)
     end
     self:drawEdgeFades(dt)
     self:clearStencilRect()
@@ -925,7 +930,7 @@ function KnoxInventoryPanel:render()
         local trackH = h - top
         local barH = math.max(T.cell, math.floor(trackH * h / self.contentH))
         local barY = top + math.floor(-self:getYScroll() / (self.contentH - h) * (trackH - barH))
-        local left = T.pad + KnoxInventoryPanel.headerW()
+        local left = KnoxInventoryPanel.headerX() + KnoxInventoryPanel.headerW()
         local bx = left + math.floor((self:getWidth() - left - 3) / 2)
         local c = T.color.tileEdge
         self:drawRect(bx, barY - self:getYScroll(), 3, barH, 1, c.r, c.g, c.b)

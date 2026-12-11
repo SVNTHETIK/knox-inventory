@@ -1,6 +1,6 @@
 -- The game's hotbar (quick slots at the bottom of the screen, outside the
 -- Knox screen) in Knox's look: the same tiles as the Knox screen's quick
--- slots - category tint, icon, 2 px frame, slot number, slot name over the
+-- slots - category tint, icon, 3 px frame, slot number, slot name over the
 -- hovered one, a sand frame on what is in hand.
 --
 -- Only the look and the sizes change; clicks, keys, drag and drop and the
@@ -18,6 +18,8 @@ require "Knox/KnoxHotbarOrder"
 
 local T = KnoxTheme
 local O = KnoxHotbarOrder
+local BAR_FRAME = 3
+local BAR_DRAW_VERSION = 3   -- Invalidate DEV lists drawn before the hand labels.
 
 -- without the Java part the game's hotbar stays as it is (see KnoxTheme.active);
 -- with the "hotbar" module off too - nothing of the game's bar is touched, so
@@ -269,7 +271,7 @@ function ISHotbar:render()
         barLists[self.playerNum] = L
     end
     if not L.dead and T.listsOn() and barQuiet(self) then
-        if T.listDraw(self, L, w, h, self.slotWidth, self.knoxBarShows.stamp) then return end
+        if T.listDraw(self, L, w, h, self.slotWidth, self.knoxBarShows.stamp, BAR_FRAME, BAR_DRAW_VERSION) then return end
     elseif L.writing then
         -- a frame being written fell over a Lua error and no T.listDraw comes now to start it
         -- anew: thrown away, or what is drawn now (the mouse's glow) stays in it for good
@@ -278,9 +280,9 @@ function ISHotbar:render()
     end
     self.knoxBarBusy = false
 
-    -- plate: the Knox bottom bar's color, a thin frame
+    -- plate: the Knox bottom bar's color and frame
     T.rect(self, 0, 0, w, h, T.color.header, 0.85)
-    T.border(self, 0, 0, w, h, T.color.border)
+    T.tileFrame(self, 0, 0, w, h, T.color.border, 1, BAR_FRAME)
 
     local over = self:getSlotIndexAt(self:getMouseX(), self:getMouseY())
     local dragged = nil
@@ -295,6 +297,7 @@ function ISHotbar:render()
     self:drawHands()
     local x = handsW(self) + self.margins + 1
     local moving = self.knoxSlotDrag and self.knoxSlotDrag.moved and self.knoxSlotDrag or nil
+    local itemDrag = self.knoxHandDrag
     for pos, i in ipairs(O.order(self)) do
         local slot = self.availableSlot[i]
         local item = self.attachedItems[i]
@@ -302,22 +305,23 @@ function ISHotbar:render()
         T.rect(self, x, y, size, size, T.color.cell)
         if hot and dragged then item = dragged end
         if item then
+            local alpha = itemDrag and itemDrag.moved and itemDrag.index == i and itemDrag.item == item and 0.3 or 1
             -- just hung here: it settles in (one memory per slot)
             self.knoxSlotSettle = self.knoxSlotSettle or {}
             self.knoxSlotSettle[i] = self.knoxSlotSettle[i] or {}
             local memo = self.knoxSlotSettle[i]
             -- (its state: the colour's height, condition_v3, the author, 2026-10-31)
-            T.tileFill(self, x, y, size, size, T.levelOf(memo, item), T.category[T.categoryOf(item)])
+            T.tileFill(self, x, y, size, size, T.levelOf(memo, item), T.category[T.categoryOf(item)], alpha)
             local side = math.floor(size * 0.66)
             local dy, da = T.settleIn(memo, self.attachedItems[i])
             if dy ~= 0 or da ~= 1 then self.knoxBarBusy = true end
-            T.itemIcon(self, item, x + math.floor((size - side) / 2), y + math.floor((size - side) / 2) + dy, side, da)
+            T.itemIcon(self, item, x + math.floor((size - side) / 2), y + math.floor((size - side) / 2) + dy, side, da * alpha)
         elseif slot.texture then
             -- an empty slot: the game's faint picture of what goes there
             local side = math.floor(size * 0.5)
             self:drawTextureScaledAspect(slot.texture, x + math.floor((size - side) / 2), y + math.floor((size - side) / 2), side, side, 0.2, 1, 1, 1)
         end
-        T.outlinedLeft(self, tostring(pos), x + 4, y + 1, T.color.dim, T.fontTile)   -- (hotbar key N: the Nth shown)
+        T.outlinedLeft(self, tostring(pos), x + 6, y + 3, T.color.dim, T.fontTile)   -- (hotbar key N: the Nth shown)
         if moving and moving.index == i then self:drawRect(x, y, size, size, 0.55, 0, 0, 0) end   -- being moved
 
         -- an empty slot under the mouse: how many carried items can hang here, and
@@ -363,19 +367,19 @@ function ISHotbar:render()
             KnoxTooltip.want(item, self.playerNum,
                 KnoxLoad and KnoxLoad.tipQuiet(item, instanceof(item, "HandWeapon") and KnoxLoad.panelOf(item) == "gun"))
         end
-        if item then T.tileFrame(self, x, y, size, size, edge) else T.border(self, x, y, size, size, edge) end
-        if offered then T.target(self, x, y, size, size) end   -- its quick pick panel
+        T.tileFrame(self, x, y, size, size, edge, 1, BAR_FRAME)
+        if offered then T.target(self, x, y, size, size, nil, nil, BAR_FRAME) end   -- its quick pick panel
 
         -- the hovered slot's name above the bar, in a small plate (the quick pick
         -- panel has it in its header)
         if hot and not offered then
             local name = getTextOrNull("IGUI_HotbarAttachment_" .. slot.slotType) or slot.name
             local f = T.fontTile
-            local tw, th = T.measure(f, name) + 10, T.fontH(f) + 4
+            local tw, th = T.measure(f, name) + 10, T.fontH(f) + BAR_FRAME * 2 + 2
             local tx = x + math.floor((size - tw) / 2)
             T.rect(self, tx, -th - 4, tw, th, T.color.window, 0.92)
-            T.border(self, tx, -th - 4, tw, th, T.color.tileFrame)
-            T.text(self, name, tx + 5, -th - 2, T.color.text, f)
+            T.tileFrame(self, tx, -th - 4, tw, th, T.color.tileFrame, 1, BAR_FRAME)
+            T.inkLeft(self, name, tx + 5, -th - 4, th, T.color.text, f)
         end
         x = x + size + self.slotPad
     end
@@ -410,42 +414,29 @@ function ISHotbar:handAt(mx, my)
     return nil
 end
 
---- An open palm in the middle of an empty hand's tile x, y, w, h: Knox's own
---- smooth pictures (tools/make_hands.ps1 draws them, white, leaning outwards:
---- the left hand to the left, the right one to the right), tinted the grey of
---- an empty tile's frame.
-local palmTex = {}
-local function drawPalm(ui, x, y, w, h, primary)
-    local key = primary and "right" or "left"
-    if palmTex[key] == nil then palmTex[key] = getTexture("media/ui/knox_hand_" .. key .. ".png") or false end
-    local tex = palmTex[key]
-    if not tex then return end
-    local c = T.color.tileEdge
-    local side = math.floor(math.min(w, h) * 0.78)
-    ui:drawTextureScaledAspect(tex, x + math.floor((w - side) / 2), y + math.floor((h - side) / 2), side, side, 1, c.r, c.g, c.b)
-end
-
 function ISHotbar:drawHands()
     local rects = self:handRects()
     if #rects == 0 then return end
     local mx, my = self:getMouseX(), self:getMouseY()
     local over = self:isMouseOver()
+    local itemDrag = self.knoxHandDrag
     for _, r in ipairs(rects) do
         local x, y, w, h, item = r[1], r[2], r[3], r[4], r[6]
         local hot = over and T.inRect(mx, my, r)
         T.rect(self, x, y, w, h, T.color.cell)
         if item then
+            local alpha = itemDrag and itemDrag.moved and not itemDrag.index and itemDrag.item == item and 0.3 or 1
             -- just taken in this hand: it settles in
             self.knoxHandSettle = self.knoxHandSettle or {}
             local hk = r.both and "both" or (r[5] and "right" or "left")
             self.knoxHandSettle[hk] = self.knoxHandSettle[hk] or {}
             local memo = self.knoxHandSettle[hk]
             -- only draw category color when there's an actual item
-            T.tileFill(self, x, y, w, h, T.levelOf(memo, item), T.category[T.categoryOf(item)])
+            T.tileFill(self, x, y, w, h, T.levelOf(memo, item), T.category[T.categoryOf(item)], alpha)
             local side = math.floor(h * 0.66)
             local dy, da = T.settleIn(memo, item)
             if dy ~= 0 or da ~= 1 then self.knoxBarBusy = true end
-            T.itemIcon(self, item, x + math.floor((w - side) / 2), y + math.floor((h - side) / 2) + dy, side, da)
+            T.itemIcon(self, item, x + math.floor((w - side) / 2), y + math.floor((h - side) / 2) + dy, side, da * alpha)
             -- a gun's rounds: loaded / magazine
             if not (KnoxMagKnown and KnoxMagKnown.hide) and instanceof(item, "HandWeapon") and item:isRanged() then
                 local text = tostring(item:getCurrentAmmoCount()) .. "/" .. tostring(item:getMaxAmmo())
@@ -462,9 +453,6 @@ function ISHotbar:drawHands()
                 KnoxTooltip.want(item, self.playerNum, gun and KnoxLoad.tipQuiet(item, true))
             end
         end
-        -- an empty hand: a small grey palm in the middle of the tile (no
-        -- caption); with something in the hand it goes
-        if not item then drawPalm(self, x, y, w, h, r[5]) end
         local edge = item and T.color.accent or T.color.tileEdge   -- in hand: the sand frame
         if hot then
             if ISMouseDrag.dragging then
@@ -476,15 +464,15 @@ function ISHotbar:drawHands()
                 edge = item and T.color.tileHover or T.color.hoverEdge
             end
         end
-        if item then T.tileFrame(self, x, y, w, h, edge) else T.border(self, x, y, w, h, edge) end
+        T.tileFrame(self, x, y, w, h, edge, 1, BAR_FRAME)
+        if not r.both then
+            T.outlinedLeft(self, r[5] and "R" or "L", x + 6, y + 3, T.color.dim, T.fontTile)
+        end
     end
 end
 
--- Dragging out of a hand (the author's wish, 2026-10-15): pressed on a hand's
--- tile and moved a few pixels, the thing follows the mouse; let go off the
--- hotbar - over the world - it is dropped on the ground (the game's own "Drop":
--- out of the hand first, a heavy thing too). Let go on the hotbar, nothing
--- happens. A press without a move stays a click (out of the hand).
+-- Drag an item out of a hand or quick slot and release over the world to use
+-- the game's Drop action. A press without a drag keeps the slot's usual click.
 local DRAG_PX = 6
 
 local mouseDown = ISHotbar.onMouseDown
@@ -502,6 +490,14 @@ function ISHotbar:onMouseDown(x, y)
         self.knoxHandDrag = {item = r[6], x = getMouseX(), y = getMouseY()}
         return true
     end
+    if not ISMouseDrag.dragging and not (KnoxScreen and KnoxScreen.instance) then
+        local index = self:getSlotIndexAt(x, y)
+        local item = self.attachedItems[index]
+        if item then
+            self.knoxHandDrag = {item = item, index = index, x = getMouseX(), y = getMouseY()}
+            return true
+        end
+    end
     if mouseDown then return mouseDown(self, x, y) end
     return false
 end
@@ -515,7 +511,9 @@ function ISHotbar:onMouseUpOutside(x, y)
     local d = self.knoxHandDrag
     self.knoxHandDrag = nil
     if not d or not handDragMoved(d) then return end
+    if KnoxScreen and KnoxScreen.instance then return end
     local item = d.item
+    if d.index and self.attachedItems[d.index] ~= item then return end
     if item:getContainer() ~= self.chr:getInventory() then return end
     -- over another window (chat, the sidebar): not the world, nothing happens
     local over = false
@@ -546,7 +544,7 @@ local function drawSlotDrag(hb)
     local pos = hb:knoxPositionAt(hb:getMouseX(), math.floor(hb.height / 2))
     if pos ~= -1 then
         local tx = handsW(hb) + hb.margins + 1 + (pos - 1) * (size + pad)
-        T.tileFrame(hb, tx - 2, hb.margins - 1, size + 4, size + 4, T.color.accent)
+        T.tileFrame(hb, tx - 2, hb.margins - 1, size + 4, size + 4, T.color.accent, 1, BAR_FRAME)
     end
     local mx, my = getMouseX() - hb:getAbsoluteX(), getMouseY() - hb:getAbsoluteY()
     local x, y = math.floor(mx - size / 2), math.floor(my - size / 2)
@@ -556,7 +554,7 @@ local function drawSlotDrag(hb)
         local side = math.floor(size * 0.66)
         ISInventoryItem.renderItemIcon(hb, item, x + math.floor((size - side) / 2), y + math.floor((size - side) / 2), 1, side, side)
     end
-    T.tileFrame(hb, x, y, size, size, T.color.accent)
+    T.tileFrame(hb, x, y, size, size, T.color.accent, 1, BAR_FRAME)
 end
 
 -- Hiding (the author, 2026-11-10: "the hotbar outside the inventory hides while it is not
@@ -705,8 +703,15 @@ end
 
 local knoxRender = ISHotbar.render
 function ISHotbar:render()
+    local d = self.knoxHandDrag
+    local inventoryOpen = KnoxScreen and KnoxScreen.instance
+    if d and (inventoryOpen or not isMouseButtonDown(0)) then
+        self.knoxHandDrag = nil
+        d = nil
+    end
+    if d then d.moved = handDragMoved(d) end
     -- down under the screen's edge: nothing to draw
-    if (self.knoxHideP or 0) >= 1 and not self.knoxHandDrag then return end
+    if (self.knoxHideP or 0) >= 1 and not d then return end
     -- the bar's transparency (the setting): everything it draws, scaled at once (Java, KnoxUiFade)
     local a = barAlpha()
     if a < 1 and knoxUiPartAlpha then
@@ -717,17 +722,8 @@ function ISHotbar:render()
     else
         knoxRender(self)
     end
-    if not (KnoxScreen and KnoxScreen.instance) then drawSlotDrag(self) end
-    local d = self.knoxHandDrag
-    if not d then return end
-    if not isMouseButtonDown(0) then
-        -- (let go somewhere no event told us about)
-        self.knoxHandDrag = nil
-        return
-    end
-    if KnoxScreen and KnoxScreen.instance then return end
-    if not handDragMoved(d) then return end
-    d.moved = true
+    if not inventoryOpen then drawSlotDrag(self) end
+    if not d or not d.moved then return end
     -- the thing at the mouse, as a tile being dragged in the Knox screen
     local size = self.slotWidth
     local mx, my = getMouseX() - self:getAbsoluteX(), getMouseY() - self:getAbsoluteY()
@@ -738,7 +734,7 @@ function ISHotbar:render()
     T.dragTile(self, d.item, x, y, size, size, nil, 0.85)
     local side = math.floor(size * 0.66)
     ISInventoryItem.renderItemIcon(self, d.item, x + math.floor((size - side) / 2), y + math.floor((size - side) / 2), 1, side, side)
-    T.tileFrame(self, x, y, size, size, T.color.accent)
+    T.tileFrame(self, x, y, size, size, T.color.accent, 1, BAR_FRAME)
 end
 
 local mouseUp = ISHotbar.onMouseUp

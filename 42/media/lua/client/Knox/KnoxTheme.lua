@@ -18,7 +18,7 @@ T.MOD_ID = KnoxModId or "KnoxInventory"
 -- the game is replaced - the player gets the game's own UI and a message.
 -- (raised with every change of the jar: Lua of one release with the jar of
 -- another, both "22", failed on calls the older jar lacked - 0.9.5, 14.10.2026)
-T.JAVA_NEEDED = 176
+T.JAVA_NEEDED = 178
 T.javaVersion = knoxJavaVersion and tonumber(knoxJavaVersion()) or nil
 T.active = T.javaVersion ~= nil and T.javaVersion >= T.JAVA_NEEDED
 
@@ -433,6 +433,7 @@ T.color = {
     line     = hex("#242828"),
     tileEdge = hex("#3c4141"),
     hoverEdge = hex("#6a6f6a"),
+    secondarySlotHint = hex("#56636f"), -- muted blue-grey for secondary slot hints (2026-12-11)
     tileFrame = hex("#5b615c"),   -- 2 px frame of an item tile, lighter than the grid lines
     tileHover = hex("#8e938a"),
     liquid   = hex("#6fa3d8"),   -- liquid in a container (tile meter)
@@ -441,6 +442,7 @@ T.color = {
     dim      = hex("#8f9289"),
     accent   = hex("#d4c38a"),
     ok       = hex("#6ca050"),
+    slotDropOk = hex("#5aa263"), -- valid drop on equipment and quick slots (2026-12-11)
     bad      = hex("#be463c"),
     badText  = hex("#e06c5e"),   -- bad as small text on a header ("Jammed": #be463c read 3.3:1 - the critic, 2026-10-30)
     fits     = hex("#8fd16a"),   -- T.fits: what fits the hovered thing, light enough over a weapon's green tile (2026-10-30)
@@ -1540,6 +1542,33 @@ function T.quad(ui, tex, x1, y1, x2, y2, x3, y3, x4, y4, c, a)
     ui.javaObject:DrawTexture(tex, ax + x1, ay + y1, ax + x2, ay + y2, ax + x3, ay + y3, ax + x4, ay + y4, c.r, c.g, c.b, a)
 end
 
+--- The settings gear freezes at its current angle when the pointer leaves.
+function T.drawSettingsGear(ui, tex, x, y, side, c, spin)
+    if T.animOn() then
+        if spin then
+            local now = getTimestampMs()
+            local dt = math.max(0, math.min(50, now - (ui.gearSpinAt or now)))
+            ui.gearSpin = ((ui.gearSpin or 0) + dt) % 3000
+            ui.gearSpinAt = now
+        else
+            ui.gearSpinAt = nil
+        end
+        if ui.gearSpin and ui.gearSpin > 0 then
+            local half = side / 2
+            local angle = ui.gearSpin * (2 * math.pi / 3000)
+            local ca, sa = math.cos(angle) * half, math.sin(angle) * half
+            local cx, cy = x + half, y + half
+            T.quad(ui, tex,
+                cx - ca + sa, cy - sa - ca, cx + ca + sa, cy + sa - ca,
+                cx + ca - sa, cy + sa + ca, cx - ca - sa, cy - sa + ca, c, 1)
+            return
+        end
+    else
+        ui.gearSpin, ui.gearSpinAt = nil, nil
+    end
+    ui:drawTextureScaledAspect(tex, x, y, side, side, 1, c.r, c.g, c.b)
+end
+
 --- A picture only once the game has read it, else nil. (getTexture reads in the background,
 --- and a picture drawn before it is read shows the game's red-white error picture in its
 --- place - the pinned post's pictures flashed red-white squares, the author 2026-10-25.)
@@ -1719,15 +1748,15 @@ function T.keyHint(ui, x, y, key, label, h, a, keyFont, textFont)
 end
 
 --- Progress of a move: the faded tile fills up from the bottom with a light
---- tint, a sand line on the fill's edge as thick as the tile's 2 px frame (the
---- author's wish, 2026-10-15; the condition bar stays visible).
+--- tint and a 3 px sand line on the fill's edge (the author, 2026-12-11).
+--- The condition bar stays visible.
 function T.progress(ui, x, y, w, h, frac)
     frac = math.max(0, math.min(1, frac))
     local fh = math.floor(h * frac)
     if fh <= 0 then return end
     local c = T.color.accent
     ui:drawRect(x, y + h - fh, w, fh, 0.16, c.r, c.g, c.b)
-    ui:drawRect(x, y + h - fh, w, math.min(2, fh), 0.9, c.r, c.g, c.b)
+    ui:drawRect(x, y + h - fh, w, math.min(3, fh), 0.9, c.r, c.g, c.b)
 end
 
 --- Text with a 1 px dark outline (readable over any icon), right-aligned at x.
@@ -2017,18 +2046,16 @@ end
 
 --- A worn item that the move being considered would take off: red tint and
 --- a 2 px red frame.
-function T.replaceMark(ui, x, y, w, h)
-    local c = T.color.bad
+function T.replaceMark(ui, x, y, w, h, thickness, color)
+    local c = color or T.color.bad
     ui:drawRect(x, y, w, h, 0.18, c.r, c.g, c.b)
-    T.border(ui, x, y, w, h, c)
-    T.border(ui, x + 1, y + 1, w - 2, h - 2, c)
+    T.tileFrame(ui, x, y, w, h, c, 1, thickness)
 end
 
 --- An item the character is using right now (eating, drinking, bandaging...):
 --- a 2 px sand frame, like a selected tile, and the fill of the action's progress.
-function T.inUse(ui, x, y, w, h, frac)
-    T.border(ui, x, y, w, h, T.color.accent)
-    T.border(ui, x + 1, y + 1, w - 2, h - 2, T.color.accent)
+function T.inUse(ui, x, y, w, h, frac, thickness)
+    T.tileFrame(ui, x, y, w, h, T.color.accent, 1, thickness)
     T.progress(ui, x, y, w, h, frac)
 end
 
@@ -2045,13 +2072,15 @@ end
 --- Where a moving item will land: a thin frame and faint tint that slowly
 --- breathe, so it doesn't read as the drop highlight or as the item itself.
 --- `k`: 0..1, how far it has faded in (default 1).
-function T.target(ui, x, y, w, h, c, k)
+function T.target(ui, x, y, w, h, c, k, thickness)
     local t = getTimestampMs() / 1000
     local p = 0.5 + 0.5 * math.sin(t * math.pi * 1.6)
     c = c or T.color.accent
     k = k or 1
     ui:drawRect(x, y, w, h, (0.04 + 0.06 * p) * k, c.r, c.g, c.b)
-    ui:drawRectBorder(x, y, w, h, (0.35 + 0.5 * p) * k, c.r, c.g, c.b)
+    local a = (0.35 + 0.5 * p) * k
+    if thickness then T.tileFrame(ui, x, y, w, h, c, a, thickness)
+    else T.border(ui, x, y, w, h, c, a) end
 end
 
 --- What fits the thing under the mouse (rounds for a magazine, batteries for a
@@ -2059,15 +2088,14 @@ end
 --- every breath - T.target's 1 px green was lost on a weapon's green tile (the
 --- author, 2026-10-30: "хочется ярче").
 --- `k`: 0..1, how far it has faded in (default 1).
-function T.fits(ui, x, y, w, h, k)
+function T.fits(ui, x, y, w, h, k, thickness)
     local t = getTimestampMs() / 1000
     local p = 0.5 + 0.5 * math.sin(t * math.pi * 1.6)
     local c = T.color.fits
     k = k or 1
     local a = (0.7 + 0.3 * p) * k
     ui:drawRect(x, y, w, h, (0.10 + 0.08 * p) * k, c.r, c.g, c.b)
-    ui:drawRectBorder(x, y, w, h, a, c.r, c.g, c.b)
-    ui:drawRectBorder(x + 1, y + 1, w - 2, h - 2, a, c.r, c.g, c.b)
+    T.tileFrame(ui, x, y, w, h, c, a, thickness)
 end
 
 --- Text split into lines no wider than `width`, at spaces (line breaks in the

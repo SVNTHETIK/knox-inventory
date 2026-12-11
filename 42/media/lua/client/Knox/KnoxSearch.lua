@@ -374,14 +374,14 @@ end
 
 --- The tile of the thing being found: a dark plate filling with sand from the
 --- bottom, in a frame that breathes.
-function S.drawCurrent(ui, x, y, w, h, frac, a)
+function S.drawCurrent(ui, x, y, w, h, frac, a, thickness)
     a = a or 1
     local c = T.color.accent
     T.rect(ui, x, y, w, h, T.color.header, a)
     local fh = math.floor(h * frac + 0.5)
     if fh > 0 then ui:drawRect(x, y + h - fh, w, fh, 0.16 * a, c.r, c.g, c.b) end
     local p = 0.5 + 0.5 * math.sin(getTimestampMs() / 1000 * math.pi * 2.4)
-    T.tileFrame(ui, x, y, w, h, c, (0.35 + 0.4 * p) * a)
+    T.tileFrame(ui, x, y, w, h, c, (0.35 + 0.4 * p) * a, thickness)
 end
 
 -- A new character knows its own kit, bags and all (a bag it starts with is

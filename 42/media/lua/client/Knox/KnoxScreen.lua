@@ -16,7 +16,6 @@ require "Knox/KnoxContainerWindow"
 require "Knox/KnoxDevPanel"
 require "Knox/KnoxInspectWindow"
 require "Knox/KnoxSlotPicker"
-require "Knox/KnoxNews"
 require "Knox/KnoxPinned"
 require "Knox/KnoxControls"
 require "Knox/KnoxHealthPanel"
@@ -144,6 +143,7 @@ function KnoxQuickSlot:render()
     local w, h = self:getWidth(), self:getHeight()
     local item = self:liveItem()
     local over = self:isMouseOver()
+    local back = self.defName == "Back"
     -- an item leaving this slot stays here faded until its move ends
     local alpha = 1
     local leaving, progress = KnoxGrid.leavingSlot(self.screen.pendingNow or {}, "quick:" .. self.index)
@@ -151,6 +151,18 @@ function KnoxQuickSlot:render()
     -- being dragged out: faded, as a tile in a bag (the author 2026-11-14)
     local dragged = not leaving and item ~= nil and KnoxDrag.entity ~= nil and KnoxDrag.entity.item == item
     if dragged then alpha = 0.3 end
+    local backShade = 0
+    if back and item and not leaving then
+        local player = self.screen:player()
+        local primary, secondary = player:getPrimaryHandItem(), player:getSecondaryHandItem()
+        if item == primary or item == secondary then
+            backShade = 2
+            alpha = math.min(alpha, 0.2)
+        elseif primary or secondary then
+            backShade = 1
+            alpha = math.min(alpha, 0.45)
+        end
+    end
     local cat, dy, da, level = false, 0, 1, nil
     if item then
         cat = T.category[T.categoryOf(item)]
@@ -162,9 +174,9 @@ function KnoxQuickSlot:render()
     -- (from the ready list while the slot is not under the mouse: the key is all it
     -- shows - the item, its place, how it comes in, its colour, its number, its state,
     -- a window about it)
-    -- an empty slot: the faint picture of what goes there, as the hotbar shows it (the author 2026-11-14)
-    local slot = not item and self:slot()
-    local hint = self.emptyIcon or (slot and slot.texture)
+    -- Only the quick row uses faint attachment icons in empty slots (2026-12-11).
+    local slot = not back and not item and self:slot()
+    local hint = slot and slot.texture
     local L
     if not over then
         L = self.readyList
@@ -173,7 +185,7 @@ function KnoxQuickSlot:render()
             L = quickLists[key] or T.newList()
             quickLists[key], self.readyList = L, L
         end
-        local flags = (leaving and 1 or 0) + (windowOpen and 2 or 0) + (dragged and 4 or 0)
+        local flags = (leaving and 1 or 0) + (windowOpen and 2 or 0) + (dragged and 4 or 0) + backShade * 8
         if T.listDraw(self, L, item or hint or false, w * 10000 + h, flags, dy, da, cat, self.pos or self.index, T.levelKey(item, h, level)) then L = false end
     end
     if L ~= false then
@@ -182,24 +194,20 @@ function KnoxQuickSlot:render()
             T.tileFill(self, 0, 0, w, h, level, cat, alpha)
             local side = math.floor(math.min(w, h) * 0.66)
             T.itemIcon(self, item, math.floor((w - side) / 2), math.floor((h - side) / 2) + dy, side, alpha * da)
-        elseif self.emptyIcon then
-            local side = math.floor(math.min(w, h - T.fontH(T.fontCaps)) * (self.emptyIconScale or 0.65))
-            local c = T.color.tileEdge
-            self:drawTextureScaledAspect(self.emptyIcon, math.floor((w-side)/2), math.floor((h-side)/2), side, side, 1, c.r, c.g, c.b)
         elseif hint then
             local side = math.floor(math.min(w, h) * 0.5)
             self:drawTextureScaledAspect(hint, math.floor((w - side) / 2), math.floor((h - side) / 2), side, side, 0.2, 1, 1, 1)
         end
-        if self.label and not self.emptyIcon then
+        if self.label and not back then
             T.text(self, T.fit(T.upper(self.label), T.fontTile, w - 8), 5, 2, T.color.dim, T.fontTile, item and 1 or 0.8)
         elseif not self.label then
-            T.outlinedLeft(self, tostring(self.pos or self.index), 4, 1, T.color.dim, T.fontTile)
+            T.outlinedLeft(self, tostring(self.pos or self.index), 6, 3, T.color.dim, T.fontTile)
         end
         local edge = item and T.color.tileFrame or T.color.tileEdge
         if KnoxDrag.isActive() and over then
             local ok = self:accepts(KnoxDrag.entity.item)
                 or (#KnoxDrag.extras == 0 and KnoxDrag.partFits(KnoxDrag.entity.item, item, self.screen:player()))
-            local c = ok and T.color.ok or T.color.bad
+            local c = ok and T.color.slotDropOk or T.color.bad
             self:drawRect(0, 0, w, h, 0.22, c.r, c.g, c.b)
             edge = c
         elseif over then
@@ -208,26 +216,34 @@ function KnoxQuickSlot:render()
         if windowOpen then
             edge = T.color.accent   -- being inspected, or in the pouring window
         end
-        if item and not leaving then T.tileFrame(self, 0, 0, w, h, edge) else T.border(self, 0, 0, w, h, edge) end
-        if leaving then T.border(self, 1, 1, w - 2, h - 2, T.color.tileFrame, alpha) end   -- (the fill stops 2 px in)
+        KnoxEquip.drawSlotFrame(self, w, h, edge, leaving)
         if L then T.listEnd(L) end
     end
     -- a slot moved with Alt: dark where it was, a sand frame where it would go (as on the hotbar)
+    local frame = KnoxEquip.SLOT_FRAME
+    local id = "quick:" .. self.index
     local mv = KnoxQuickSlot.moving
     if mv and mv.moved then
         if mv.slot == self then self:drawRect(0, 0, w, h, 0.55, 0, 0, 0)
-        elseif over and self.pos then T.tileFrame(self, -2, -2, w + 4, h + 4, T.color.accent) end
+        elseif over and self.pos then T.tileFrame(self, -2, -2, w + 4, h + 4, T.color.accent, 1, frame) end
     end
-    if item and not leaving and KnoxEquip.isReplaced({item}) then T.replaceMark(self, 0, 0, w, h) end
+    if item and not leaving and KnoxEquip.isReplaced({item}) then
+        T.replaceMark(self, 0, 0, w, h, frame)
+    end
     if item and not leaving and KnoxContextMenu and KnoxContextMenu.isTarget(item) then
-        KnoxContextMenu.drawTarget(self, 0, 0, w, h)   -- its context menu is open
+        KnoxContextMenu.drawTarget(self, 0, 0, w, h, frame)   -- its context menu is open
     end
     if progress then T.progress(self, 0, 0, w, h, progress) end
     local use = item and not leaving and KnoxGrid.useNow[item]
-    if use then T.inUse(self, 0, 0, w, h, use) end
-    local id = "quick:" .. self.index
+    if use then
+        -- An attached item in hand shows its action in the hand slot (2026-12-11).
+        local player = self.screen:player()
+        if item ~= player:getPrimaryHandItem() and item ~= player:getSecondaryHandItem() then
+            T.inUse(self, 0, 0, w, h, use, frame)
+        end
+    end
     if KnoxGrid.arrivingSlot(self.screen.pendingNow or {}, id) or KnoxEquip.isHinted(id) then
-        T.target(self, 0, 0, w, h)
+        T.target(self, 0, 0, w, h, nil, nil, frame)
     end
 
     if over and not KnoxDrag.isActive() and not KnoxQuickSlot.moving then
@@ -245,7 +261,7 @@ function KnoxQuickSlot:render()
             local cands = self:candidates()
             KnoxEquip.drawAvailable(self, w, h, #cands, self.label == nil)
             if #cands > 0 then
-                T.target(self, 0, 0, w, h)
+                T.target(self, 0, 0, w, h, nil, nil, frame)
                 KnoxSlotPicker.want(self, self.label or name, cands, self:pickFn(), self.label and "below" or "above")
             elseif not self.label then
                 -- nothing to offer: just the slot's name above it (the back has its own caption)
@@ -253,7 +269,7 @@ function KnoxQuickSlot:render()
             end
         end
     elseif not over and not item and KnoxSlotPicker.isOpenFor(self) then
-        T.target(self, 0, 0, w, h)   -- its quick pick panel is open (the mouse is on it)
+        T.target(self, 0, 0, w, h, nil, nil, frame)   -- its quick pick panel is open (the mouse is on it)
     end
 end
 
@@ -395,10 +411,19 @@ function KnoxQuickSlot:onMouseUp(x, y)
     self.press = nil
     if p and not p.item then return true end   -- empty: the quick pick panel does the choosing
     if p and hb and hb:isAllowedToActivateSlot() then
-        -- taking it in hand is a move like any other: faded here until done
+        -- Track progress on the slot the item is actually leaving.
         local index = self.index
-        KnoxGrid.track(self.screen:player(), {p.item}, {kind = "slot", id = "quick:" .. index},
-            {kind = "slot", id = "hand1"}, function() hb:activateSlot(index) end)
+        local player, item = self.screen:player(), p.item
+        local primary = item == player:getPrimaryHandItem()
+        local secondary = item == player:getSecondaryHandItem()
+        local quickId = "quick:" .. index
+        local sourceId, target = quickId, nil
+        if primary or secondary then
+            sourceId = primary and (secondary and "hands" or "hand1") or "hand2"
+            target = {kind = "slot", id = quickId}
+        end
+        -- For a draw, the queued equip action supplies the actual hand destination.
+        KnoxGrid.track(player, {item}, {kind = "slot", id = sourceId}, target, function() hb:activateSlot(index) end)
     end
     return true
 end
@@ -417,6 +442,28 @@ end
 -- Screen ------------------------------------------------------------------------
 
 KnoxScreen = ISPanel:derive("KnoxScreen")
+
+-- Re-record the screen and rebuild the quick row when DEV reloads it.
+function KnoxScreen.knoxHotReload()
+    T.listEpoch = T.listEpoch + 1
+    local screen = KnoxScreen.instance
+    if not screen then return end
+    screen.quickCount = nil
+    if screen.searchBox then
+        local x, y, w, h, topPad = screen:searchTextRect()
+        screen.searchBox:setX(x)
+        screen.searchBox:setY(y)
+        screen.searchBox:setWidth(w)
+        screen.searchBox:setHeight(h)
+        screen.searchBox.knoxSearchTopPad = topPad
+    end
+    -- Drop the old news child from an inventory already open in DEV (2026-12-11).
+    if screen.news then
+        screen:removeChild(screen.news)
+        screen.news = nil
+    end
+    if screen.tab == "News" then screen:setTab("Equipment") end
+end
 
 KnoxScreen.TABS = {"Equipment", "Health", "Skills", "Crafting", "Map"}
 -- The stage of the UI overhaul each tab is (ROADMAP.md), on a small plate under
@@ -515,8 +562,8 @@ function KnoxScreen:rebuildQuickSlots()
     self.quickStamp = KnoxHotbarOrder and KnoxHotbarOrder.stamp or 0
     local size = math.floor(T.cell * 1.17 + 0.5)
     local gap = math.max(4, math.floor(T.cell / 6))
-    local labelW = T.measure(T.fontCaps, T.upper(getText("IGUI_Knox_QuickSlots"))) + T.pad
-    local x = self.margin + labelW
+    -- Align the quick row with the equipment column's outer frame (2026-12-11).
+    local x = self.columns[1].x
     local y = self:getHeight() - self.botH + math.floor((self.botH - size) / 2)
     -- in the order the bar shows them (KnoxHotbarOrder, with Knox's bar)
     local order = {}
@@ -535,9 +582,15 @@ function KnoxScreen:rebuildQuickSlots()
     end
 end
 
-local function drawPanel(ui, x, y, w, h)
+local INVENTORY_PANEL_FRAME = 3
+
+local function drawPanel(ui, x, y, w, h, frame)
     T.rect(ui, x, y, w, h, T.color.window, T.bgAlpha())
-    T.border(ui, x, y, w, h, T.color.border)
+    if frame then
+        T.tileFrame(ui, x, y, w, h, T.color.border, 1, frame)
+    else
+        T.border(ui, x, y, w, h, T.color.border)
+    end
 end
 
 -- Search by name: one field in the top bar, after the tabs. What it holds is
@@ -553,7 +606,8 @@ function KnoxScreen:searchRect()
     local tabs = self:tabRects()
     local x = tabs[#tabs].x + tabs[#tabs].w + T.pad * 2
     local h = math.floor(T.cell * 0.62 + 0.5)
-    return {x, math.floor((self.topH - h) / 2), T.cell * 5, h}
+    -- Center above the divider rather than including its three pixels (2026-12-11).
+    return {x, math.floor((self.topH - INVENTORY_PANEL_FRAME - h) / 2 + 0.5), T.cell * 5, h}
 end
 
 --- The "Found N" button right of the field (shown while something is searched;
@@ -574,11 +628,10 @@ function KnoxScreen:foundRect()
     return {r[1] + r[3] + T.pad, r[2], w, r[4]}, text, num
 end
 
-local function paintFoundButton(ui, plate, r, text, num, hot, open)
+local function paintFoundButton(ui, plate, r, text, num, hot, open, framePx)
     local some = num ~= "0"
-    T.button(ui, r, "", {hover = hot, active = open})
-    -- (a sand frame is 2 px, as the surroundings' and the bags' are)
-    if hot or open then T.tileFrame(ui, r[1], r[2], r[3], r[4], T.color.accent) end
+    T.button(ui, r, "", {hover = hot, active = open, framePx = framePx})
+    if not framePx and (hot or open) then T.tileFrame(ui, r[1], r[2], r[3], r[4], T.color.accent) end
     T.inkLeft(ui, text, r[1] + T.pad, r[2], r[4], (hot or open) and T.color.accent or (some and T.color.text or T.color.dim))
     T.countPlate(ui, plate, num, r[1] + r[3] - T.barMargin(r[4]), r[2], r[4], some)
 end
@@ -589,7 +642,7 @@ function KnoxScreen:drawFoundButton()
     local hot = self:isMouseOver() and T.inRect(self:getMouseX(), self:getMouseY(), r)
     local open = KnoxFoundWindow and KnoxFoundWindow.instance ~= nil
     self.foundPlate = self.foundPlate or {}
-    paintFoundButton(self, self.foundPlate, r, text, num, hot, open)
+    paintFoundButton(self, self.foundPlate, r, text, num, hot, open, INVENTORY_PANEL_FRAME)
 end
 
 --- The clear cross at the field's right end.
@@ -598,9 +651,17 @@ function KnoxScreen:searchClearRect()
     return {r[1] + r[3] - r[4], r[2], r[4], r[4]}
 end
 
-function KnoxScreen:buildSearch()
+function KnoxScreen:searchTextRect()
     local r = self:searchRect()
-    local box = ISTextEntryBox:new("", r[1] + r[4], r[2], r[3] - r[4] * 2, r[4])
+    -- The native entry centers the font's line box. Its visible letters sit
+    -- above the center, so lower the line within the plate (author, 2026-12-12).
+    local topPad = 2 * math.floor(r[4] / 20 + 0.5)
+    return r[1] + r[4], r[2] + topPad, r[3] - r[4] * 2, r[4] - topPad, topPad
+end
+
+function KnoxScreen:buildSearch()
+    local x, y, w, h, topPad = self:searchTextRect()
+    local box = ISTextEntryBox:new("", x, y, w, h)
     -- Knox's own body font (the Java part lends it to the game's text box as a
     -- UIFont), else a game font of the same height
     local font = T.javaFonts and knoxFieldFont and type(T.fontText) == "table" and knoxFieldFont("body", T.fontText.size) or nil
@@ -617,6 +678,8 @@ function KnoxScreen:buildSearch()
     box:setTextRGBA(c.r, c.g, c.b, 1)
     box:setPlaceholderText(getText("IGUI_Knox_SearchItems"))
     box:setPlaceholderTextRGBA(d.r, d.g, d.b, 1)
+    box.knoxSearchTopPad = topPad
+    if knoxDrawSearchCaret then knoxDrawSearchCaret(box.javaObject) end
     self:addChild(box)
     self.searchBox = box
     KnoxScreen.search = nil
@@ -662,12 +725,8 @@ function KnoxScreen:drawSearch()
     local hot = self:isMouseOver() and T.inRect(self:getMouseX(), self:getMouseY(), r)
     local on = KnoxScreen.search ~= nil
     T.rect(self, r[1], r[2], r[3], r[4], T.color.cell)
-    -- (a sand frame is 2 px, as the surroundings' and the bags' are)
-    if focused or on then
-        T.tileFrame(self, r[1], r[2], r[3], r[4], T.color.accent)
-    else
-        T.border(self, r[1], r[2], r[3], r[4], hot and T.color.text or T.color.tileEdge)
-    end
+    local edge = (focused or on) and T.color.accent or (hot and T.color.text or T.color.tileEdge)
+    T.tileFrame(self, r[1], r[2], r[3], r[4], edge, 1, INVENTORY_PANEL_FRAME)
     local lc = (focused or on) and T.color.accent or T.color.dim
     local ls = math.floor(r[4] * 0.56)
     drawLens(self, r[1] + math.floor((r[4] - ls) / 2), r[2] + math.floor((r[4] - ls) / 2), ls, lc)
@@ -712,37 +771,10 @@ function KnoxScreen.drawSearchPreview(ui, state, x, y, text, num, open)
     return r
 end
 
---- The key on the Close button: Knox's own key as the player has bound it (it
---- said "Tab" whatever the key was); none bound - Esc, which always closes.
-function KnoxScreen:closeKey()
-    if self.closeKeyText and self.closeKeyStamp == KnoxControls.stamp then return self.closeKeyText end
-    local g = KnoxControls.get("toggle")
-    local text = "Tab"
-    if g == "" then text = "Esc" elseif g ~= KnoxControls.action("toggle").default then text = KnoxControls.label(g) end
-    self.closeKeyText, self.closeKeyStamp = text, KnoxControls.stamp
-    return text
-end
-
---- Close button as in the mockup: a key box ("Tab"), then the caption.
-function KnoxScreen:closeRect()
-    -- (asked a few times a frame - the settings and DEV buttons stand left of it)
-    local key = self:closeKey()
-    local c = self.closeFor
-    if not (c and c.key == key and c.tile == T.fontTile and c.caps == T.fontCaps and c.cell == T.cell) then
-        local text = getText("IGUI_Knox_Close")
-        local keyW = T.keyW(key)
-        c = {key = key, tile = T.fontTile, caps = T.fontCaps, cell = T.cell, text = text, keyW = keyW,
-             w = keyW + 8 + T.buttonW(text), h = math.floor(T.cell * 0.62 + 0.5)}
-        self.closeFor = c
-    end
-    return self:getWidth() - self.margin - c.w, math.floor((self.topH - c.h) / 2), c.w, c.h, c.text, c.keyW
-end
-
---- The settings button: a square with a cog left of Close (the mod's settings
---- window: modules, look, controls).
+--- The settings button at the right edge of the top bar.
 function KnoxScreen:settingsRect()
-    local cx, cy, _, ch = self:closeRect()
-    return cx - T.pad - ch, cy, ch, ch, getText("IGUI_Knox_Settings_Button")
+    local side = math.floor(T.cell * 0.62 + 0.5)
+    return self:getWidth() - self.margin - side, math.floor((self.topH - side) / 2), side, side
 end
 --- "DEV" button left of it: the test bench (game started with -debug, or DEV
 --- mode switched on with Insert - see KnoxTestBench; the bench is left out of
@@ -792,7 +824,7 @@ function KnoxScreen:drawTabStage(tr)
         T.rect(self, x, y, w, h, T.color.accent)
     else
         T.rect(self, x, y, w, h, T.color.header, T.bgAlpha())
-        T.border(self, x, y, w, h, T.color.tileEdge)
+        T.tileFrame(self, x, y, w, h, T.color.tileEdge, 1, INVENTORY_PANEL_FRAME)
     end
     -- (centred by the letters' own pixels, both ways: by the font's box it sat left and low)
     local c = now and T.color.ink or T.color.dim
@@ -812,7 +844,7 @@ local GAME_TABS = {
 --- Can the tab be used? (the world map can be off in the sandbox options)
 function KnoxScreen.tabAvailable(id)
     if id == "Map" then return ISWorldMap ~= nil and ISWorldMap.IsAllowed() end
-    return true
+    return id == "Equipment" or GAME_TABS[id] ~= nil
 end
 
 function KnoxScreen:setTab(id)
@@ -833,15 +865,6 @@ function KnoxScreen:setTab(id)
     if not main then
         self:clearSearch()
         if KnoxFoundWindow and KnoxFoundWindow.instance then KnoxFoundWindow.instance:close() end
-    end
-    -- the news page (a click on the mod's name in the top bar) takes the columns' place
-    if id == "News" and not self.news then
-        self.news = KnoxNews:new(self.margin, self.colY, self:getWidth() - self.margin * 2, self.colH)
-        self.news:initialise()
-        self:addChild(self.news)
-    elseif self.news then
-        if id == "News" then self.news:reload() end
-        self.news:setVisible(id == "News")
     end
     -- the health tab (KnoxHealthPanel) takes the columns' place, made the first time
     if id == "Health" and not self.health then
@@ -933,6 +956,58 @@ local function eased(screen, key, target)
     return s.v
 end
 
+function KnoxScreen:startSelectionBand()
+    if self.tab ~= "Equipment" or KnoxDrag.isActive() then return end
+    local band = KnoxSelect.newBand(getMouseX(), getMouseY())
+    band.selected = {}
+    KnoxSelect.band = band
+end
+
+local function addVisibleBandItems(view, sel, x0, y0, x1, y1)
+    if not view or not view:getIsVisible() or not view.layout then return end
+    local holder = view.parent
+    local vx, vy = view:getAbsoluteX(), view:getAbsoluteY()
+    local hx, hy = holder:getAbsoluteX(), holder:getAbsoluteY()
+    local w, h = view:pxSize()
+    view:addBandItems(sel, math.max(x0, hx, vx) - vx, math.max(y0, hy, vy) - vy,
+        math.min(x1, hx + holder:getWidth(), vx + w) - vx,
+        math.min(y1, hy + holder:getHeight(), vy + h) - vy)
+end
+
+-- A band from the empty space or a main grid can cross both columns.
+-- Only the portions of tiles visible inside their scroll areas take part.
+function KnoxScreen:updateSelectionBand()
+    local b = KnoxSelect.band
+    local mx, my = getMouseX(), getMouseY()
+    local down = isMouseButtonDown(0)
+    if not b.active and math.abs(mx - b.mx) + math.abs(my - b.my) >= DRAG_START_PX then
+        b.active = true
+    end
+    if b.active then
+        local ax, ay = self:getAbsoluteX(), self:getAbsoluteY()
+        local x = math.max(ax + self.columns[2].x, math.min(ax + self:getWidth(), mx))
+        local y = math.max(ay + self.colY, math.min(ay + self.colY + self.colH, my))
+        local invScroll = self.inventory:getYScroll()
+        local loot = self.loot
+        local lootScroll = loot and loot.area:getYScroll()
+        if x ~= b.x1 or y ~= b.y1 or invScroll ~= b.invScroll or lootScroll ~= b.lootScroll then
+            b.x1, b.y1, b.invScroll, b.lootScroll = x, y, invScroll, lootScroll
+            local x0, x1 = math.min(b.x0, x), math.max(b.x0, x)
+            local y0, y1 = math.min(b.y0, y), math.max(b.y0, y)
+            local sel = b.selected
+            for it in pairs(sel) do sel[it] = nil end
+            for it in pairs(b.base) do sel[it] = true end
+            for _, section in ipairs(self.inventory.sections) do
+                addVisibleBandItems(section.view, sel, x0, y0, x1, y1)
+            end
+            if loot then addVisibleBandItems(loot.view, sel, x0, y0, x1, y1) end
+            KnoxSelect.items = sel
+            KnoxSelect.toggles = KnoxSelect.toggles + 1
+        end
+    end
+    if not down then KnoxSelect.band = nil end
+end
+
 function KnoxScreen:prerender()
     if self.settingsBackdropAlpha then knoxUiPartAlpha(self.settingsBackdropAlpha) end
     self.knoxDrawn = true   -- (the hotbar gives way from now on: KnoxHotbar render)
@@ -952,6 +1027,7 @@ function KnoxScreen:prerender()
     -- (the search is ticked by the surroundings column; a screen too narrow for
     -- one still searches its bag windows and bags)
     if not self.loot and self.tab == "Equipment" and KnoxSearch then KnoxSearch.tick(nil, nil) end
+    if KnoxSelect.band then self:updateSelectionBand() end
 
     local W, H = self:getWidth(), self:getHeight()
     local fh = T.fontH(T.fontHeader)
@@ -974,7 +1050,7 @@ function KnoxScreen:prerender()
     if not T.listDraw(self, L.top, W, H, self.tab, hotTab, KnoxScreen.tabAvailable("Map")) then
         T.rect(self, 0, 0, W, H, T.color.screen, 0.93 * T.bgAlpha())
         T.rect(self, 0, 0, W, self.topH, T.color.header, T.bgAlpha())
-        T.rect(self, 0, self.topH - 1, W, 1, T.color.border)
+        T.rect(self, 0, self.topH - INVENTORY_PANEL_FRAME, W, INVENTORY_PANEL_FRAME, T.color.border)
         local tabH = T.fontH(T.fontTab)
         for _, tr in ipairs(tabs) do
             local active = tr.id == self.tab
@@ -983,7 +1059,7 @@ function KnoxScreen:prerender()
             local c = active and T.color.bright or (hover and T.color.text or T.color.dim)
             T.textCentre(self, tr.label, tr.x + math.floor(tr.w / 2),
                 math.floor((self.topH - tabH) / 2), c, T.fontTab, usable and 1 or 0.35)
-            if active then T.rect(self, tr.x, self.topH - 2, tr.w, 2, T.color.accent) end
+            if active then T.rect(self, tr.x, self.topH - INVENTORY_PANEL_FRAME, tr.w, INVENTORY_PANEL_FRAME, T.color.accent) end
             self:drawTabStage(tr)
         end
         T.listEnd(L.top)
@@ -991,47 +1067,30 @@ function KnoxScreen:prerender()
     self:drawSearch()
     if self.searchBox and self.searchBox:getIsVisible() then self:drawFoundButton() end
 
-    local cx, cy, cw, ch, closeText, keyW = self:closeRect()
-    local capH = T.fontH(T.fontCaps)
-    local closeOver = overAt(mOver, mx, my, cx, cy, cw, ch)
     local sx, sy, sw0, sh0 = self:settingsRect()
     local setHot = overAt(mOver, mx, my, sx, sy, sw0, sh0)
     local setOpen = KnoxSettings ~= nil and KnoxSettings.instance ~= nil
     local dx, dy, dw, dh, devText = self:devRect()
     local devOn = dx ~= nil and KnoxDevPanel.instance ~= nil
     local devHot = dx ~= nil and overAt(mOver, mx, my, dx, dy, dw, dh)
-    local lit = (closeOver and 1 or 0) + (setHot and 2 or 0) + (setOpen and 4 or 0)
-        + (dx and 8 or 0) + (devOn and 16 or 0) + (devHot and 32 or 0)
-    if not T.listDraw(self, L.buttons, W, H, lit, KnoxControls.stamp) then
-        -- close button: [Tab] ЗАКРЫТЬ
-        T.button(self, {cx, cy, cw, ch}, "", {hover = closeOver})
-        local kh = T.fontH(T.fontTile) + 4
-        local kx, ky = cx + T.pad, cy + math.floor((ch - kh) / 2)
-        T.rect(self, kx, ky, keyW, kh, T.color.header)
-        T.border(self, kx, ky, keyW, kh, T.color.tileEdge)
-        -- (by its ink: one letter's plate is as wide as M's - T.keyW, the author 2026-11-08)
-        local tc = T.color.text
-        T.inkCentre(self, self:closeKey(), kx, ky, keyW, kh, tc.r, tc.g, tc.b, 1, T.fontTile)
-        T.caps(self, closeText, kx + keyW + 8, cy + math.floor((ch - capH) / 2),
-            closeOver and T.color.accent or T.color.text)
-
+    local lit = (setHot and 1 or 0) + (setOpen and 2 or 0)
+        + (dx and 4 or 0) + (devOn and 8 or 0) + (devHot and 16 or 0)
+    if not T.listDraw(self, L.buttons, W, H, lit) then
         -- settings button
-        T.button(self, {sx, sy, sw0, sh0}, "", {hover = setHot, active = setOpen})
-        do
-            -- a cog: Knox's own smooth picture (tools/make_gear.ps1), tinted
-            if KnoxScreen.gearTex == nil then KnoxScreen.gearTex = getTexture("media/ui/knox_gear.png") or false end
-            local c = (setHot or setOpen) and T.color.accent or T.color.text
-            local side = math.floor(sw0 * 0.64)
-            if KnoxScreen.gearTex then
-                self:drawTextureScaledAspect(KnoxScreen.gearTex, sx + math.floor((sw0 - side) / 2), sy + math.floor((sh0 - side) / 2),
-                    side, side, 1, c.r, c.g, c.b)
-            end
-        end
+        T.button(self, {sx, sy, sw0, sh0}, "", {hover = setHot, active = setOpen, framePx = INVENTORY_PANEL_FRAME})
         -- developer button
         if dx then
-            T.button(self, {dx, dy, dw, dh}, devText, {hover = devHot, active = devOn, color = T.color.warn})
+            T.button(self, {dx, dy, dw, dh}, devText, {hover = devHot, active = devOn, color = T.color.warn, framePx = INVENTORY_PANEL_FRAME})
         end
         T.listEnd(L.buttons)
+    end
+    -- Draw the spinning gear outside the cached button plate (author, 2026-12-12).
+    if KnoxScreen.gearTex == nil then KnoxScreen.gearTex = getTexture("media/ui/knox_gear.png") or false end
+    if KnoxScreen.gearTex then
+        local side = math.floor(sw0 * 0.64)
+        local c = (setHot or setOpen) and T.color.accent or T.color.text
+        T.drawSettingsGear(self, KnoxScreen.gearTex,
+            sx + math.floor((sw0 - side) / 2), sy + math.floor((sh0 - side) / 2), side, c, setHot and not setOpen)
     end
 
     -- the clock and the game's speed: at the right of the top bar, before the buttons
@@ -1042,10 +1101,10 @@ function KnoxScreen:prerender()
         local inv = self.columns[2]
         local loot = self.columns[3]
         local titleY = self.colY + T.pad   -- as KnoxEquipmentPanel draws its own title
-        if not T.listDraw(self, L.cols, W, H, loot.w, self.colY) then
+        if not T.listDraw(self, L.cols, W, H, loot.w, self.colY, INVENTORY_PANEL_FRAME) then
             -- columns
             for _, col in ipairs(self.columns) do
-                if col.w > 0 then drawPanel(self, col.x, self.colY, col.w, self.colH) end
+                if col.w > 0 then drawPanel(self, col.x, self.colY, col.w, self.colH, INVENTORY_PANEL_FRAME) end
             end
             T.caps(self, getText("IGUI_Knox_Inventory"), inv.x + T.pad, titleY, T.color.bright, T.fontHeader)
             if loot.w > 0 then
@@ -1060,7 +1119,7 @@ function KnoxScreen:prerender()
             local player = self:player()
             local wNow, wMax = player:getInventoryWeight(), player:getMaxWeight()
             local heavy = wNow > wMax
-            local right = inv.x + T.pad + KnoxInventoryPanel.headerW()   -- the right edge of the grids' headers under it
+            local right = inv.x + KnoxInventoryPanel.headerX() + KnoxInventoryPanel.headerW()
             local frac = eased(self, "inventory", math.min(1, wNow / math.max(0.1, wMax)))
             local at = self.invWeightAt
             if not T.listDraw(self, L.invW, wNow, wMax, frac, right, titleY) then
@@ -1092,11 +1151,11 @@ function KnoxScreen:prerender()
             -- character's load: a bar and "12.3 / 50 kg", ending where its grid does
             local chosen = self.loot and self.loot.selected
             local head = self.loot and self.loot.header
-            if chosen and head then
+            if chosen and head and head.x then
                 local player = self:player()
                 local wNow = chosen:getCapacityWeight() or 0
                 local wMax = chosen:getType() ~= "floor" and (chosen:getEffectiveCapacity(player) or 0) or 0
-                local right = self.loot:getX() + self.loot.m.gridX + head.w
+                local right = self.loot:getX() + head.x + head.w
                 local lfrac = wMax > 0 and eased(self, "loot", math.min(1, wNow / wMax)) or 0
                 local at = self.lootWeightAt
                 if not T.listDraw(self, L.lootW, chosen, wNow, wMax, lfrac, right * 10000 + titleY) then
@@ -1127,68 +1186,35 @@ function KnoxScreen:prerender()
                 end
             end
         end
-    elseif self.tab ~= "News" and self.tab ~= "Health" then
+    elseif self.tab ~= "Health" then
         local x0, x1 = self.margin, W - self.margin
         drawPanel(self, x0, self.colY, x1 - x0, self.colH)
         T.textCentre(self, getText("IGUI_Knox_TabSoon"), math.floor(W / 2), self.colY + math.floor(self.colH / 2) - fh,
             T.color.dim, T.fontHeader)
     end
 
-    -- bottom bar: "БЫСТРЫЕ СЛОТЫ", the slots, key hints on the right
+    -- bottom bar: quick slots, key hints and the mod's name
     local botY = H - self.botH
-    -- the mod's name and stage in the bottom right corner: KNOX INVENTORY [STAGE 1].
-    -- It opens the news page: lit on hover, underlined while open, a breathing
-    -- sand dot on the stage plate while there are unread posts
-    -- (the beta says so here: on a player's screenshot it is the first thing seen)
-    -- (the right edge of the columns above; its lit plate and its line under it
-    -- stop there too - they stood out past it by a pad, the author 2026-10-18)
+    -- The right edge of the name lines up with the columns above (2026-12-11).
     local last = self.columns and self.columns[#self.columns]
     local right = (last and last.w > 0) and (last.x + last.w) or (W - self.margin)
     -- (where its pieces stand: worked out again for a new size, place or look only)
     local bb = self.botAt
     if not (bb and bb.right == right and bb.botY == botY and bb.epoch == T.listEpoch) then
-        local stage = T.MOD_ID == "KnoxInventoryBeta" and "1.0 BETA" or T.upper(getText("IGUI_Knox_Stage"))
-        local sf, bf = T.fontTile, T.fontCaps
-        local sh = T.fontH(sf) + 6
-        local sw = T.measure(sf, stage) + 14
+        local bf = T.fontCaps
         local kw, iw = T.measure(bf, "KNOX"), T.measure(bf, "INVENTORY")
         local space = T.measure(bf, " ")
-        local left = right - sw - T.pad - iw - space - kw
-        bb = {right = right, botY = botY, epoch = T.listEpoch, stage = stage, sh = sh, sw = sw, kw = kw,
-              space = space, left = left, rect = {left - T.pad, botY + 1, right - left + T.pad, self.botH - 1},
-              ty = botY + math.floor((self.botH - T.fontH(bf)) / 2),
-              px = right - sw, py = botY + math.floor((self.botH - sh) / 2)}
+        local left = right - iw - space - kw
+        bb = {right = right, botY = botY, epoch = T.listEpoch, kw = kw, space = space, left = left,
+              ty = botY + math.floor((self.botH - T.fontH(bf)) / 2)}
         self.botAt = bb
     end
-    local r = bb.rect
-    self.brandRect = r
-    local open = self.tab == "News"
-    local hot = overAt(mOver, mx, my, r[1], r[2], r[3], r[4])
-    local px, py, sw, sh = bb.px, bb.py, bb.sw, bb.sh
-    if not T.listDraw(self, L.bot, W, H, hot, open, right) then
+    if not T.listDraw(self, L.bot, W, H, right) then
         T.rect(self, 0, botY, W, self.botH, T.color.header, T.bgAlpha())
-        T.rect(self, 0, botY, W, 1, T.color.border)
-        T.caps(self, getText("IGUI_Knox_QuickSlots"), self.margin, botY + math.floor((self.botH - capH) / 2), T.color.dim)
+        T.rect(self, 0, botY, W, INVENTORY_PANEL_FRAME, T.color.border)
         T.text(self, "KNOX", bb.left, bb.ty, T.color.bright, T.fontCaps)
         T.text(self, "INVENTORY", bb.left + bb.kw + bb.space, bb.ty, T.color.accent, T.fontCaps)
-        -- under the mouse only the stage plate lights up - sand, dark letters - not
-        -- the whole corner (the author, 2026-10-20); while the news is open it is tinted
-        if hot then
-            T.rect(self, px, py, sw, sh, T.color.accent)
-        elseif open then
-            T.rect(self, px, py, sw, sh, T.color.accent, 0.18)
-        end
-        T.border(self, px, py, sw, sh, T.color.accent)
-        local sc = hot and T.color.ink or T.color.accent
-        T.inkCentre(self, bb.stage, px, py, sw, sh, sc.r, sc.g, sc.b, 1, T.fontTile)
-        if open then T.rect(self, r[1], botY + 1, r[3], 2, T.color.accent) end
         T.listEnd(L.bot)
-    end
-    if KnoxNews.hasUnread() then
-        local d = math.max(6, math.floor(T.cell / 7))
-        local c = T.color.accent
-        local a = 0.55 + 0.45 * math.sin(getTimestampMs() / 1000 * math.pi * 1.6)
-        self:drawRect(px + sw - math.floor(d / 2) - 1, py - math.floor(d / 2) + 1, d, d, a, c.r, c.g, c.b)
     end
     -- the coin: Boosty, 12 px left of KNOX (the author's mockup boosty_v1, 2026-10-25) - dim and
     -- still at rest, sand with Knox's tooltip under the mouse; a click opens Boosty in the browser
@@ -1233,7 +1259,7 @@ local tipBand, tipOpts = {0, 0, 0, 0}, {}
 --- "Boosty and the mod's roadmap", a line, "[LMB] open". Over the columns, right-aligned with
 --- the corner's name, above the bar.
 function KnoxScreen:drawCoinTip()
-    if not self.coinHot or not self.brandRect then return end
+    if not self.coinHot or not self.botAt then return end
     local s = T.cell / 48
     local pad = math.floor(8 * s + 0.5)
     local w = math.floor(250 * s + 0.5)
@@ -1243,8 +1269,7 @@ function KnoxScreen:drawCoinTip()
     local hh = pad * 2 + math.max(logo, T.fontH(titleF) + T.fontH(subF))
     local kh = T.fontH(T.fontTile) + 4
     local h = pad + hh + pad + 1 + pad + kh + pad
-    local b = self.brandRect
-    local x = b[1] + b[3] - w
+    local x = self.botAt.right - w
     local y = self:getHeight() - self.botH - math.floor(17 * s + 0.5) - h
     T.rect(self, x, y, w, h, T.color.window)
     T.border(self, x, y, w, h, T.color.tileEdge)
@@ -1269,6 +1294,12 @@ end
 
 function KnoxScreen:render()
     if ISPanel.render then ISPanel.render(self) end
+    if KnoxSelect.band then
+        KnoxGridView.drawSelectionBand(self, KnoxSelect.band, self:getAbsoluteX(), self:getAbsoluteY())
+    end
+    if knoxDrawSearchCaret and self:searchFocused() and self.searchBox:getIsVisible() then
+        knoxDrawSearchCaret(self.searchBox.javaObject)
+    end
     self:drawCoinTip()
     if self.settingsBackdropAlpha then knoxUiPartAlpha(1) end
 end
@@ -1342,7 +1373,7 @@ function KnoxScreen:lootUnderMouse()
     if loot.view and loot.view:isMouseOver() then return true end
     local mx, my = loot:getMouseX(), loot:getMouseY()
     local H = loot.header
-    if H and my >= 0 and my < H.h and mx >= loot.m.gridX and mx < loot.m.gridX + H.w then return true end
+    if H and H.x and my >= 0 and my < H.h and mx >= H.x and mx < H.x + H.w then return true end
     -- (its own row only: a drop on another row goes into that other container)
     for _, rr in ipairs(loot.rowRects or {}) do
         local r = rr.rect
@@ -1491,29 +1522,27 @@ end
 --- Pause bars and play triangles of plain rectangles in rect r.
 -- (no function made for them each call: four a frame - the author's FPS task 2026-10-28)
 local function drawSpeedIcon(ui, r, speed, c)
-    local s = r[3]
-    local p = math.floor(s * 0.28 + 0.5)
-    local h = s - p * 2
-    local y0 = r[2] + p
+    local h = math.floor(r[4] * 0.35 + 0.5)
+    local y0 = r[2] + math.floor((r[4] - h) / 2 + 0.5)
     if speed == 0 then
         local bw = math.max(2, math.floor(h / 3.5))
-        local cx = r[1] + math.floor(s / 2)
-        ui:drawRect(cx - bw - math.floor(bw / 2), y0, bw, h, 1, c.r, c.g, c.b)
-        ui:drawRect(cx + math.floor(bw / 2), y0, bw, h, 1, c.r, c.g, c.b)
+        local x = r[1] + math.floor((r[3] - bw * 3) / 2 + 0.5)
+        ui:drawRect(x, y0, bw, h, 1, c.r, c.g, c.b)
+        ui:drawRect(x + bw * 2, y0, bw, h, 1, c.r, c.g, c.b)
         return
     end
-    -- `speed` triangles pointing right, side by side
-    local half = math.floor(h / 2)
-    local tw = half + 1
-    local x = r[1] + math.floor((s - tw * speed) / 2)
+    -- Center the visible triangles and the gaps between them (author, 2026-12-12).
+    local tw = math.ceil(h / 2)
+    local w = tw * speed + speed - 1
+    local x = r[1] + math.floor((r[3] - w) / 2 + 0.5)
     for _ = 1, speed do
-        for i = 0, half do ui:drawRect(x + i, y0 + i, 1, h - i * 2, 1, c.r, c.g, c.b) end
-        x = x + tw
+        for i = 0, tw - 1 do ui:drawRect(x + i, y0 + i, 1, h - i * 2, 1, c.r, c.g, c.b) end
+        x = x + tw + 1
     end
 end
 
 -- (the speed buttons' places and options filled in, not made anew each frame)
-local speedOpts = {}
+local speedOpts = {framePx = INVENTORY_PANEL_FRAME}
 local SPEED_LIT = {r = 0.08, g = 0.08, b = 0.08}
 
 --- Lay the clock and the four speed buttons out in the top bar between x0 and x1; draw them.
@@ -1587,7 +1616,7 @@ function KnoxScreen:drawTime(x0, x1)
     x = x + T.pad * 2
     local now = sc:getCurrentGameSpeed()
     if now > 3 then now = 3 end
-    local y = math.floor((self.topH - s) / 2)
+    local y = math.floor((self.topH - INVENTORY_PANEL_FRAME - s) / 2 + 0.5)
     local mx, my = self:getMouseX(), self:getMouseY()
     self.speedBuf = self.speedBuf or {}
     for i, sp in ipairs(SPEEDS) do
@@ -1625,11 +1654,6 @@ function KnoxScreen:onMouseDown(x, y)
             return true
         end
     end
-    local cx, cy, cw, ch = self:closeRect()
-    if x >= cx and x < cx + cw and y >= cy and y < cy + ch then
-        self:close()
-        return true
-    end
     -- the Found button: the window of all that is found
     local fr = self.searchBox and self.searchBox:getIsVisible() and self:foundRect()
     if fr and T.inRect(x, y, fr) then
@@ -1652,12 +1676,6 @@ function KnoxScreen:onMouseDown(x, y)
         if KnoxPinned then KnoxPinned.openBoosty() end
         return true
     end
-    local b = self.brandRect
-    if b and T.inRect(x, y, b) then
-        self:setTab(self.tab == "News" and "Equipment" or "News")
-        getSoundManager():playUISound("UIActivateButton")
-        return true
-    end
     if y < self.topH then
         for _, tr in ipairs(self:tabRects()) do
             if x >= tr.x and x < tr.x + tr.w then
@@ -1676,7 +1694,12 @@ function KnoxScreen:onMouseDown(x, y)
         self.settingsPressed = true   -- opened on release (see onMouseUp)
         return true
     end
-    KnoxSelect.clear()
+    if self.tab == "Equipment" and x >= self.columns[2].x
+            and y >= self.colY and y < self.colY + self.colH then
+        self:startSelectionBand()
+    else
+        KnoxSelect.clear()
+    end
     return true
 end
 

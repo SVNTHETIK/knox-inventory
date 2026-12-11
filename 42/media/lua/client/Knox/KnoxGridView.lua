@@ -192,6 +192,33 @@ end
 -- gap between them, and the rows of what doesn't fit under them all. Everything
 -- that turns a cell into pixels or back goes through these.
 
+-- A three-pixel outer frame, independent of the player's cell lines (2026-12-11).
+KnoxGridView.FRAME_OUTSET = 2
+
+local function gridFrame(ui, x, y, w, h, strength, compartment)
+    local outset = KnoxGridView.FRAME_OUTSET
+    local frameW, frameH = w + 1 + outset * 2, h + 1 + outset * 2
+    if ui.previewOnly then
+        T.tileFrame(ui, x - outset, y - outset, frameW, frameH, T.color.border, strength, 3)
+    elseif compartment then
+        T.border(ui, x - outset, y - outset, frameW, frameH, T.color.tileEdge, 0.55 * strength)
+        T.tileFrame(ui, x - 1, y - 1, w + 3, h + 3, T.color.line, T.gridLineAlpha() * strength, 2)
+    else
+        T.tileFrame(ui, x - outset, y - outset, frameW, frameH, T.color.line, T.gridLineAlpha() * strength, 3)
+    end
+end
+
+function KnoxGridView.drawRectGrid(ui, x, y, w, h, cs, strength, compartment, cellAlpha)
+    if w <= 0 or h <= 0 then return end
+    T.rect(ui, x, y, w, h, T.color.cell, cellAlpha or T.gridAlpha() * strength)
+    local lw, la = T.gridLine(), T.gridLineAlpha() * strength
+    local lo = math.floor((lw - 1) / 2)
+    local line = T.color.line
+    for dx = cs, w - 1, cs do ui:drawRect(x + dx - lo, y, lw, h, la, line.r, line.g, line.b) end
+    for dy = cs, h - 1, cs do ui:drawRect(x, y + dy - lo, w, math.min(lw, h - dy + lo), la, line.r, line.g, line.b) end
+    gridFrame(ui, x, y, w, h, strength, compartment)
+end
+
 --- A bag's compartments, empty, at x,y of `ui` with cells `cs` pixels: each a
 --- little grid of its own (the cells, their lines in the player's thickness) in a
 --- frame. `clipH`: only that many pixels from the top (a section unrolling);
@@ -201,14 +228,14 @@ function KnoxGridView.drawShape(ui, x, y, shape, cs, clipH, strength, cellAlpha)
     local g = KnoxBagShapes.geometry(shape, cs)
     strength = strength or 1
     cellAlpha = cellAlpha or T.gridAlpha() * strength
-    local line, edge = T.color.line, T.color.tileEdge
-    local lw, la = T.gridLine(), T.gridLineAlpha() * strength
-    local lo = math.floor((lw - 1) / 2)
     local limit = clipH and (y + clipH) or nil
     if shape.free then
         -- drawn cell by cell (KnoxBagShapes.MASKS): each cell, its lines, and the
         -- compartment's frame along the sides where it ends
         local cols = shape.cols
+        local line = T.color.line
+        local lw, la = T.gridLine(), T.gridLineAlpha() * strength
+        local lo = math.floor((lw - 1) / 2)
         for yy = 0, shape.rows - 1 do
             for xx = 0, cols - 1 do
                 local p = shape.mask[yy * cols + xx]
@@ -218,45 +245,33 @@ function KnoxGridView.drawShape(ui, x, y, shape, cs, clipH, strength, cellAlpha)
                     if limit then ph = math.min(cs, limit - py) end
                     if ph > 0 then
                         T.rect(ui, px, py, cs, ph, T.color.cell, cellAlpha)
-                        ui:drawRect(px - lo, py, lw, ph + 1, la, line.r, line.g, line.b)
-                        ui:drawRect(px + cs - lo, py, lw, ph + 1, la, line.r, line.g, line.b)
-                        ui:drawRect(px - lo, py - lo, cs + lw, lw, la, line.r, line.g, line.b)
-                        if ph >= cs then ui:drawRect(px - lo, py + cs - lo, cs + lw, lw, la, line.r, line.g, line.b) end
-                        local fa = 0.55 * strength
-                        local function outside(nx, ny)
-                            return nx < 0 or ny < 0 or nx >= cols or ny >= shape.rows or shape.mask[ny * cols + nx] ~= p
+                        local idx = yy * cols + xx
+                        local left = xx == 0 or shape.mask[idx - 1] ~= p
+                        local right = xx == cols - 1 or shape.mask[idx + 1] ~= p
+                        local top = yy == 0 or shape.mask[idx - cols] ~= p
+                        local bottom = ph < cs or yy == shape.rows - 1 or shape.mask[idx + cols] ~= p
+                        local fx, fw = px - (left and 2 or 0), cs + (left and 2 or 0) + (right and 3 or 0)
+                        local inset = top and 1 or 0
+                        if left then ui:drawRect(px - 2, py + inset, 3, ph - inset, la, line.r, line.g, line.b) end
+                        if right then ui:drawRect(px + cs, py + inset, 3, ph - inset, la, line.r, line.g, line.b) end
+                        if top then
+                            ui:drawRect(fx, py - 2, fw, 3, la, line.r, line.g, line.b)
+                        else
+                            ui:drawRect(px, py - lo, cs, lw, la, line.r, line.g, line.b)
                         end
-                        if outside(xx - 1, yy) then ui:drawRect(px - lo - 1, py - lo - 1, 1, ph + lw + 2, fa, edge.r, edge.g, edge.b) end
-                        if outside(xx + 1, yy) then ui:drawRect(px + cs + lw - lo, py - lo - 1, 1, ph + lw + 2, fa, edge.r, edge.g, edge.b) end
-                        if outside(xx, yy - 1) then ui:drawRect(px - lo - 1, py - lo - 1, cs + lw + 2, 1, fa, edge.r, edge.g, edge.b) end
-                        if outside(xx, yy + 1) and ph >= cs then ui:drawRect(px - lo - 1, py + cs + lw - lo, cs + lw + 2, 1, fa, edge.r, edge.g, edge.b) end
+                        if not left then ui:drawRect(px - lo, py, lw, ph, la, line.r, line.g, line.b) end
+                        if bottom then ui:drawRect(fx, py + ph, fw, 3, la, line.r, line.g, line.b) end
                     end
                 end
             end
         end
         return
     end
-    local preview = ui.previewOnly and not limit
     for p, o in pairs(g.parts) do
         local px, py = x + o.x, y + o.y
         local pw, ph = p.w * cs, p.h * cs
         if limit then ph = math.min(ph, limit - py) end
-        if ph > 0 then
-            T.rect(ui, px, py, pw, ph, T.color.cell, cellAlpha)
-            local inset = preview and 1 or 0
-            for i = inset, p.w - inset do ui:drawRect(px + i * cs - lo, py, lw, ph + 1, la, line.r, line.g, line.b) end
-            for j = inset, p.h - inset do
-                if j * cs <= ph then ui:drawRect(px - lo, py + j * cs - lo, pw + lw, lw, la, line.r, line.g, line.b) end
-            end
-            -- the compartment's own frame: it reads as a pouch of its own. Right
-            -- outside its outer lines on all four sides (each outer line plus the
-            -- frame: as thick on the right and bottom as on the left and top)
-            if preview then
-                T.tileFrame(ui, px - 2, py - 2, pw + 5, ph + 5, T.color.border, strength, 3)
-            else
-                ui:drawRectBorder(px - lo - 1, py - lo - 1, pw + lw + 2, ph + lw + 2, 0.55 * strength, edge.r, edge.g, edge.b)
-            end
-        end
+        KnoxGridView.drawRectGrid(ui, px, py, pw, ph, cs, strength, true, cellAlpha)
     end
 end
 
@@ -856,7 +871,8 @@ function KnoxGridView:updateLift()
     local now = getTimestampMs()
     local animOn = not T.animOn or T.animOn()
     local h = self.hovered
-    local hov = (animOn and h and not h.ghost and not KnoxDrag.isActive() and not (self.band and self.band.active)) and h.item or nil
+    local hov = (animOn and h and not h.ghost and not KnoxDrag.isActive()
+        and not KnoxSelect.band and not (self.band and self.band.active)) and h.item or nil
     if hov then
         local st = lifts[hov]
         if not st then
@@ -1117,7 +1133,7 @@ function KnoxGridView:drawTile(e, alpha)
     -- being found is a plate filling up (see KnoxSearch)
     if KnoxSearch and not e.ghost then
         local st, frac = KnoxSearch.stateOf(item)
-        if st == "current" then KnoxSearch.drawCurrent(self, x, y, pw, ph, frac) end
+        if st == "current" then KnoxSearch.drawCurrent(self, x, y, pw, ph, frac, 1, 3) end
         if st then return end
     end
     -- just come to this place: it drops into it from a little above, fading in
@@ -1164,25 +1180,26 @@ function KnoxGridView:drawTile(e, alpha)
     if hovered then self:drawRect(x, y, pw, ph, 0.06 * alpha, 1, 1, 1) end
     -- (the frame's colour, for the count's plate that goes on from it - the author 2026-11-13)
     local frameC = T.color.tileFrame
+    local contextTarget = not e.ghost and KnoxContextMenu and KnoxContextMenu.isTarget(item)
     if e.ghost and not e.from then
         -- being moved (the faded copy where it was): a sand frame, not faded with
         -- it, so the eye finds what is on its way (the author's wish, 2026-10-15).
         -- (`from`: a tile fading out where a thing has just gone - not this)
-        T.tileFrame(self, x, y, pw, ph, T.color.accent, 0.9)
+        T.tileFrame(self, x, y, pw, ph, T.color.accent, 0.9, 3)
         frameC = T.color.accent
-    elseif not e.ghost and KnoxContextMenu and (KnoxContextMenu.isTarget(item)
-            or (KnoxAlarmWindow and KnoxAlarmWindow.isOpen(item))) then
-        KnoxContextMenu.drawTarget(self, x, y, pw, ph)   -- its context menu (or alarm window) is open
+    elseif not e.ghost and KnoxContextMenu and (contextTarget or (KnoxAlarmWindow and KnoxAlarmWindow.isOpen(item))) then
+        KnoxContextMenu.drawTarget(self, x, y, pw, ph, contextTarget and 3 or 2)
     elseif KnoxSelect.isSelected(e) and not e.ghost then
-        T.border(self, x, y, pw, ph, T.color.accent, alpha)
-        T.border(self, x + 1, y + 1, pw - 2, ph - 2, T.color.accent, alpha)
+        T.tileFrame(self, x, y, pw, ph, T.color.accent, alpha, 3)
         frameC = T.color.accent
-    elseif not e.ghost and ((KnoxContainerWindow and KnoxContainerWindow.isOpen(item))
-            or (KnoxInspectWindow and KnoxInspectWindow.isOpen(item))
+    elseif not e.ghost and KnoxContainerWindow and KnoxContainerWindow.isOpen(item) then
+        T.tileFrame(self, x, y, pw, ph, T.color.accent, alpha, 3)
+        frameC = T.color.accent
+    elseif not e.ghost and ((KnoxInspectWindow and KnoxInspectWindow.isOpen(item))
             or (KnoxSplitDialog and KnoxSplitDialog.isOpen(item))
             or (KnoxFluidWindow and KnoxFluidWindow.isOpen(item))
             or (KnoxFluidInfo and KnoxFluidInfo.isOpen(item))) then
-        T.border(self, x, y, pw, ph, T.color.accent, alpha)   -- its bag, inspect, split or fluid window is open
+        T.border(self, x, y, pw, ph, T.color.accent, alpha)   -- its inspect, split or fluid window is open
         T.border(self, x + 1, y + 1, pw - 2, ph - 2, T.color.tileFrame, alpha)   -- (the fill stops 2 px in, as at any frame)
         frameC = T.color.accent
     elseif e.overflow then
@@ -1190,10 +1207,10 @@ function KnoxGridView:drawTile(e, alpha)
         frameC = T.color.bad
     elseif d.frozen then
         frameC = hovered and T.FROZEN_HOVER or T.FROZEN_FRAME
-        T.tileFrame(self, x, y, pw, ph, frameC, alpha)
+        T.tileFrame(self, x, y, pw, ph, frameC, alpha, hovered and 3 or 2)
     else
         frameC = hovered and T.color.tileHover or T.color.tileFrame
-        T.tileFrame(self, x, y, pw, ph, frameC, alpha)
+        T.tileFrame(self, x, y, pw, ph, frameC, alpha, hovered and 3 or 2)
     end
 
     -- icon: square, centered in the tile (no name: it is in the tooltip)
@@ -1311,7 +1328,9 @@ function KnoxGridView:drawTile(e, alpha)
         end
     -- fits the magazine, gun, rounds, part or flashlight under the mouse (KnoxLoad:
     -- the bright T.fits, fading in and out, 2026-10-30)
-    elseif not e.ghost and KnoxLoad and KnoxLoad.litA > 0 and KnoxLoad.shown[item] then T.fits(self, x, y, pw, ph, KnoxLoad.litA) end
+    elseif not e.ghost and KnoxLoad and KnoxLoad.litA > 0 and KnoxLoad.shown[item] then
+        T.fits(self, x, y, pw, ph, KnoxLoad.litA, 3)
+    end
     if not e.ghost then drawFlash(self, e, x, y, pw, ph) end
 
     -- an action using the item (eating, bandaging, reading...): fills up like a move
@@ -1355,7 +1374,7 @@ function KnoxGridView:drawNoRoomMask()
     local g = self:geo()
     if not g then
         local w, h = self:pxSize()
-        dim(-1, -1, w + 3, h + 3)
+        dim(-2, -2, w + 5, h + 5)
         return
     end
     local shape = L.shape
@@ -1452,7 +1471,7 @@ end
 local function calmNow(self)
     if not T.listsOn() or not knoxDrawTiles or (KnoxTestBench and KnoxTestBench.luaTiles) then return false end
     if KnoxDrag.entity or KnoxGridView.query() or (KnoxSearch and KnoxSearch.container) then return false end
-    if self.band and self.band.active then return false end
+    if KnoxSelect.band or (self.band and self.band.active) then return false end
     -- (no `next` in the game's Lua)
     for _ in pairs(KnoxGrid.useNow) do return false end
     local t = KnoxContextMenu and KnoxContextMenu.target
@@ -1479,11 +1498,11 @@ local function drawEntry(self, e, quietOk)
         -- cells an item is coming to: only a breathing frame, no item yet
         local rx, ry, rw, rh = self:tileRect(e)
         if rx then
-            T.target(self, rx, ry, rw, rh)
+            T.target(self, rx, ry, rw, rh, nil, nil, 3)
             -- several moves at once: this one's turn in a sand square
             local rec = KnoxGrid.pending[e.item]
             local turn = rec and KnoxGrid.orderOf(rec)
-            if turn then T.turnBadge(self, rx, ry, turn) end
+            if turn then T.turnBadge(self, rx + 1, ry + 1, turn) end
         end
     elseif e.ghost then
         self:drawTile(e, 0.4)
@@ -1536,6 +1555,55 @@ function KnoxGridView:drawZone(H, y)
     end
 end
 
+-- Pockets can end in a partial row. Trace the step around the usable cells,
+-- including the step back out if the grid has overflow rows (2026-12-11).
+local function drawPartialGrid(ui, W, H, cols, cs, limit, base)
+    local whole = math.floor(limit / cols)
+    local part = limit - whole * cols
+    local y, w = whole * cs, part * cs
+    local endY = base * cs
+    local fill = T.gridAlpha()
+    T.rect(ui, 0, 0, W, y, T.color.cell, fill)
+    T.rect(ui, 0, y, w, cs, T.color.cell, fill)
+    if endY < H then T.rect(ui, 0, endY, W, H - endY, T.color.cell, fill) end
+
+    local c, la = T.color.line, T.gridLineAlpha()
+    local lw = T.gridLine()
+    local lo = math.floor((lw - 1) / 2)
+    for i = 1, cols - 1 do
+        local x = i * cs - lo
+        local h = i < part and endY or y
+        if h > 0 then ui:drawRect(x, 0, lw, h, la, c.r, c.g, c.b) end
+        if endY < H then ui:drawRect(x, endY, lw, H - endY, la, c.r, c.g, c.b) end
+    end
+    for dy = cs, y - cs, cs do ui:drawRect(0, dy - lo, W, lw, la, c.r, c.g, c.b) end
+    if y > 0 then ui:drawRect(0, y - lo, w, lw, la, c.r, c.g, c.b) end
+    if endY < H then
+        ui:drawRect(0, endY - lo, w, lw, la, c.r, c.g, c.b)
+        for dy = endY + cs, H - cs, cs do ui:drawRect(0, dy - lo, W, lw, la, c.r, c.g, c.b) end
+    end
+
+    ui:drawRect(-2, -2, (y > 0 and W or w) + 5, 3, la, c.r, c.g, c.b)
+    ui:drawRect(-2, 1, 3, H - 1, la, c.r, c.g, c.b)
+    if y > 0 then
+        ui:drawRect(W, 1, 3, y - 1, la, c.r, c.g, c.b)
+        ui:drawRect(w, y, W - w + 3, 3, la, c.r, c.g, c.b)
+    end
+    local stepTop = y + (y > 0 and 3 or 1)
+    local stepEnd = endY < H and endY - 2 or endY
+    ui:drawRect(w, stepTop, 3, stepEnd - stepTop, la, c.r, c.g, c.b)
+    if endY < H then
+        ui:drawRect(w, endY - 2, W - w + 3, 3, la, c.r, c.g, c.b)
+        ui:drawRect(W, endY + 1, 3, H - endY - 1, la, c.r, c.g, c.b)
+    end
+    ui:drawRect(-2, H, (endY < H and W or w) + 5, 3, la, c.r, c.g, c.b)
+end
+
+local function drawDropRect(ui, x, y, w, h, color)
+    T.rect(ui, x, y, w, h, color, 0.22)
+    T.tileFrame(ui, x, y, w, h, color, 1, 3)
+end
+
 function KnoxGridView:renderGrid()
     local cs = T.cell
     local L = self.layout
@@ -1557,57 +1625,22 @@ function KnoxGridView:renderGrid()
     -- as the grid's size does: drawn once into a ready list, then by Java - stage 3)
     local CL = gridList(self, "cellsList")
     if not (CL and not easing and T.listDraw(self, CL, L.cols, rows, base, L.limit or false, L.shape or false)) then
-        local line = T.color.line
-        -- (the lines' thickness and strength are the player's: see KnoxTheme.LOOK)
-        local lw, la = T.gridLine(), T.gridLineAlpha()
-        local lo = math.floor((lw - 1) / 2)
-        local function vline(i, y0, y1) self:drawRect(i * cs - lo, y0, lw, y1 - y0 + 1, la, line.r, line.g, line.b) end
-        local function hline(j, x1) self:drawRect(0, j * cs - lo, x1 + 1, lw, la, line.r, line.g, line.b) end
         if g then
             -- a bag with compartments: each its own little grid in a frame, a gap
             -- between them (KnoxBagShapes); the rows of what doesn't fit under them all
             KnoxGridView.drawShape(self, 0, 0, L.shape, cs, nil, 1)
             if L.rows > base then
                 local ox, ow, oh = g.ovX, g.ovW, (L.rows - base) * cs
-                T.rect(self, ox, g.ovY, ow, oh, T.color.cell, T.gridAlpha())
-                for i = 0, L.shape.ovCols do self:drawRect(ox + i * cs - lo, g.ovY, lw, oh + 1, la, line.r, line.g, line.b) end
-                for j = 0, L.rows - base do self:drawRect(ox - lo, g.ovY + j * cs - lo, ow + lw, lw, la, line.r, line.g, line.b) end
+                KnoxGridView.drawRectGrid(self, ox, g.ovY, ow, oh, cs, 1)
                 KnoxGridView.drawOverflow(self, ox, g.ovY, ow, oh, 1)
             end
         elseif not L.limit then
-            T.rect(self, 0, 0, W, H, T.color.cell, T.gridAlpha())
-            local inset = self.previewOnly and 1 or 0
-            for i = inset, L.cols - inset do vline(i, 0, H) end
-            for j = inset, rows do
-                local y = j * cs
-                if (inset == 0 and y <= H) or y < H then hline(j, W) end
-            end
-            if self.previewOnly then
-                T.tileFrame(self, -2, -2, W + 5, H + 5, T.color.border, 1, 3)
-            elseif H % cs ~= 0 then
-                -- (no limit, easing: the bottom line goes with the height, between two rows)
-                self:drawRect(0, H - lo, W + 1, lw, la, line.r, line.g, line.b)
-            end
+            KnoxGridView.drawRectGrid(self, 0, 0, W, H, cs, 1)
         else
             -- the last row of the grid is not whole (the pockets: as many cells as
             -- the clothes give): `part` cells after `whole` rows; the rest of that
             -- row is no part of the grid and is left empty
-            local whole = math.floor(L.limit / L.cols)
-            local part = L.limit - whole * L.cols
-            local wholeH = whole * cs
-            T.rect(self, 0, 0, W, wholeH, T.color.cell, T.gridAlpha())
-            T.rect(self, 0, wholeH, part * cs, cs, T.color.cell, T.gridAlpha())
-            if L.rows > base then T.rect(self, 0, base * cs, W, (L.rows - base) * cs, T.color.cell, T.gridAlpha()) end
-            for i = 0, L.cols do
-                vline(i, 0, i <= part and wholeH + cs or wholeH)
-                if L.rows > base then vline(i, base * cs, H) end
-            end
-            for j = 0, whole do hline(j, W) end
-            if L.rows > base then
-                for j = base, L.rows do hline(j, W) end
-            else
-                hline(base, part * cs)
-            end
+            drawPartialGrid(self, W, H, L.cols, cs, L.limit, base)
         end
         -- overflow rows (items the grid had no room for): red tint, a red line on top
         if L.rows > base and not g then
@@ -1844,19 +1877,17 @@ function KnoxGridView:renderGrid()
             local hx, hy, hw, hh = self:blockRect(x0, y0, x1 - x0, y1 - y0)
             local p0, p1 = L:partAt(x0, y0), L:partAt(x1 - 1, y1 - 1)
             if hx and p0 and p0 == p1 then
-                self:drawRect(hx, hy, hw, hh, 0.22, c.r, c.g, c.b)
-                self:drawRectBorder(hx, hy, hw, hh, 1, c.r, c.g, c.b)
+                drawDropRect(self, hx, hy, hw, hh, c)
             else
                 for yy = y0, y1 - 1 do
                     for xx = x0, x1 - 1 do
                         local qx, qy, qw, qh = self:blockRect(xx, yy, 1, 1)
-                        if qx and (yy >= base or L:partAt(xx, yy)) then self:drawRect(qx, qy, qw, qh, 0.22, c.r, c.g, c.b) end
+                        if qx and (yy >= base or L:partAt(xx, yy)) then drawDropRect(self, qx, qy, qw, qh, c) end
                     end
                 end
             end
         elseif x1 > x0 and y1 > y0 then
-            self:drawRect(x0 * cs + 1, y0 * cs + 1, (x1 - x0) * cs - 1, (y1 - y0) * cs - 1, 0.22, c.r, c.g, c.b)
-            self:drawRectBorder(x0 * cs + 1, y0 * cs + 1, (x1 - x0) * cs - 1, (y1 - y0) * cs - 1, 1, c.r, c.g, c.b)
+            drawDropRect(self, x0 * cs + 1, y0 * cs + 1, (x1 - x0) * cs - 1, (y1 - y0) * cs - 1, c)
         end
         -- refused, and there are words for why: the plate by the held tile says it
         -- (KnoxDragLayer:drawReason), kept to the grid's sides
@@ -2103,7 +2134,7 @@ function KnoxDragLayer:render()
     local restX, restY = x, y
     x, y = x + sx, y + sy
     T.dragTile(ui, e.item, x, y, pw, ph, not e.part and e.draw or nil, 0.85)
-    T.border(ui, x, y, pw, ph, T.color.accent, 1)
+    T.tileFrame(ui, x, y, pw, ph, T.color.accent, 1, 3)
     local side = math.floor(math.min(pw, ph) * 0.72)
     ISInventoryItem.renderItemIcon(ui, e.item, x + math.floor((pw - side) / 2), y + math.floor((ph - side) / 2), 0.9, side, side)
     -- more selected tiles coming along
@@ -2207,7 +2238,7 @@ end
 function KnoxGridView:offerKinds()
     local e = self.hovered
     local ref = self.kindsRef
-    if not e or e.ghost or KnoxDrag.isActive() or (self.band and self.band.active)
+    if not e or e.ghost or KnoxDrag.isActive() or KnoxSelect.band or (self.band and self.band.active)
             or #KnoxGridView.kindsOf(e) < 2 then
         if ref and not KnoxSlotPicker.isOpenFor(ref) then self.kindsRef = nil end
         return
@@ -2401,7 +2432,8 @@ end
 function KnoxGridView:offerBattery()
     local e = self.hovered
     local ref = self.batteryRef
-    local b = e and not e.ghost and #e.items == 1 and not KnoxDrag.isActive() and not (self.band and self.band.active)
+    local b = e and not e.ghost and #e.items == 1 and not KnoxDrag.isActive()
+        and not KnoxSelect.band and not (self.band and self.band.active)
         and KnoxGridView.batteryOf(e.item)
     if not b then
         if ref and not KnoxSlotPicker.isOpenFor(ref) then self.batteryRef = nil end
@@ -2453,7 +2485,7 @@ end
 function KnoxGridView:offerLoad()
     if not KnoxLoad then return end
     local e = self.hovered
-    if not e or e.ghost or KnoxDrag.isActive() or (self.band and self.band.active) then return end
+    if not e or e.ghost or KnoxDrag.isActive() or KnoxSelect.band or (self.band and self.band.active) then return end
     -- (the mouse on a part's cell: the part, not the gun - nothing for the gun lights up, 2026-11-14)
     if self:partUnderMouse() then return end
     KnoxLoad.hover(e.item)
@@ -2470,7 +2502,7 @@ function KnoxGridView:offerLoad()
 end
 
 function KnoxGridView:updateTooltip()
-    if self.band and self.band.active then return end   -- drawing a selection frame
+    if KnoxSelect.band or (self.band and self.band.active) then return end   -- drawing a selection frame
     -- (a stack showing its kinds: each of them has its tooltip in the panel; till the
     -- key opens it, the stack's own tooltip with the key's hint - 2026-11-13)
     if self.hovered and self.kindsRef and self.kindsRef.item == self.hovered.item
@@ -2503,8 +2535,6 @@ function KnoxGridView:onMouseWheel(del)
 end
 
 -- Mouse ---------------------------------------------------------------------
-
-local function ctrlDown() return isKeyDown(Keyboard.KEY_LCONTROL) or isKeyDown(Keyboard.KEY_RCONTROL) end
 
 --- What a gesture on a tile does is the player's to set (KnoxControls): do the action.
 function KnoxGridView:doAction(id, e)
@@ -2541,12 +2571,13 @@ function KnoxGridView:onMouseDown(x, y)
     else
         -- on an empty cell: a click drops the selection, a drag draws a
         -- selection frame (as on the Windows desktop); with Ctrl it adds
-        local ctrl = ctrlDown()
-        if not ctrl then KnoxSelect.clear() end
-        local base = {}
-        for it in pairs(KnoxSelect.items) do base[it] = true end
-        self.band = {x0 = self:getMouseX(), y0 = self:getMouseY(), mx = getMouseX(), my = getMouseY(),
-                     base = base, active = false}
+        local screen = KnoxScreen and KnoxScreen.instance
+        if screen and screen.startSelectionBand and (self.parent == screen.inventory
+                or (screen.loot and self == screen.loot.view)) then
+            screen:startSelectionBand()
+        else
+            self.band = KnoxSelect.newBand(self:getMouseX(), self:getMouseY())
+        end
     end
     return true
 end
@@ -2574,6 +2605,12 @@ function KnoxGridView:updateBand()
     local y0, y1 = math.min(b.y0, b.y1), math.max(b.y0, b.y1)
     local sel = {}
     for it in pairs(b.base) do sel[it] = true end
+    self:addBandItems(sel, x0, y0, x1, y1)
+    KnoxSelect.items = sel
+end
+
+function KnoxGridView:addBandItems(sel, x0, y0, x1, y1)
+    if x0 >= x1 or y0 >= y1 then return end
     for _, e in ipairs(self.layout.placed) do
         -- (not what a search has not found yet: a frame over it took it along)
         if not e.ghost and not e.reserved and not (KnoxSearch and KnoxSearch.isHidden(e.item)) then
@@ -2583,17 +2620,24 @@ function KnoxGridView:updateBand()
             end
         end
     end
-    KnoxSelect.items = sel
+end
+
+function KnoxGridView.drawSelectionBand(ui, b, ox, oy)
+    if not b or not b.active or not b.x1 then return end
+    local x, y = math.min(b.x0, b.x1) - ox, math.min(b.y0, b.y1) - oy
+    local w, h = math.abs(b.x1 - b.x0), math.abs(b.y1 - b.y0)
+    if w <= 0 or h <= 0 then return end
+    local c = T.color.accent
+    ui:drawRect(x, y, w, h, 0.10, c.r, c.g, c.b)
+    if math.min(w, h) <= 6 then
+        T.rect(ui, x, y, w, h, c, 0.9)
+    else
+        T.tileFrame(ui, x, y, w, h, c, 0.9, 3)
+    end
 end
 
 function KnoxGridView:drawBand()
-    local b = self.band
-    if not b or not b.active or not b.x1 then return end
-    local x, y = math.min(b.x0, b.x1), math.min(b.y0, b.y1)
-    local w, h = math.abs(b.x1 - b.x0), math.abs(b.y1 - b.y0)
-    local c = T.color.accent
-    self:drawRect(x, y, w, h, 0.10, c.r, c.g, c.b)
-    self:drawRectBorder(x, y, w, h, 0.9, c.r, c.g, c.b)
+    KnoxGridView.drawSelectionBand(self, self.band, 0, 0)
 end
 
 function KnoxGridView:onMouseMove(dx, dy)

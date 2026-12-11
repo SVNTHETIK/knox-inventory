@@ -119,11 +119,10 @@ function K.isTarget(item)
 end
 
 --- Highlight of a menu's item: sand frame 2 px and a light sand tint.
-function K.drawTarget(ui, x, y, w, h)
+function K.drawTarget(ui, x, y, w, h, thickness)
     local c = T.color.accent
     ui:drawRect(x, y, w, h, 0.14, c.r, c.g, c.b)
-    T.border(ui, x, y, w, h, c)
-    T.border(ui, x + 1, y + 1, w - 2, h - 2, c)
+    T.tileFrame(ui, x, y, w, h, c, 1, thickness)
 end
 
 -- A titled menu ----------------------------------------------------------------------

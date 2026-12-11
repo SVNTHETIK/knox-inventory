@@ -3,7 +3,7 @@
 --
 -- A slot is a zone of the body, and everything worn there is layered in it
 -- (a jacket over a sweater over a T-shirt): the outermost layer shows, the
--- mouse wheel or the arrows at its bottom go through the others.
+-- mouse wheel goes through the others, with a segment for each layer.
 --
 -- Body locations are compared by a normalized name ("FULL_HAT", "base:fullhat"
 -- and "FullHat" all become "fullhat"), so it works whatever the game's
@@ -20,11 +20,12 @@ require "Knox/KnoxTooltip"
 local T = KnoxTheme
 local DRAG_START_PX = 5
 local DOUBLE_CLICK_MS = 350
-local BACK_ICON = "media/ui/knoxsettings/back_slung_v2.png"
-local BOTH_HANDS_ICON = "media/ui/knoxsettings/hands_pair.png"
 
 KnoxEquip = KnoxEquip or {}
 local E = KnoxEquip
+E.SLOT_FRAME = 3
+local SLOT_LABEL_X = 7
+local SLOT_TEXT_Y = 4
 
 E.norm = KnoxFootprint.norm   -- (one way to name a body location: the pockets and sizes use it too)
 
@@ -147,7 +148,7 @@ end
 --  * hovering a piece of clothing that isn't worn: the slot it would be worn in;
 --  * a queued action that puts something on, attaches it or takes it in hand
 --    (also the game's own, started from a context menu).
--- Slot ids: "wear:<slot>", "hand1", "hand2", "quick:<hotbar index>".
+-- Slot ids: "wear:<slot>", "hand1", "hand2", "hands", "quick:<hotbar index>".
 
 E.hint = {}      -- id -> true, this frame
 E.arriving = {}  -- id -> true, targets of queued actions
@@ -194,19 +195,23 @@ local function addWearTargets(set, items, player, replace)
 end
 
 --- Hotbar slots `item` can be attached to (a bat: the back; a hammer: the belt).
-local function addAttachTargets(set, item, player, replace)
-    if not item:getAttachmentType() or (item:getAttachedSlot() and item:getAttachedSlot() > -1) then return end
+local function addAttachTargets(set, item, player, replace, attached)
+    if not item:getAttachmentType() then return end
     local hb = getPlayerHotbar(player:getPlayerNum())
     if not hb then return end
-    local found = {}
+    local from = attached and hb.availableSlot[attached]
+    if attached and not from then return end
+    local count, last = 0, nil
     for i, slot in ipairs(hb.availableSlot) do
-        if hb:canBeAttached(slot, item) then
+        local here = hb.attachedItems[i]
+        -- Between quick slots it is a swap: an occupied target must fit back in the source.
+        if i ~= attached and hb:canBeAttached(slot, item) and (not from or not here or hb:canBeAttached(from, here)) then
             add(set, "quick:" .. i)
-            table.insert(found, i)
+            count, last = count + 1, here
         end
     end
     -- one place only: what hangs there now is taken off
-    if #found == 1 and hb.attachedItems[found[1]] then replace[hb.attachedItems[found[1]]] = true end
+    if not from and count == 1 and last then replace[last] = true end
 end
 
 --- Is this item for the hands: a weapon or tool? (Bags carried by the handle
@@ -220,11 +225,16 @@ function E.holdable(item)
     return HAND_CATEGORIES[item:getDisplayCategory() or ""] == true
 end
 
---- The hands such an item would go to: the right one, both for a two-handed one.
-local function addHandTargets(set, item, player)
-    if not E.holdable(item) or KnoxGrid.isEquippedNow(item, player) then return end
-    add(set, "hand1")
-    if item:isTwoHandWeapon() then add(set, "hand2") end
+--- Match the game's distinction between weapons that benefit from or require both hands.
+local function addHandTargets(set, item, primary, secondary)
+    local both = primary and secondary
+    if item:isRequiresEquippedBothHands() then
+        if not both then add(set, "hands") end
+        return
+    end
+    if not primary or both then add(set, "hand1") end
+    if not secondary or both then add(set, "hand2") end
+    if not both then add(set, "hands") end
 end
 
 local function targetItems()
@@ -251,24 +261,25 @@ local function hintsOf(option, menu, set, player, replace)
     elseif f == ISInventoryPaneContextMenu.OnSecondWeapon then
         add(set, "hand2")
     elseif f == ISInventoryPaneContextMenu.OnTwoHandsEquip then
-        add(set, "hand1")
-        add(set, "hand2")
+        add(set, "hands")
     end
 end
 
 --- Where a queued action puts its item.
-local function targetOfAction(a, set)
+local function targetOfAction(a, set, player)
     local t = a.Type
     if t == "ISAttachItemHotbar" then
         add(set, "quick:" .. tostring(a.slotIndex))
     elseif t == "ISWearClothing" and a.item then
         add(set, E.wearTarget(a.item))
     elseif t == "ISEquipWeaponAction" then
-        if a.twoHands then
-            add(set, "hand1")
-            add(set, "hand2")
-        else
-            add(set, a.primary and "hand1" or "hand2")
+        add(set, a.twoHands and "hands" or (a.primary and "hand1" or "hand2"))
+    elseif t == "ISUnequipAction" and a.fromHotbar and a.item and a.reason ~= "drop" and a.reason ~= "place" then
+        local item = a.item
+        if item == player:getPrimaryHandItem() or item == player:getSecondaryHandItem() then
+            local index = item:getAttachedSlot()
+            local hb = getPlayerHotbar(player:getPlayerNum())
+            if hb and index and hb.attachedItems[index] == item then add(set, "quick:" .. index) end
         end
     end
 end
@@ -282,15 +293,26 @@ function E.updateHints(player)
     end
     -- the item under the mouse, or the one being dragged: where it would go
     local item = KnoxTooltip.lastHover
-    if KnoxDrag.isActive() and not KnoxDrag.entity.fromBody then item = KnoxDrag.entity.item end
+    if KnoxDrag.isActive() then item = KnoxDrag.entity.item end
+    E.handHintMode = nil
     if item then
         addWearTargets(hint, {item}, player, replace)
-        addAttachTargets(hint, item, player, replace)
-        addHandTargets(hint, item, player)
+        local primary = item == player:getPrimaryHandItem()
+        local secondary = item == player:getSecondaryHandItem()
+        local slot = item:getAttachedSlot()
+        local attached = slot and slot > -1 and slot or nil
+        -- A worn item is not a hand or hotbar source. Held and attached items can move between slots.
+        if primary or secondary or attached or not KnoxGrid.isEquippedNow(item, player) then
+            addAttachTargets(hint, item, player, replace, attached)
+            if E.holdable(item) then
+                E.handHintMode = (item:isTwoHandWeapon() or item:isRequiresEquippedBothHands()) and "both" or "single"
+                addHandTargets(hint, item, primary, secondary)
+            end
+        end
     end
     local queues = ISTimedActionQueue.queues
     local q = queues and queues[player] and queues[player].queue
-    for _, a in ipairs(q or {}) do targetOfAction(a, arriving) end
+    for _, a in ipairs(q or {}) do targetOfAction(a, arriving, player) end
     E.hint, E.arriving, E.replace = hint, arriving, replace
 end
 
@@ -305,6 +327,18 @@ end
 --- Should slot `id` show the breathing frame?
 function E.isHinted(id)
     return E.hint[id] == true or E.arriving[id] == true
+end
+
+local mutedHint = {}
+
+-- The preferred equipment slot keeps its original color; other targets are quieter.
+local function slotHintColor(id, color)
+    local mode = E.handHintMode
+    if not mode or (mode == "single" and id == "hand1") or (mode == "both" and id == "hands") then
+        return color
+    end
+    if color == T.color.accent then return T.color.secondarySlotHint end
+    return T.mixInto(mutedHint, color, T.color.secondarySlotHint, 0.70)
 end
 
 -- Picking an item for an empty slot ---------------------------------------------
@@ -413,7 +447,7 @@ function KnoxEquipSlot:items()
     return item and {item} or {}
 end
 
---- Is this thing held in both hands? (then the hands show it faint, the both hands' slot whole)
+--- Is this thing held in both hands? Only the shared slot shows it.
 local function inBoth(player, item)
     return item ~= nil and item == player:getPrimaryHandItem() and item == player:getSecondaryHandItem()
 end
@@ -437,16 +471,19 @@ function KnoxEquipSlot:accepts(item)
         return E.holdable(item)
     end
     if self.kind == "hand" then
+        if item:isRequiresEquippedBothHands() then return false end
         local player = self:player()
+        local e = KnoxDrag.entity
+        if e.fromBody and e.slotId == "hands" then return inBoth(player, item) end
         -- (from the body: off the hotbar, or out of the other hand - the author, 2026-10-29)
-        if KnoxDrag.entity.fromBody and not (item:getAttachedSlot() and item:getAttachedSlot() > -1)
+        if e.fromBody and not (item:getAttachedSlot() and item:getAttachedSlot() > -1)
                 and not self:fromOtherHand() then
             return false
         end
         -- (held in both hands - a big thing: it stays as it is)
         if self:fromOtherHand() and player:getPrimaryHandItem() == player:getSecondaryHandItem() then return false end
         if self.arg then return player:getPrimaryHandItem() ~= item end
-        return player:getSecondaryHandItem() ~= item and not item:isTwoHandWeapon()
+        return player:getSecondaryHandItem() ~= item
     end
     if KnoxDrag.entity.fromBody then return false end
     local loc = E.wearLoc(item)
@@ -485,7 +522,7 @@ end
 function E.equipHand(player, item, primary, source)
     local playerNum = player:getPlayerNum()
     KnoxGrid.track(player, {item}, source, {kind = "slot", id = primary and "hand1" or "hand2"}, function()
-        ISInventoryPaneContextMenu.equipWeapon(item, primary, primary and item:isTwoHandWeapon(), playerNum)
+        ISInventoryPaneContextMenu.equipWeapon(item, primary, false, playerNum)
     end)
 end
 
@@ -497,14 +534,13 @@ function E.equipBoth(player, item, source)
     end)
 end
 
---- An item from the other hand into this one; what this hand holds goes to the
---- other hand (a two-handed one only into the bag: one hand can't hold it).
+--- Swap two items between hands. A weapon requiring both cannot go into one hand.
 --- (the author, 2026-10-29: "can't move from the left hand straight to the right")
 function KnoxEquipSlot:swapHands(item, source)
     local player, primary = self:player(), self.arg
     local playerNum = player:getPlayerNum()
     local here = primary and player:getPrimaryHandItem() or player:getSecondaryHandItem()
-    if here == item or (here and here:isTwoHandWeapon()) then here = nil end
+    if here == item or (here and here:isRequiresEquippedBothHands()) then here = nil end
     KnoxGrid.track(player, {item}, source, {kind = "slot", id = self:targetId()}, function()
         ISInventoryPaneContextMenu.equipWeapon(item, primary, false, playerNum)
         if here then ISInventoryPaneContextMenu.equipWeapon(here, not primary, false, playerNum) end
@@ -558,28 +594,26 @@ function KnoxEquipSlot:stepLayer(d)
     getSoundManager():playUISound("UISelectListItem")
 end
 
---- The arrows at the bottom corners (shown with 2+ layers): {x, y, w, h}.
-function KnoxEquipSlot:arrowRects()
-    local w, h = self:getWidth(), self:getHeight()
-    local s = math.max(14, math.floor(math.min(w, h) / 5))
-    local y = h - s - 3   -- (3 px from the edges all round - the author 2026-11-13; was 8 below)
-    return {3, y, s, s}, {w - s - 3, y, s, s}
-end
+local LAYER_STRIP_INSET = 12
+local LAYER_STRIP_H = 3
+local LAYER_PAGE_SIZE = 8
 
--- (centred in the frame's inside - the author 2026-11-13: "стрелочки не отцентрованы и стоят
--- криво"; the critic measured 1 px low and right: the 2x2 dots grow from their top-left
--- corner. The same dots and size; an odd spare pixel goes to the open side, the arrows mirrored)
-local function chevron(ui, r, dir, c)
-    local k = math.max(2, math.floor(r[3] / 4))
-    local iw, ih = r[3] - 2, r[4] - 2                 -- inside T.border's 1 px frame
-    local rx, ry = iw - (k + 2), ih - (2 * k + 2)     -- free room around the dots
-    local tip = math.floor(rx / 2)
-    local x0 = r[1] + 1 + (dir < 0 and tip or rx - tip)
-    local y0 = r[2] + 1 + math.floor(ry / 2)
-    for i = 0, k do
-        local x = dir < 0 and (x0 + k - i) or (x0 + i)
-        ui:drawRect(x, y0 + i, 2, 2, 1, c.r, c.g, c.b)
-        ui:drawRect(x, y0 + 2 * k - i, 2, 2, 1, c.r, c.g, c.b)
+-- The author chose one segment per layer, without a counter (2026-12-11).
+local function drawLayerStrip(ui, w, h, count, selected)
+    local inset = LAYER_STRIP_INSET
+    local width = w - inset * 2
+    local y = h - inset
+    if width <= 0 or y < E.SLOT_FRAME then return end
+    local pageSize = math.min(count, LAYER_PAGE_SIZE, width)
+    local pageStart = math.floor((selected - 1) / pageSize) * pageSize
+    local gaps = pageSize - 1
+    local gap = math.min(4, math.floor((width - pageSize) / math.max(1, gaps)))
+    local available = width - gap * gaps
+    for i = 1, math.min(pageSize, count - pageStart) do
+        local left = math.floor((i - 1) * available / pageSize)
+        local right = math.floor(i * available / pageSize)
+        T.rect(ui, inset + left + (i - 1) * gap, y, right - left, LAYER_STRIP_H,
+            pageStart + i == selected and T.color.accent or T.color.tileFrame)
     end
 end
 
@@ -597,8 +631,19 @@ local function meterFrac(slot, item)
     return T.levelOf(slot, item)
 end
 
+-- The same outer thickness for empty, filled and fading equipment slots (2026-12-11).
+function E.drawSlotFrame(ui, w, h, edge, leaving)
+    if leaving then edge = T.color.accent end
+    local alpha = leaving and 0.9 or 1
+    if math.min(w, h) <= E.SLOT_FRAME * 2 then
+        T.rect(ui, 0, 0, w, h, edge, alpha)
+    else
+        T.tileFrame(ui, 0, 0, w, h, edge, alpha, E.SLOT_FRAME)
+    end
+end
+
 --- The slot's own look: its cell, the item, its condition, the name, the layers.
-local function drawSlotBody(self, w, h, items, idx, item, alpha, cat, hl, over, dy, da, frac, leaving)
+local function drawSlotBody(self, w, h, items, idx, item, alpha, cat, hl, dy, da, frac, leaving)
     T.rect(self, 0, 0, w, h, T.color.cell, T.slotAlpha())
     if cat then T.tileFill(self, 0, 0, w, h, frac, cat, alpha) end
     if hl then self:drawRect(0, 0, w, h, 0.06, 1, 1, 1) end
@@ -622,32 +667,11 @@ local function drawSlotBody(self, w, h, items, idx, item, alpha, cat, hl, over, 
             KnoxGridView.slotParts(self, self.partsD, item, 0, dy, w, h, alpha * da)
         end
     end
-    if self.emptyIcon and not item then
-        local size = math.floor(math.min(w, h - T.fontH(T.fontCaps)) * 0.80)
-        -- Match the 97 px silhouette of a single hand to each 65 px silhouette in the pair (2026-12-11).
-        if self.kind == "both" then size = math.min(w, math.floor(size * 97 / 65 + 0.5)) end
-        local c = T.color.tileEdge
-        self:drawTextureScaledAspect(self.emptyIcon, math.floor((w-size)/2), math.floor((h-size)/2), size, size, 1, c.r, c.g, c.b)
+    if self.label and self.kind == "wear" then
+        local room = w - SLOT_LABEL_X - 3
+        T.text(self, T.fit(T.upper(self.label), T.fontTile, room), SLOT_LABEL_X, SLOT_TEXT_Y, T.color.dim, T.fontTile, item and 1 or 0.8)
     end
-    if self.label and not self.emptyIcon then
-        -- the name leaves room for the layer counter ("1/2") in the corner
-        local room = w - 8
-        if #items > 1 and not leaving then room = room - T.measure(T.fontTile, idx .. "/" .. #items) - 6 end
-        T.text(self, T.fit(T.upper(self.label), T.fontTile, room), 5, 2, T.color.dim, T.fontTile, item and 1 or 0.8)
-    end
-    -- several layers: "2/3" in the top-right corner, arrows at the bottom
-    if #items > 1 and not leaving then
-        T.outlinedRight(self, idx .. "/" .. #items, w - 4, 2, T.color.bright)
-        local l, r = self:arrowRects()
-        local mx, my = self:getMouseX(), self:getMouseY()
-        for _, a in ipairs({{l, -1}, {r, 1}}) do
-            local rect = a[1]
-            local hot = over and T.inRect(mx, my, rect)
-            T.rect(self, rect[1], rect[2], rect[3], rect[4], T.color.window, 0.75)
-            T.border(self, rect[1], rect[2], rect[3], rect[4], hot and T.color.accent or T.color.tileFrame)
-            chevron(self, rect, a[2], hot and T.color.accent or T.color.text)
-        end
-    end
+    if #items > 1 and not leaving then drawLayerStrip(self, w, h, #items, idx) end
 end
 
 function KnoxEquipSlot:render()
@@ -663,17 +687,18 @@ function KnoxEquipSlot:render()
     if leaving then
         item, alpha = leaving, 0.4
     elseif self.kind == "hand" and inBoth(player, item) then
-        -- held in both hands: faint in each hand, whole in the both hands' slot (the author 2026-11-14)
-        twoHandGhost, alpha = true, 0.3
+        -- The shared slot owns the item's picture (the author, 2026-12-11).
+        twoHandGhost = true
     elseif item and KnoxDrag.entity and KnoxDrag.entity.item == item then
         dragged, alpha = true, 0.3          -- being dragged out: faded, as a tile in a bag (the author 2026-11-14)
     end
-    local live = item and not leaving
+    local shownItem = not twoHandGhost and item
+    local live = shownItem and not leaving
     local dragging = KnoxDrag.isActive()
     local dy, da = 0, 1
-    if item then dy, da = T.settleIn(self, live and item or nil) end   -- just put here: it settles in
-    local frac = meterFrac(self, item)
-    local cat = item and not twoHandGhost and T.category[T.categoryOf(item)] or false
+    if shownItem then dy, da = T.settleIn(self, live and item or nil) end   -- just put here: it settles in
+    local frac = meterFrac(self, shownItem)
+    local cat = shownItem and T.category[T.categoryOf(item)] or false
     local open = not dragging and not leaving and not twoHandGhost and KnoxSlotPicker.isOpenFor(self)
     local windowOpen = live and ((KnoxInspectWindow and KnoxInspectWindow.isOpen(item))
         or (KnoxFluidWindow and KnoxFluidWindow.isOpen(item)))
@@ -689,7 +714,8 @@ function KnoxEquipSlot:render()
             L = slotLists[key] or T.newList()
             slotLists[key], self.readyList = L, L
         end
-        local layers = (#items > 1 and not leaving) and idx * 100 + #items or 0
+        local count = #items
+        local layers = (count > 1 and not leaving) and count * (count - 1) / 2 + idx or 0
         local flags = (leaving and 1 or 0) + (twoHandGhost and 2 or 0) + (windowOpen and 4 or 0) + (dragged and 8 or 0)
         -- (a gun's part put on or taken off: drawn anew - the cells stayed as they were, the
         -- author 2026-11-14)
@@ -697,7 +723,22 @@ function KnoxEquipSlot:render()
         if T.listDraw(self, L, item or false, w * 10000 + h, flags, dy, da, T.levelKey(item, h, frac), layers, cat) then L = false end
     end
     if L ~= false then
-        drawSlotBody(self, w, h, items, idx, item, alpha, cat, over and not dragging and live, over, dy, da, frac, leaving)
+        drawSlotBody(self, w, h, items, idx, shownItem, alpha, cat, over and not dragging and live, dy, da, frac, leaving)
+        if twoHandGhost then
+            -- Mark a hand occupied by the shared slot without repeating the item icon.
+            local inset = E.SLOT_FRAME
+            local iw, ih = w - inset * 2, h - inset * 2
+            if iw > 0 and ih > 0 then
+                local c = T.color.tileEdge
+                local hatch = knoxHatchStripes and knoxHatchStripes(iw, ih, 12, 2)
+                if hatch then
+                    self:drawTextureScaled(hatch, inset, inset, iw, ih, 0.62, c.r, c.g, c.b)
+                else
+                    T.rect(self, inset, inset, iw, ih, c, 0.22)
+                end
+            end
+        end
+        local showOffer = false
         -- under the mouse: the quick pick panel with the carried items that fit
         -- (an empty slot also shows their number and breathes in sand when some do)
         if not dragging and not leaving and not twoHandGhost then
@@ -706,44 +747,49 @@ function KnoxEquipSlot:render()
                 local cands = self:candidates()
                 if over and not item then E.drawAvailable(self, w, h, #cands, false) end
                 if #cands > 0 then
-                    if not item then T.target(self, 0, 0, w, h) end
+                    showOffer = not item
                     if over then KnoxSlotPicker.want(self, self.label, cands, self:pickFn()) end
                 end
             end
         end
 
-        -- drag feedback
-        local edge = (over and not dragging and live) and T.color.tileHover
-            or (live and T.color.tileFrame or T.color.tileEdge)
+        -- Empty slots have the same hover frame as the back slot (2026-12-11).
+        local edge = live and T.color.tileFrame or T.color.tileEdge
         if dragging and over then
             local ok = self:accepts(KnoxDrag.entity.item)
                 or (#KnoxDrag.extras == 0 and KnoxDrag.partFits(KnoxDrag.entity.item, self:liveItem(), self:player()))
                 or (#KnoxDrag.extras == 0 and KnoxDrag.ammoFor(KnoxDrag.entity.item, self:liveItem()) ~= nil)
-            local c = ok and T.color.ok or T.color.bad
+            local c = ok and T.color.slotDropOk or T.color.bad
             self:drawRect(0, 0, w, h, 0.22, c.r, c.g, c.b)
             edge = c
+        elseif over then
+            edge = live and T.color.tileHover or T.color.hoverEdge
         end
         if windowOpen then
             edge = T.color.accent   -- a window about it is open (inspect, pouring)
         end
-        if live then T.tileFrame(self, 0, 0, w, h, edge) else T.border(self, 0, 0, w, h, edge) end
-        if leaving then T.border(self, 1, 1, w - 2, h - 2, T.color.tileFrame, alpha) end   -- (the fill stops 2 px in)
+        E.drawSlotFrame(self, w, h, edge, leaving)
+        if showOffer then T.target(self, 0, 0, w, h, nil, nil, E.SLOT_FRAME) end
         if L then T.listEnd(L) end
     end
     -- what the hinted move would take off: red frame
-    if not leaving and E.isReplaced(items) then T.replaceMark(self, 0, 0, w, h) end
+    local id = self:targetId()
+    if not leaving and E.isReplaced(items) then
+        T.replaceMark(self, 0, 0, w, h, E.SLOT_FRAME, slotHintColor(id, T.color.bad))
+    end
     if live and KnoxContextMenu and KnoxContextMenu.isTarget(item) then
-        KnoxContextMenu.drawTarget(self, 0, 0, w, h)   -- its context menu is open
+        KnoxContextMenu.drawTarget(self, 0, 0, w, h, E.SLOT_FRAME)   -- its context menu is open
     end
     if progress then T.progress(self, 0, 0, w, h, progress) end
     -- fits the thing under the mouse (rounds for a gun in hand or on the back - the author 2026-11-14)
     if live and not twoHandGhost and KnoxLoad and KnoxLoad.litA > 0 and KnoxLoad.shown[item] then
-        T.fits(self, 0, 0, w, h, KnoxLoad.litA)
+        T.fits(self, 0, 0, w, h, KnoxLoad.litA, E.SLOT_FRAME)
     end
     local use = live and KnoxGrid.useOf(items)
-    if use then T.inUse(self, 0, 0, w, h, use) end
-    if KnoxGrid.arrivingSlot(self.panel.pendingNow, self:targetId()) or E.isHinted(self:targetId()) then
-        T.target(self, 0, 0, w, h)
+    if use then T.inUse(self, 0, 0, w, h, use, E.SLOT_FRAME) end
+    if KnoxGrid.arrivingSlot(self.panel.pendingNow, id) or E.isHinted(id) then
+        local color = E.hint[id] and slotHintColor(id, T.color.accent)
+        T.target(self, 0, 0, w, h, color, nil, E.SLOT_FRAME)
     end
 
     -- (the mouse on a part's cell: that part's tooltip, nothing for the gun lit - as on a tile,
@@ -772,14 +818,6 @@ function KnoxEquipSlot:liveItem()
     return item
 end
 
-function KnoxEquipSlot:arrowAt(x, y)
-    if #self:contents() < 2 then return nil end
-    local l, r = self:arrowRects()
-    if T.inRect(x, y, l) then return -1 end
-    if T.inRect(x, y, r) then return 1 end
-    return nil
-end
-
 --- The part under the mouse on the gun shown here, or nil.
 function KnoxEquipSlot:partUnderMouse()
     local gun = self:liveItem()
@@ -793,11 +831,6 @@ function KnoxEquipSlot:onMouseDown(x, y)
     local part = self:partUnderMouse()
     if part and KnoxControls.mods() == "" then
         self.pressPart = part
-        return true
-    end
-    local arrow = self:arrowAt(x, y)
-    if arrow then
-        self.press = {arrow = arrow}
         return true
     end
     self.press = {item = self:liveItem(), x = getMouseX(), y = getMouseY()}
@@ -841,9 +874,8 @@ function KnoxEquipSlot:candidates()
     elseif self.kind == "both" then
         return E.candidates(self, player, function(it) return E.holdable(it) end)
     elseif self.kind == "hand" then
-        local primary = self.arg
         return E.candidates(self, player, function(it)
-            return E.holdable(it) and (primary or not (instanceof(it, "HandWeapon") and it:isTwoHandWeapon()))
+            return E.holdable(it) and not it:isRequiresEquippedBothHands()
         end)
     end
     return {}
@@ -899,10 +931,6 @@ function KnoxEquipSlot:onMouseUp(x, y)
     local p = self.press
     self.press = nil
     if not p then return true end
-    if p.arrow then
-        if self:arrowAt(x, y) == p.arrow then self:stepLayer(p.arrow) end
-        return true
-    end
     local now = getTimestampMs()
     if p.item and now - self.lastClickMs < DOUBLE_CLICK_MS then
         self.lastClickMs = 0
@@ -1039,33 +1067,16 @@ function KnoxEquipmentPanel:createChildren()
     back:setY(hy)
     back:setWidth(full)
     back:setHeight(topH)
-    back.emptyIcon = getTexture(BACK_ICON)
-    back.emptyIconScale = 0.84
     self:addChild(back)
     self.backSlot = back
-    local left = addSlot(self, KnoxEquipSlot:new(self, "hand", false, getText("IGUI_Knox_Slot_secondary")), pad, by, handW, handH)
-    local right = addSlot(self, KnoxEquipSlot:new(self, "hand", true, getText("IGUI_Knox_Slot_primary")), pad + full - handW, by, handW, handH)
-    local both = addSlot(self, KnoxEquipSlot:new(self, "both", nil, getText("IGUI_Knox_Slot_both")),
+    addSlot(self, KnoxEquipSlot:new(self, "hand", false, getText("IGUI_Knox_Slot_secondary")), pad, by, handW, handH)
+    addSlot(self, KnoxEquipSlot:new(self, "hand", true, getText("IGUI_Knox_Slot_primary")), pad + full - handW, by, handW, handH)
+    addSlot(self, KnoxEquipSlot:new(self, "both", nil, getText("IGUI_Knox_Slot_both")),
         pad + handW + g, by, full - 2 * (handW + g), handH)
-    left.emptyIcon = getTexture("media/ui/knoxsettings/hand_view_left.png")
-    right.emptyIcon = getTexture("media/ui/knoxsettings/hand_view_right.png")
-    both.emptyIcon = getTexture(BOTH_HANDS_ICON)
 end
 
 function E.knoxHotReload()
-    local screen = KnoxScreen and KnoxScreen.instance
-    local equipment = screen and screen.equipment
-    if not equipment then return end
-    if equipment.backSlot then
-        equipment.backSlot.emptyIcon = getTexture(BACK_ICON)
-        equipment.backSlot.emptyIconScale = 0.84
-    end
-    for _, slot in ipairs(equipment.slots) do
-        if slot.kind == "both" then
-            slot.emptyIcon = getTexture(BOTH_HANDS_ICON)
-            return
-        end
-    end
+    T.listEpoch = T.listEpoch + 1
 end
 
 -- The character model: with the Java part it repeats the character's pose
@@ -1155,7 +1166,7 @@ function KnoxEquipmentPanel:prerender()
 
         -- model box frame
         T.rect(self, b.x, b.y, b.w, b.h, T.color.cell, T.modelAlpha())
-        T.border(self, b.x, b.y, b.w, b.h, T.color.border)
+        T.tileFrame(self, b.x, b.y, b.w, b.h, T.color.tileEdge, 1, E.SLOT_FRAME)
         T.listEnd(L)
     end
 end
