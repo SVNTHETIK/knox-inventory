@@ -1714,14 +1714,15 @@ end
 
 --- Button as in the mockup: dark plate, grey frame, caption in capitals;
 --- sand frame on hover; `primary` = sand plate with dark caption.
---- r = {x, y, w, h}; opts = {hover, primary, disabled, active, font, framePx}
+--- r = {x, y, w, h}; opts = {hover, primary, primaryColor, disabled, active, font, framePx}
 function T.button(ui, r, text, opts)
     opts = opts or {}
     local font = opts.font or T.fontCaps
     local primary, hover, disabled = opts.primary, opts.hover and not opts.disabled, opts.disabled
-    T.rect(ui, r[1], r[2], r[3], r[4], primary and T.color.accent or T.color.buttonBg)
+    local primaryColor = opts.primaryColor or T.color.accent
+    T.rect(ui, r[1], r[2], r[3], r[4], primary and primaryColor or T.color.buttonBg)
     local edge = (hover or opts.active) and T.color.accent or T.color.tileEdge
-    if primary then edge = T.color.accent end
+    if primary then edge = primaryColor end
     if primary and hover then
         -- the sand plate lights up, with a bright frame inside
         ui:drawRect(r[1], r[2], r[3], r[4], 0.28, 1, 1, 1)

@@ -291,6 +291,13 @@ function P:layout()
     if self.load then countW = math.max(countW, P.loadWords().width, T.measure(T.fontCaps, self.load.widest or "")) end
     local titleW = T.measure(T.fontCaps, T.upper(self.title)) + countW + pad * 3
     local w = math.max(bodyW, titleW)
+    self.tileX = pad
+    if not self.battery and not self.load then
+        -- A long title can make the panel wider than the tiles. Match parity
+        -- so the grid has the same whole-pixel gap on both sides.
+        w = w + (w - bodyW) % 2
+        self.tileX = pad + (w - bodyW) / 2
+    end
     local h = self.headH + pad + self.rows * cs + (self.rows - 1) * gap + pad
     self:setWidth(w)
     self:setHeight(h)
@@ -326,7 +333,7 @@ end
 --- The number of the tile at mx,my, or nil.
 function P:indexAt(mx, my)
     local cs, gap, pad = self.cs, self.gap, self.pad
-    local lx, ly = mx - pad, my - self.headH - pad
+    local lx, ly = mx - (self.tileX or pad), my - self.headH - pad
     if lx < 0 or ly < 0 then return nil end
     if self.battery or self.load then
         -- 1: the one in it; k + 1: the character's k-th (not the "+N" cell)
@@ -369,16 +376,19 @@ function P:prerender()
     self:drawRect(ox + 4, oy + 6, w, h, 0.45 * a, 0, 0, 0)
     T.rect(self, ox, oy, w, h, T.color.window, a)
     T.rect(self, ox, oy, w, self.headH, T.color.header, a)
-    T.rect(self, ox, oy + self.headH, w, self.load and LOAD_FRAME or 1, T.color.border, a)
-    if self.load then
-        T.tileFrame(self, ox, oy, w, h, T.color.accent, a, LOAD_FRAME)
-    else
+    local frame = self.battery and 1 or 3
+    T.rect(self, ox, oy + self.headH, w, frame, T.color.border, a)
+    if self.battery then
         T.border(self, ox, oy, w, h, T.color.accent, a)
+    else
+        T.tileFrame(self, ox, oy, w, h, T.color.accent, a, frame)
     end
     -- the title and the count on one line, in the middle of the header by their
     -- pixels (by the fonts' line heights the caps sat high and the number low -
     -- the author, 2026-10-19: "В СТОПКЕ 2" crooked)
-    T.inkLeft(self, T.upper(self.title), ox + pad, oy, self.headH, T.color.text, T.fontCaps, a)
+    local inset = self.battery and 0 or frame
+    local textY, textH = oy + inset, self.headH - inset
+    T.inkLeft(self, T.upper(self.title), ox + pad, textY, textH, T.color.text, T.fontCaps, a)
     local count = tostring(self.total or #self.items)
     local over = not self.closeMs and self:isMouseOver()
     -- (the quick items' key pressed again, the mouse on the panel: the tooltip
@@ -394,7 +404,7 @@ function P:prerender()
     if hint then count = hint
     elseif self.load and self.load.jam then count, cc = P.loadWords().jam, T.color.badText end   -- (jammed: in red)
     local cw = T.measure(T.fontCaps, count)
-    local _, cy = T.inkOrigin(count, 0, oy, cw, self.headH, T.fontCaps)
+    local _, cy = T.inkOrigin(count, 0, textY, cw, textH, T.fontCaps)
     T.textRight(self, count, ox + w - pad, cy, cc, T.fontCaps, a)
 
     if self.battery then return self:drawBattery(ox, oy, a, hi, since) end
@@ -402,7 +412,7 @@ function P:prerender()
     local hovered = over and self:cellAt(self:getMouseX(), self:getMouseY())
     for i, it in ipairs(self.items) do
         local c, r = (i - 1) % self.cols, math.floor((i - 1) / self.cols)
-        local x, y = ox + pad + c * (cs + gap), oy + self.headH + pad + r * (cs + gap)
+        local x, y = ox + (self.tileX or pad) + c * (cs + gap), oy + self.headH + pad + r * (cs + gap)
         -- each tile drops into its place a little after the one before it
         local tt = T.anim(math.max(0, math.min(1, (since - TILE_WAIT_MS - (i - 1) * TILE_STEP_MS) / TILE_MS)))
         local ta = a * tt
@@ -426,7 +436,7 @@ function P:prerender()
             local many = g and #g > 1
             T.itemIcon(self, it, x + math.floor((cs - side) / 2), y + math.floor((cs - side) / 2) - (many and T.countLift(cs) or 0), side, ta)
             local fc = it == hovered and T.color.accent or T.color.tileFrame
-            T.tileFrame(self, x, y, cs, cs, fc, ta)
+            T.tileFrame(self, x, y, cs, cs, fc, ta, frame)
             if many then T.tileCount(self, x, y, cs, cs, tostring(#g), nil, T.color.bright, fc, ta) end
         end
     end

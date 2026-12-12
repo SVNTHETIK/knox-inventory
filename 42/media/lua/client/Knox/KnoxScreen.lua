@@ -19,6 +19,7 @@ require "Knox/KnoxSlotPicker"
 require "Knox/KnoxPinned"
 require "Knox/KnoxControls"
 require "Knox/KnoxHealthPanel"
+if not KnoxSnake then require "Knox/KnoxSnake" end
 
 local T = KnoxTheme
 local DRAG_START_PX = 5
@@ -774,12 +775,17 @@ function KnoxScreen:settingsRect()
     local side = math.floor(T.cell * 0.62 + 0.5)
     return self:getWidth() - self.margin - side, math.floor((self.topH - side) / 2), side, side
 end
---- "DEV" button left of it: the test bench (game started with -debug, or DEV
+--- Snake stays next to the gear with or without the DEV button (author, 2026-12-13).
+function KnoxScreen:snakeRect()
+    local x, y, w, h = self:settingsRect()
+    return x - T.pad - w, y, w, h
+end
+--- "DEV" button left of Snake: the test bench (game started with -debug, or DEV
 --- mode switched on with Insert - see KnoxTestBench; the bench is left out of
 --- the Workshop build, so there players never get the button).
 function KnoxScreen:devRect()
     if not (KnoxTestBench and KnoxTestBench.devOn()) then return nil end
-    local sx, cy, _, ch = self:settingsRect()
+    local sx, cy, _, ch = self:snakeRect()
     local text = "DEV"
     local w = T.buttonW(text)
     return sx - T.pad - w, cy, w, ch, text
@@ -1078,20 +1084,26 @@ function KnoxScreen:prerender()
     local sx, sy, sw0, sh0 = self:settingsRect()
     local setHot = overAt(mOver, mx, my, sx, sy, sw0, sh0)
     local setOpen = KnoxSettings ~= nil and KnoxSettings.instance ~= nil
+    local gx, gy, gw, gh = self:snakeRect()
+    local gameHot = not self.snake and overAt(mOver, mx, my, gx, gy, gw, gh)
     local dx, dy, dw, dh, devText = self:devRect()
     local devOn = dx ~= nil and KnoxDevPanel.instance ~= nil
     local devHot = dx ~= nil and overAt(mOver, mx, my, dx, dy, dw, dh)
     local lit = (setHot and 1 or 0) + (setOpen and 2 or 0)
         + (dx and 4 or 0) + (devOn and 8 or 0) + (devHot and 16 or 0)
+        + (gameHot and 32 or 0) + (self.snake and 64 or 0)
     if not T.listDraw(self, L.buttons, W, H, lit) then
         -- settings button
         T.button(self, {sx, sy, sw0, sh0}, "", {hover = setHot, active = setOpen, framePx = INVENTORY_PANEL_FRAME})
+        T.button(self, {gx, gy, gw, gh}, "", {hover = gameHot, active = self.snake ~= nil, framePx = INVENTORY_PANEL_FRAME})
+        KnoxSnake.icon(self, gx, gy, gw, gameHot or self.snake)
         -- developer button
         if dx then
             T.button(self, {dx, dy, dw, dh}, devText, {hover = devHot, active = devOn, color = T.color.warn, framePx = INVENTORY_PANEL_FRAME})
         end
         T.listEnd(L.buttons)
     end
+    if gameHot then KnoxSnake.tongue(self, gx, gy, gw) end
     -- Draw the spinning gear outside the cached button plate (author, 2026-12-12).
     if KnoxScreen.gearTex == nil then KnoxScreen.gearTex = getTexture("media/ui/knox_gear.png") or false end
     if KnoxScreen.gearTex then
@@ -1104,7 +1116,7 @@ function KnoxScreen:prerender()
     -- the clock and the game's speed: at the right of the top bar, before the buttons
     -- (right of the search field, and of its Found button while it is there)
     local sr = self:foundRect() or self:searchRect()
-    self:drawTime(sr[1] + sr[3] + T.pad * 2, (dx or sx) - T.pad * 2)
+    self:drawTime(sr[1] + sr[3] + T.pad * 2, (dx or gx) - T.pad * 2)
     if self.tab == "Equipment" then
         local inv = self.columns[2]
         local loot = self.columns[3]
@@ -1644,6 +1656,12 @@ function KnoxScreen:drawTime(x0, x1)
 end
 
 function KnoxScreen:onMouseDown(x, y)
+    if self.snake then return true end
+    local gx, gy, gw, gh = self:snakeRect()
+    if overAt(true, x, y, gx, gy, gw, gh) then
+        self.snakePressed = true
+        return true
+    end
     for _, r in ipairs(self.speedRects or {}) do
         if T.inRect(x, y, r) then
             local sc = speedControls()
@@ -1712,6 +1730,11 @@ function KnoxScreen:onMouseDown(x, y)
 end
 
 function KnoxScreen:onMouseUp(x, y)
+    if self.snakePressed then
+        self.snakePressed = nil
+        if overAt(true, x, y, self:snakeRect()) then KnoxSnake.open(self) end
+        return true
+    end
     if self.settingsPressed then
         self.settingsPressed = nil
         if KnoxSettings then KnoxSettings.open() end
@@ -1720,6 +1743,7 @@ function KnoxScreen:onMouseUp(x, y)
 end
 
 function KnoxScreen:onMouseUpOutside(x, y)
+    self.snakePressed = nil
     self.settingsPressed = nil
 end
 
@@ -1742,6 +1766,7 @@ end
 local KEPT_BINDS = {"RELOAD_WEAPON", "SHARPEN_WEAPON", "SIT_ON_GROUND"}
 
 function KnoxScreen:isKeyConsumed(key)
+    if self.snake then return true end
     if key == Keyboard.KEY_ESCAPE or KnoxControls.isBoundKey(key) then return true end
     for _, name in ipairs(KEPT_BINDS) do
         local id = KeybindId[name]
@@ -1751,6 +1776,10 @@ function KnoxScreen:isKeyConsumed(key)
 end
 
 function KnoxScreen:onKeyPress(key)
+    if self.snake then
+        if KnoxControls.isKey("toggle", key) then self.snake:leave(true) else self.snake:press(key) end
+        return
+    end
     if KnoxSettings and KnoxSettings.instance then return end   -- its keys are the settings window's
     if self:searchFocused() then return end   -- letters typed into the search field
     local act = KnoxControls.keyAction(key)
@@ -1787,6 +1816,10 @@ function KnoxScreen:onKeyPress(key)
 end
 
 function KnoxScreen:onKeyRelease(key)
+    if self.snake then
+        if key == Keyboard.KEY_ESCAPE then self.snake:leave() end
+        return
+    end
     -- the settings window over the screen: a key being bound there, or Esc closing it, is its own
     if KnoxSettings and KnoxSettings.instance and KnoxSettings.instance:keyReleased(key) then return end
     if key ~= Keyboard.KEY_ESCAPE or KnoxScreen.instance ~= self then return end
@@ -1830,6 +1863,7 @@ end
 KnoxScreen.known = KnoxScreen.known or nil
 
 function KnoxScreen:close()
+    if self.snake then self.snake:close() end
     -- the car's dashboard and the game's hotbar, hidden while the screen is open,
     -- come back first: anything below failing left them gone for the rest of the
     -- game (Aygrol1, 2026-10-20: "my hotbar and car dash are gone")

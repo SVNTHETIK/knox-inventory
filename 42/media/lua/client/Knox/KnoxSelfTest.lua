@@ -950,8 +950,11 @@ steps[#steps + 1] = function(p)
     local tabsEnd = tabs[#tabs].x + tabs[#tabs].w
     -- Reserve room between the tabs and the right-hand controls.
     local dx = s:devRect()
-    local settingsX = s:settingsRect()
-    local limit = dx or (settingsX - T.pad * 2 - T.cell * 5)
+    local snakeX, snakeY, snakeW = s:snakeRect()
+    local settingsX, settingsY, settingsW = s:settingsRect()
+    check("Snake next to settings", snakeX + snakeW + T.pad == settingsX
+        and snakeW == settingsW and snakeY == settingsY, "button position")
+    local limit = dx or (snakeX - T.pad * 2 - T.cell * 5)
     check("tabs clear of the right-hand controls", tabsEnd < limit, tabsEnd .. " >= " .. limit)
     if T.on("health") and KnoxHealthPanel then
         local oldTab = s.tab

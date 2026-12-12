@@ -82,6 +82,7 @@ local function screenFailed(err)
     local s = KnoxScreen.instance or KnoxScreen.building
     KnoxScreen.instance, KnoxScreen.building = nil, nil
     if s then
+        if s.snake then pcall(s.snake.close, s.snake) end
         -- (the dashboard and the game's hotbar it hid come back)
         if s.restoreHidden then s:restoreHidden() end
         if s.dragLayer then pcall(function() s.dragLayer:removeFromUIManager() end) end
@@ -138,6 +139,7 @@ local function onKeyPressed(key)
         -- (opened a moment ago by this very key press: the game's own handler of the key, where
         -- another mod has put it back, shows its loot window first, and that opens the screen)
         if getTimestampMs() - (KnoxScreen.openedAt or 0) < KEY_GUARD then return end
+        if KnoxScreen.instance.snake then KnoxScreen.instance.snake:leave(true) return end
         KnoxScreen.instance:close()
     elseif getTimestampMs() - (KnoxScreen.closedAt or 0) < KEY_GUARD then
         return   -- closed by this very press (the screen's own key handler was first)

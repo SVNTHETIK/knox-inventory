@@ -537,6 +537,60 @@ function D.canDrop(layout, x, y, player, merge)
     return D.allowedIn(e.item, dest, player)
 end
 
+local DROP_NEIGHBORS = {{1, 0}, {-1, 0}, {0, 1}, {0, -1}}
+
+local function nearbyDrop(view, x, y, part, player, mx, my, distance)
+    local L = view.layout
+    local w, h = D.dims()
+    local bestX, bestY
+    for _, offset in ipairs(DROP_NEIGHBORS) do
+        local nx, ny = x + offset[1], y + offset[2]
+        if nx >= 0 and nx + w <= L.cols and ny >= 0 and (not part or L:partAt(nx, ny) == part) then
+            local px, py, pw, ph = view:blockRect(nx, ny, w, h)
+            if px then
+                local dx = math.max(px - mx, 0, mx - (px + pw))
+                local dy = math.max(py - my, 0, my - (py + ph))
+                local d = dx * dx + dy * dy
+                if d < distance and D.canDrop(L, nx, ny, player, nil) then
+                    bestX, bestY, distance = nx, ny, d
+                end
+            end
+        end
+    end
+    return bestX, bestY, distance
+end
+
+--- Prefer a rotation at the cursor over shifting to a nearby cell.
+--- Returns whether the drag was rotated as the third result.
+function D.tryDropFallback(view, x, y, player)
+    local L = view.layout
+    local rx, ry, rotateWhy
+    if D.entity.w ~= D.entity.h then
+        D.rotate()
+        rx, ry = view:dropCell()
+        local ok
+        ok, rotateWhy = D.canDrop(L, rx, ry, player, nil)
+        if ok then return rx, ry, true end
+        D.rotate()
+    end
+
+    local cx, cy = view:cellUnderMouse()
+    local part = L.shape and L:partAt(cx, cy)
+    local canSearch = cx >= 0 and cx < L.cols and cy >= 0 and cy < L.rows and (not L.shape or part)
+    if canSearch then
+        local mx, my = view:getMouseX(), view:getMouseY()
+        local nx, ny, distance = nearbyDrop(view, x, y, part, player, mx, my, math.huge)
+        if rx and not rotateWhy then
+            D.rotate()
+            local rotatedX, rotatedY = nearbyDrop(view, rx, ry, part, player, mx, my, distance)
+            if rotatedX then return rotatedX, rotatedY, true end
+            D.rotate()
+        end
+        if nx then return nx, ny, false end
+    end
+    return nil
+end
+
 --- Move tile `e` (taken from `source`) to x,y,r of a grid layout: at once
 --- inside one container, else as a tracked move of timed actions.
 function D.moveTo(player, e, source, layout, x, y, r)
@@ -620,15 +674,9 @@ function D.drop(view, x, y, player)
     local layout = view.layout
     local merge = D.mergeTarget(view)
     local ok, why = D.canDrop(layout, x, y, player, merge)
-    -- it doesn't go there as it is turned, but would the other way: turn it
-    if not ok and not why and not merge and e.w ~= e.h then
-        D.rotate()
-        local x2, y2 = view:dropCell()
-        if D.canDrop(layout, x2, y2, player, nil) then
-            x, y, ok = x2, y2, true
-        else
-            D.rotate()
-        end
+    if not ok and not why and not merge then
+        local x2, y2 = D.tryDropFallback(view, x, y, player)
+        if x2 then x, y, ok = x2, y2, true end
     end
     if ok and outOfReach(player, e, layout and layout.container) then ok, why = false, "IGUI_Knox_TooFar" end
     local fromGrid = sourceContainer()

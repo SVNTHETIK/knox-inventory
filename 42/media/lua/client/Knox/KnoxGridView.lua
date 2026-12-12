@@ -456,7 +456,24 @@ end
 --- Top-left cell where the dragged tile would land.
 function KnoxGridView:dropCell()
     local cx, cy = self:cellUnderMouse()
-    return cx - KnoxDrag.grabX, cy - KnoxDrag.grabY
+    local x, y = cx - KnoxDrag.grabX, cy - KnoxDrag.grabY
+    local L = self.layout
+    if cx < 0 or cx >= L.cols or cy < 0 or (not L.free and cy >= (L.baseRows or L.rows)) then return x, y end
+
+    -- Keep a tile whose grabbed cell is over the grid inside its side edges.
+    -- In a divided bag, use the compartment under the cursor.
+    local left, right = 0, L.cols
+    if L.shape then
+        local part = L.shape.mask[cy * L.cols + cx]
+        if not part then return x, y end
+        left, right = part.lx, part.lx + part.w
+    end
+    local w, h = KnoxDrag.dims()
+    if L.limit and y >= 0 and y + h == (L.baseRows or L.rows) then
+        right = math.min(right, L.limit - (y + h - 1) * L.cols)
+    end
+    if w <= right - left then x = math.max(left, math.min(x, right - w)) end
+    return x, y
 end
 
 -- Updates -------------------------------------------------------------------
@@ -1314,7 +1331,7 @@ function KnoxGridView:drawTile(e, alpha)
         if p.load or p.battery then
             T.tileFrame(self, x, y, pw, ph, T.color.accent, KnoxSlotPicker.offerA)
         else
-            T.target(self, x, y, pw, ph, KnoxSlotPicker.offerColor, KnoxSlotPicker.offerA)
+            T.target(self, x, y, pw, ph, KnoxSlotPicker.offerColor, KnoxSlotPicker.offerA, 3)
         end
     -- fits the magazine, gun, rounds, part or flashlight under the mouse (KnoxLoad:
     -- the bright T.fits, fading in and out, 2026-10-30)
@@ -1845,17 +1862,14 @@ function KnoxGridView:renderGrid(foldBottom)
             if not ok and not why and inside then why = "IGUI_Knox_NoRoom" end
         else
             ok, why = KnoxDrag.canDrop(L, x, y, self:player(), merge)
-            -- it doesn't go as it is turned but would the other way: shown that way
-            -- (the drop turns it by itself)
-            if not ok and dragged.w ~= dragged.h then
-                KnoxDrag.rotate()
-                local x2, y2 = self:dropCell()
-                if KnoxDrag.canDrop(L, x2, y2, self:player(), nil) then
+            if not ok and not why then
+                local x2, y2, rotated = KnoxDrag.tryDropFallback(self, x, y, self:player())
+                if x2 then
                     ok, why = true, nil
                     x, y = x2, y2
                     w, h = KnoxDrag.dims()
+                    if rotated then KnoxDrag.rotate() end
                 end
-                KnoxDrag.rotate()
             end
             -- (the cells are taken, and no other place in the grid is free: no room.
             -- Not within its own grid - rearranging a full bag)

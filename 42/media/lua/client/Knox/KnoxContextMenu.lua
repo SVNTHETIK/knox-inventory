@@ -1568,8 +1568,8 @@ end
 local function drawWorldHead(menu, r, y, w, a)
     local C = T.color
     local x0, y0, pw = r.gap, y + r.top, w - r.gap * 2
-    T.glowRect(menu, x0, y0, pw, r.ph, C.header, a, 2)   -- (glowing, as the item menu's header - the author 2026-11-14)
-    T.tileFrame(menu, x0, y0, pw, r.ph, C.tileFrame, a)
+    T.glowRect(menu, x0, y0, pw, r.ph, C.header, a, 3)   -- (glowing, as the item menu's header - the author 2026-11-14)
+    T.tileFrame(menu, x0, y0, pw, r.ph, C.tileFrame, a, 3)
     local cx, cy, cell = x0 + r.m, y0 + r.m, r.cell
     T.rect(menu, cx, cy, cell, cell, C.cell, a)
     if r.wh.icon then
@@ -1669,7 +1669,7 @@ local function renderMenu(self, visH, plateA, rowsA)
     -- (the world's menus too, the same look: the author, 2026-10-18)
     local itemMenu = itemMenuOf(self)
     local framed = itemMenu or worldOf(self) ~= nil
-    local inset = (itemMenu or rootMenu(self).knoxOrderMenu) and 3 or (framed and 2 or 1)
+    local inset = (framed or rootMenu(self).knoxOrderMenu) and 3 or 1
     local edge = framed and T.color.accent or EDGE
     local frameAlpha = fromTip and 1 or aP
     for i = 0, inset - 1 do

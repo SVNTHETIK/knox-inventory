@@ -1,0 +1,10 @@
+[h1]Knox Inventory 1.0 BETA: a small fix[/h1]
+[list]
+[*]Open your inventory and click the snake next to Knox settings to play Inventory Snake. Chase apples in Classic or dodge a growing pile of items in Clutter. Each mode saves your best score locally.
+[*]Steer with WASD or the arrow keys. Every third apple brings a timed bonus. Space pauses Snake only, so keep an eye on the world around you.
+[*]If an item won't fit where you drop it, Knox tries rotating it or finding a spot one cell away. Items also stay within the sides of the compartment under your cursor.
+[*]The pockets counter shows how many cells your items occupy. Hover over the numbers to see where your pocket space comes from.
+[*]Improved the borders of context menus and centered the item grid under long titles in the slot picker.
+[/list]
+
+Join us on [url=https://discord.gg/HKpREqdDqD]Discord[/url].

@@ -452,14 +452,41 @@ local function meters(ui, s, L, player, right, y, n)
 end
 
 local function drawMeters(ui, s, L, player, right, y)
-    -- pockets: no cubes, only the grid's size as before (the author, 2026-10-20)
-    if s.pockets then
-        local text = KnoxGrid.sizeText(L)
-        return right - T.label(ui, text, {right, y, 0, headerHeight()}, T.color.dim, {font = T.fontText, align = "right"})
-    end
-    -- (the cells counted by the grid's own build while the grid is up - KnoxGrid.cellsOf;
-    -- rolled up, it isn't built: then counted a few times a second, not every frame)
     local now = getTimestampMs()
+    if s.pockets then
+        local view = s.view
+        if s.collapsed and not s.foldMs and now - (view.builtMs or 0) > REFRESH_MS then
+            view:rebuild()
+            view.builtMs = now
+            L = view.layout
+        end
+        -- The game's inventory also contains worn gear. Count only items
+        -- that actually occupy tiles in the pockets grid.
+        if s.countedLayout ~= L then
+            local used = 0
+            for _, e in ipairs(L.placed) do
+                if not e.ghost and not e.reserved and not e.overflow then
+                    used = used + e.w * e.h
+                end
+            end
+            s.countedLayout, s.cellsUsed = L, used
+        end
+        local text = (s.cellsUsed or 0) .. "/" .. (ui.pocketsCountText or tostring(totalCells(L)))
+        local font, h = T.fontText, headerHeight()
+        local width = T.label(ui, text, {right, y, 0, h}, T.color.dim, {font = font, align = "right"})
+        local x = right - width
+        if ui:isMouseOver() then
+            local mx, my = ui:getMouseX(), ui:getMouseY()
+            if mx >= x and mx < right and my >= y + HEADER_FRAME and my < y + h - HEADER_FRAME then
+                local left, _, edge = T.inkBox(font, text)
+                if mx >= x + left and mx < x + edge then
+                    ui.pocketsSizeHover = s
+                end
+            end
+        end
+        return x
+    end
+    -- Read the live grid when visible, or refresh the count periodically when folded.
     if now - (s.view.prerenderMs or 0) <= 250 then
         s.cellsUsed = KnoxGrid.cellsOf(L)
     elseif not s.cellsMs or now - s.cellsMs > 250 then
@@ -507,7 +534,9 @@ function KnoxInventoryPanel:prerender()
     local now = getTimestampMs()
     if now - self.lastCheckMs > REFRESH_MS then
         self.lastCheckMs = now
-        if signatureOf(self:collectContainers(), self:player()) ~= self.signature then
+        local player = self:player()
+        self.pocketsCountText = player and tostring(KnoxGrid.pocketCells(player)) or nil
+        if signatureOf(self:collectContainers(), player) ~= self.signature then
             self:rebuildSections()
         end
     end
@@ -534,6 +563,7 @@ function KnoxInventoryPanel:prerender()
     local player = self:player()
     local active = KnoxActions.activeContainer(player)
     local hover = self:isMouseOver() and self:sectionAtHeader(self:getMouseX(), self:getMouseY())
+    self.pocketsSizeHover = nil
     -- sections rolling up: the header (its name only) and what is left of the grid
     for _, g in ipairs(self.ghosts or {}) do
         if g.shown and g.shown > 0 then
@@ -889,28 +919,35 @@ function KnoxInventoryPanel:drawMoving()
     end
 end
 
---- The mouse on the pockets' header: where their cells come from (bare hands
+--- The mouse over the pockets' size: where their cells come from (bare hands
 --- and each piece of clothing with pockets), on a plate under the header.
-function KnoxInventoryPanel:drawPocketsHint()
-    if not self:isMouseOver() or KnoxDrag.isActive() or self.moving or isMouseButtonDown(0) then return end
-    local s = self:sectionAtHeader(self:getMouseX(), self:getMouseY())
-    if not s or not s.pockets then return end
+function KnoxInventoryPanel:drawPocketsHint(now)
+    local s = self.pocketsSizeHover
+    if not s or KnoxDrag.isActive() or self.moving or isMouseButtonDown(0) then
+        self.pocketsHintMs = nil
+        return
+    end
+    self.pocketsHintMs = self.pocketsHintMs or now
+    local t = T.anim(math.min(1, (now - self.pocketsHintMs) / 160), "anim.tips")
+    local a = 1 - (1 - t) * (1 - t)
+    if a <= 0 then return end
     local list = KnoxGrid.pockets(self:player())
     local f = T.fontText
     local fh = T.fontH(f)
     local w = 0
     for _, row in ipairs(list) do
-        w = math.max(w, T.measure(f, row[1]) + T.measure(f, "+" .. row[2]) + 24)
+        w = math.max(w, T.measure(f, row[1]) + T.measure(f, tostring(row[2])) + 24)
     end
     w = w + 16
     local h = #list * (fh + 2) + 12
-    local x, y = s.x, s.y + headerHeight() + 2
-    T.rect(self, x, y, w, h, T.color.window)
-    T.border(self, x, y, w, h, T.color.accent)
+    local headerRight = KnoxInventoryPanel.headerX() + KnoxInventoryPanel.headerW()
+    local x, y = headerRight - w, s.y + headerHeight() + 2 + math.floor(6 * (1 - a) + 0.5)
+    T.rect(self, x, y, w, h, T.color.window, a)
+    T.tileFrame(self, x, y, w, h, T.color.accent, a, HEADER_FRAME)
     local ty = y + 6
     for i, row in ipairs(list) do
-        T.text(self, row[1], x + 8, ty, i == 1 and T.color.dim or T.color.text, f)
-        T.textRight(self, (i == 1 and "" or "+") .. row[2], x + w - 8, ty, T.color.accent, f)
+        T.text(self, row[1], x + 8, ty, i == 1 and T.color.dim or T.color.text, f, a)
+        T.textRight(self, tostring(row[2]), x + w - 8, ty, T.color.accent, f, a)
         ty = ty + fh + 2
     end
 end
@@ -954,13 +991,13 @@ function KnoxInventoryPanel:drawEdgeFades(dt)
 end
 
 function KnoxInventoryPanel:render()
+    local now = getTimestampMs()
     self:drawMoving()
     self:drawNoRoom()
-    self:drawPocketsHint()
+    self:drawPocketsHint(now)
     -- dragging a bag or clothes: the free area offers to put it on
     -- (it comes in and goes out over a moment, not at once)
     local z = self:wearableDragged() and self:wearZone()
-    local now = getTimestampMs()
     local dt = math.min(100, now - (self.wearMs or now))
     self.wearMs = now
     local shown = self.wearShown or 0
