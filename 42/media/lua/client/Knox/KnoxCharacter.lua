@@ -536,8 +536,28 @@ end
 
 local vanillaShowPicker = CharacterCreationMain.showColorPicker
 function CharacterCreationMain:showColorPicker(picker)
-    vanillaShowPicker(self, picker)
-    if oursMain(self) and picker then pcall(stylePicker, picker) end
+    if not oursMain(self) or not picker then return vanillaShowPicker(self, picker) end
+    -- The swatches pass screen coordinates. Give the picker its own top layer,
+    -- as the game does when this screen opens separately (author, 2026-12-12).
+    if self.knoxOpenPicker then self.knoxOpenPicker:removeFromUIManager() end
+    picker:detachFromParent()
+    picker.parent = nil
+    picker:setVisible(true)
+    picker:setCapture(false)
+    picker:addToUIManager()
+    picker:setAlwaysOnTop(true)
+    picker:bringToTop()
+    self.knoxOpenPicker = picker
+    pcall(stylePicker, picker)
+end
+
+local vanillaMainVisible = CharacterCreationMain.setVisible
+function CharacterCreationMain:setVisible(visible, joypadData)
+    if not visible and self.knoxOpenPicker then
+        self.knoxOpenPicker:removeFromUIManager()
+        self.knoxOpenPicker = nil
+    end
+    return vanillaMainVisible(self, visible, joypadData)
 end
 
 -- Layout --------------------------------------------------------------------------

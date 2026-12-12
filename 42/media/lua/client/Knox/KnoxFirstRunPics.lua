@@ -1238,7 +1238,9 @@ local function video(place)
     if v == nil then
         v = false
         local size = VIDEO_SIZE[place]
-        if size and Core.getInstance():getOptionDoVideoEffects() and getVideo then
+        local core = Core.getInstance()
+        -- B42.23 removed the toggle, but still exposes getVideo.
+        if size and getVideo and (not core.getOptionDoVideoEffects or core:getOptionDoVideoEffects()) then
             local file = size[3] or "knox_menu_" .. place .. "_hq.bik"
             local ok, got = pcall(getVideo, file, size[1], size[2])
             v = ok and got or false

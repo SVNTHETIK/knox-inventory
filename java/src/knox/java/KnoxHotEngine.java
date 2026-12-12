@@ -14,8 +14,6 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 
-import org.luaj.kahluafork.compiler.FuncState;
-import se.krka.kahlua.luaj.compiler.LuaCompiler;
 import se.krka.kahlua.vm.JavaFunction;
 import se.krka.kahlua.vm.KahluaTable;
 import se.krka.kahlua.vm.KahluaTableIterator;
@@ -72,16 +70,10 @@ public final class KnoxHotEngine {
 
     private LuaClosure wrapper() {
         if (wrapper == null) {
-            String oldFile = FuncState.currentFile, oldFull = FuncState.currentfullFile;
             try {
-                FuncState.currentFile = "knox_hot_run";
-                FuncState.currentfullFile = "knox_hot_run";
-                wrapper = LuaCompiler.loadstring(RUN_LUA, "knox_hot_run", env);
+                wrapper = KnoxLuaSource.compile(RUN_LUA, "knox_hot_run", "knox_hot_run", null, env);
             } catch (Throwable t) {
                 throw new RuntimeException(t);
-            } finally {
-                FuncState.currentFile = oldFile;
-                FuncState.currentfullFile = oldFull;
             }
         }
         return wrapper;
@@ -141,7 +133,7 @@ public final class KnoxHotEngine {
     }
 
     static String fileOf(LuaClosure c) {
-        return c == null || c.prototype == null ? null : c.prototype.filename;
+        return KnoxLuaSource.path(c);
     }
 
     private boolean isKnoxFile(String f) {
@@ -261,16 +253,11 @@ public final class KnoxHotEngine {
         }
         if (!src.isEmpty() && src.charAt(0) == '\uFEFF') src = src.substring(1);
         LuaClosure chunk;
-        String oldFile = FuncState.currentFile, oldFull = FuncState.currentfullFile;
         try {
-            FuncState.currentFile = shortName;
-            FuncState.currentfullFile = name;
-            chunk = LuaCompiler.loadstring(src, shortName, env);
+            Object modId = env.rawget("KnoxModId");
+            chunk = KnoxLuaSource.compile(src, shortName, name, modId instanceof String id ? id : "KnoxInventory", env);
         } catch (Throwable e) {
             return String.valueOf(e.getMessage() != null ? e.getMessage() : e);
-        } finally {
-            FuncState.currentFile = oldFile;
-            FuncState.currentfullFile = oldFull;
         }
 
         // the globals before (which tables were Knox's and which the game's)

@@ -1,0 +1,11 @@
+[h1]Knox Inventory 1.0 BETA: a small fix[/h1]
+
+[list]
+[*]Fixed a Build 42.23 compatibility issue that could leave the Knox settings screen blank.
+[*]Fixed color pickers on the character creation screen.
+[*]One-handed weapons, including frying pans, now highlight the individual hand slots. The two-handed slot follows the game's equip rules.
+[/list]
+
+ZombieBuddy will ask you to allow Knox Inventory's new Java file. Select Allow to enable the mod.
+
+Join us on [url=https://discord.gg/HKpREqdDqD]Discord[/url].

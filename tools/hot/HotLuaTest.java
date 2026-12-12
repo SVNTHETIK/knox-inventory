@@ -12,7 +12,7 @@ import java.util.Map;
 import java.util.Set;
 
 import knox.java.KnoxHotEngine;
-import org.luaj.kahluafork.compiler.FuncState;
+import knox.java.KnoxLuaSource;
 import se.krka.kahlua.j2se.J2SEPlatform;
 import se.krka.kahlua.luaj.compiler.LuaCompiler;
 import se.krka.kahlua.vm.JavaFunction;
@@ -54,9 +54,7 @@ public class HotLuaTest {
         String src = Files.readString(Path.of(path), StandardCharsets.UTF_8);
         if (!src.isEmpty() && src.charAt(0) == '﻿') src = src.substring(1);
         String name = path.substring(path.lastIndexOf('/') + 1);
-        FuncState.currentFile = name;
-        FuncState.currentfullFile = path;
-        LuaClosure c = LuaCompiler.loadstring(src, name, env);
+        LuaClosure c = KnoxLuaSource.compile(src, name, path, "KnoxInventory", env);
         return thread.pcall(c, new Object[0]);
     }
 
@@ -108,14 +106,11 @@ public class HotLuaTest {
     }
 
     static boolean fromFile(Object o, String path) {
-        return o instanceof LuaClosure c && c.prototype != null && path.equalsIgnoreCase(norm(String.valueOf(c.prototype.filename)));
+        return o instanceof LuaClosure c && path.equalsIgnoreCase(norm(String.valueOf(KnoxLuaSource.path(c))));
     }
 
     static void setup(String stubs) throws Exception {
         platform = new J2SEPlatform();
-        // (the standard library's Lua part is compiled here: not under the name of the file compiled last)
-        FuncState.currentFile = "stdlib.lua";
-        FuncState.currentfullFile = "stdlib.lua";
         env = platform.newEnvironment();
         thread = new KahluaThread(platform, env);
         thread.debugOwnerThread = Thread.currentThread();
@@ -142,7 +137,7 @@ public class HotLuaTest {
         eventsTable.setMetatable(evMeta);
         env.rawset("getFilenameOfClosure", (JavaFunction) (LuaCallFrame frame, int n) -> {
             Object c = frame.get(0);
-            frame.push(c instanceof LuaClosure lc ? lc.prototype.filename : null);
+            frame.push(c instanceof LuaClosure lc ? KnoxLuaSource.path(lc) : null);
             return 1;
         });
         env.rawset("getFirstLineOfClosure", (JavaFunction) (LuaCallFrame frame, int n) -> {

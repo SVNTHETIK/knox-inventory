@@ -14,7 +14,8 @@ if (Test-Path $tmp) { Remove-Item -Recurse -Force $tmp }
 New-Item -ItemType Directory -Force $tmp | Out-Null
 $ErrorActionPreference = 'Continue'   # (javac's notes on stderr are not errors)
 & "$jdk\javac.exe" --release 17 -encoding UTF-8 -nowarn -cp "$game\projectzomboid.jar" -d $tmp `
-    (Join-Path $mod 'java\src\knox\java\KnoxHotEngine.java') (Join-Path $here 'HotLuaTest.java') (Join-Path $here 'HotScenario.java') 2>&1 | Where-Object { "$_" -notmatch '^Note:' }
+    (Join-Path $mod 'java\src\knox\java\KnoxHotEngine.java') (Join-Path $mod 'java\src\knox\java\KnoxLuaSource.java') `
+    (Join-Path $here 'HotLuaTest.java') (Join-Path $here 'HotScenario.java') 2>&1 | Where-Object { "$_" -notmatch '^Note:' }
 if ($LASTEXITCODE -ne 0) { "hot: FAIL (javac)"; exit 1 }
 Push-Location $game
 try {

@@ -102,8 +102,9 @@ public class KnoxPerf {
     }
 
     static boolean isKnox(LuaClosure c) {
-        if (c == null || c.prototype == null || c.prototype.filename == null) return false;
-        String f = c.prototype.filename.replace('\\', '/');
+        String path = KnoxLuaSource.path(c);
+        if (path == null) return false;
+        String f = path.replace('\\', '/');
         return f.contains("/Knox/Knox");
     }
 }

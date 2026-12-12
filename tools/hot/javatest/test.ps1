@@ -27,7 +27,7 @@ Compile "$tmp\agent" $cp @(Join-Path $here 'agent\KnoxTestAgent.java')
 & "$jdk\jar.exe" --create --file "$tmp\agent.jar" --manifest (Join-Path $here 'agent\MANIFEST.MF') -C "$tmp\agent" .
 $knox = Join-Path $mod 'java\src\knox\java'
 $v1 = @(Get-ChildItem -Recurse -Filter *.java (Join-Path $here 'v1'), (Join-Path $here 'common')).FullName +
-      @('KnoxHot.java', 'KnoxHotJava.java', 'KnoxHotEngine.java' | ForEach-Object { Join-Path $knox $_ })
+      @('KnoxHot.java', 'KnoxHotJava.java', 'KnoxHotEngine.java', 'KnoxLuaSource.java' | ForEach-Object { Join-Path $knox $_ })
 Compile "$tmp\v1" $cp $v1
 & "$jdk\jar.exe" --create --file "$tmp\test.jar" -C "$tmp\v1" .
 Compile "$tmp\hot\classes" "$tmp\v1;$cp" @(Get-ChildItem -Recurse -Filter *.java (Join-Path $here 'v2')).FullName

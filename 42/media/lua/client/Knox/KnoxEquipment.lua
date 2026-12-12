@@ -214,8 +214,7 @@ local function addAttachTargets(set, item, player, replace, attached)
     if not from and count == 1 and last then replace[last] = true end
 end
 
---- Is this item for the hands: a weapon or tool? (Bags carried by the handle
---- are left out: they crowded the hands' quick pick.) The game makes pens,
+--- Is this item worth listing in the hands' quick pick? The game makes pens,
 --- pencils, spoons, forks, scissors weapons too (damage 0.1): only real
 --- weapons (a kitchen knife, a broom handle and up), guns and tools count.
 local HAND_CATEGORIES = {ToolWeapon = true, Explosives = true, GardeningWeapon = true, FishingWeapon = true}
@@ -225,16 +224,20 @@ function E.holdable(item)
     return HAND_CATEGORIES[item:getDisplayCategory() or ""] == true
 end
 
---- Match the game's distinction between weapons that benefit from or require both hands.
-local function addHandTargets(set, item, primary, secondary)
+--- The game's context menu offers both hands only for these intact weapons.
+local function canEquipBoth(item)
+    return (item:isTwoHandWeapon() or item:isRequiresEquippedBothHands()) and item:getCondition() > 0
+end
+
+local function addHandTargets(set, item, primary, secondary, twoHands)
     local both = primary and secondary
     if item:isRequiresEquippedBothHands() then
-        if not both then add(set, "hands") end
+        if twoHands and not both then add(set, "hands") end
         return
     end
     if not primary or both then add(set, "hand1") end
     if not secondary or both then add(set, "hand2") end
-    if not both then add(set, "hands") end
+    if twoHands and not both then add(set, "hands") end
 end
 
 local function targetItems()
@@ -304,9 +307,11 @@ function E.updateHints(player)
         -- A worn item is not a hand or hotbar source. Held and attached items can move between slots.
         if primary or secondary or attached or not KnoxGrid.isEquippedNow(item, player) then
             addAttachTargets(hint, item, player, replace, attached)
-            if E.holdable(item) then
-                E.handHintMode = (item:isTwoHandWeapon() or item:isRequiresEquippedBothHands()) and "both" or "single"
-                addHandTargets(hint, item, primary, secondary)
+            -- All weapons show hand hints, including low-damage improvised ones.
+            if instanceof(item, "HandWeapon") then
+                local twoHands = canEquipBoth(item)
+                E.handHintMode = twoHands and "both" or "single"
+                addHandTargets(hint, item, primary, secondary, twoHands)
             end
         end
     end
@@ -468,7 +473,7 @@ function KnoxEquipSlot:accepts(item)
                 and e.slotId ~= "hand1" and e.slotId ~= "hand2" then
             return false
         end
-        return E.holdable(item)
+        return instanceof(item, "HandWeapon") and canEquipBoth(item)
     end
     if self.kind == "hand" then
         if item:isRequiresEquippedBothHands() then return false end
@@ -872,7 +877,9 @@ function KnoxEquipSlot:candidates()
             return E.wearLoc(it) ~= "" and E.wearTarget(it) == id
         end)
     elseif self.kind == "both" then
-        return E.candidates(self, player, function(it) return E.holdable(it) end)
+        return E.candidates(self, player, function(it)
+            return instanceof(it, "HandWeapon") and canEquipBoth(it)
+        end)
     elseif self.kind == "hand" then
         return E.candidates(self, player, function(it)
             return E.holdable(it) and not it:isRequiresEquippedBothHands()

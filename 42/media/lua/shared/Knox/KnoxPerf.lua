@@ -79,6 +79,13 @@ end
 P.on = true
 
 local now = knoxPerfNow
+local countHandlers = knoxPerfHandlers
+local core = getCore and getCore()
+local version = core and core.getVersionNumber and core:getVersionNumber()
+-- Java 180 and older read Prototype.filename, removed in B42.23.
+if version and string.match(version, "^42%.23") and (tonumber(knoxJavaVersion and knoxJavaVersion()) or 0) <= 180 then
+    countHandlers = nil
+end
 
 local function norm(path)
     return (string.gsub(tostring(path or ""), "\\", "/"))
@@ -519,7 +526,7 @@ local function dump()
         table.insert(sizes, s[1] .. "=" .. tostring(ok and n or "err"))
     end
     table.insert(out, "C\t" .. table.concat(sizes, " "))
-    if knoxPerfHandlers then table.insert(out, "E\t" .. tostring(knoxPerfHandlers())) end
+    if countHandlers then table.insert(out, "E\t" .. tostring(countHandlers())) end
     write(table.concat(out, "\r\n"))
     frames, maxGap, slow, freeze = 0, 0, 0, 0
     logicUs, uiUs, restUs = 0, 0, 0
