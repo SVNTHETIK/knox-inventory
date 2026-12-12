@@ -484,8 +484,7 @@ function KnoxInspectWindow:activate()
 end
 
 function KnoxInspectWindow:closeRect()
-    local s = self.headerH - 8
-    return self:getWidth() - s - 4, 4, s, s
+    return KnoxThread.closeRect(self:getWidth(), self.headerH)
 end
 
 function KnoxInspectWindow:prerender()
@@ -499,35 +498,30 @@ function KnoxInspectWindow:prerender()
     if not self.previewH then
         local sx, sy, sw, sh = KnoxThread.sourceRect(item)
         -- just opened: it unfolds out of that tile or slot
-        if T.unfold(self, sx, sy, sw, sh) then return end
+        if KnoxThread.unfold(self, sx, sy, sw, sh) then return end
         KnoxThread.draw(self, sx, sy, sw, sh, self.headerH, KnoxInspectWindow.active == self)
     elseif T.uiPartAlpha and self.previewAlpha then
         T.uiPartAlpha(self.previewAlpha)
     end
 
-    self:drawRect(4, 6, w, h, 0.45, 0, 0, 0)
-    T.rect(self, 0, 0, w, h, T.color.window)
-    T.rect(self, 0, 0, w, self.headerH, T.color.header)
-    T.rect(self, 0, self.headerH, w, 1, T.color.border)
-    T.border(self, 0, 0, w, h, T.color.hoverEdge)
+    local hl = 0
     if self.previewH or KnoxInspectWindow.active == self then
-        local ac = T.color.accent
-        local a = self.knoxMove and 1 or 0.5
-        self:drawRectBorder(0, 0, w, h, a, ac.r, ac.g, ac.b)
-        self:drawRectBorder(1, 1, w - 2, h - 2, a, ac.r, ac.g, ac.b)
+        hl = self.knoxMove and 1 or 0.5
     end
+    KnoxThread.drawWindow(self, w, h, self.headerH, hl)
 
     -- header
     local cx, cy, cw, ch = self:closeRect()
-    T.inkLeft(self, T.upper(getText("IGUI_Knox_InspectTitle")), 8, 0, self.headerH, T.color.dim, self.caps)
-    T.closeButton(self, cx, cy, cw, self:isMouseOver() and T.inRect(self:getMouseX(), self:getMouseY(), {cx, cy, cw, ch}))
+    local frame = KnoxThread.FRAME
+    T.inkLeft(self, T.upper(getText("IGUI_Knox_InspectTitle")), 8, frame, self.headerH - frame, T.color.dim, self.caps)
+    T.closeButton(self, cx, cy, cw, self:isMouseOver() and T.inRect(self:getMouseX(), self:getMouseY(), {cx, cy, cw, ch}), frame)
 
     -- model backdrop, tinted by category
     local sx, sy, sw = pad, self.headerH + pad, w - pad * 2
     local sh = self.infoY - sy - pad
     T.rect(self, sx, sy, sw, sh, T.color.cell)
     T.rect(self, sx, sy, sw, sh, T.category[T.categoryOf(item)], 0.35)
-    T.border(self, sx, sy, sw, sh, T.color.border)
+    T.tileFrame(self, sx, sy, sw, sh, T.color.border, 1, frame)
     if self.previewH then drawInspectHints(self, self.hintLines, sx, sy + self.sceneH + 2, self.hintFont) end
 
     -- name and category

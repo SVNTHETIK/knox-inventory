@@ -135,6 +135,7 @@ end
 
 local T = KnoxTheme
 local EDGE = {r = 0x4a / 255, g = 0x4f / 255, b = 0x4f / 255}
+local FRAME = 3
 
 local function fontSize()
     T.ensure()
@@ -316,10 +317,9 @@ local function drawHeader(ui, hd, bx, by, bw, alpha)
     alpha = alpha or 1
     local bh = hd.h
     local edge = lighten(hd.color, 0.3)
-    T.glowRect(ui, bx, by, bw, bh, hd.color, alpha, 2)   -- (the category's glow, as its tile - 2026-11-14)
+    T.glowRect(ui, bx, by, bw, bh, hd.color, alpha, FRAME)   -- (the category's glow, as its tile - 2026-11-14)
     if hd.item then T.cookBar(ui, bx, by, bw, bh, hd.item, 0.8 * alpha) end
-    T.border(ui, bx, by, bw, bh, edge, alpha)
-    T.border(ui, bx + 1, by + 1, bw - 2, bh - 2, edge, alpha)
+    T.tileFrame(ui, bx, by, bw, bh, edge, alpha, FRAME)
     local ix, iy = bx + hd.inner, by + hd.inner
     ISInventoryItem.renderItemIcon(ui, hd.item, ix, iy, alpha, hd.icon, hd.icon)
     local tx = ix + hd.icon + 10
@@ -777,7 +777,7 @@ local function renderTip(self, fold)
     -- plate: shadow, window color, frame
     self:drawRect(4, 6, W, H, 0.45 * k, 0, 0, 0)
     T.rect(self, 0, 0, W, H, T.color.window, 0.97 * k)
-    self:drawRectBorder(0, 0, W, H, k, EDGE.r, EDGE.g, EDGE.b)
+    T.tileFrame(self, 0, 0, W, H, EDGE, k, FRAME)
 
     if not header then
         self.knoxHeadH = nil

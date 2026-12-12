@@ -13,6 +13,13 @@ local T = KnoxTheme
 -- last line (the author, 2026-10-21: the grid went onto the backpack's header again)
 local GRID_TOP = 2
 local REFRESH_MS = 500
+local HEADER_FRAME = 3
+local HEADER_BUTTON_INSET = HEADER_FRAME + 3
+local HEADER_BUTTON_STYLE = {thickness = 3, centreY = true, turnAngle = -math.pi / 2}
+
+local function headerHeight()
+    return T.sectionH + 4
+end
 
 local function round1(v)
     return tostring(math.floor(v * 10 + 0.5) / 10)
@@ -138,6 +145,16 @@ function KnoxInventoryPanel:sectionCollapsed(container)
     return KnoxInventoryPanel.collapsed[KnoxGrid.containerKey(container, self:player())] == true
 end
 
+local function foldChevron(s, now)
+    local goal = s.collapsed and 1 or 0
+    if s.chevronMs then
+        local t = T.anim((now - s.chevronMs) / T.FOLD_CHEVRON_MS, "anim.fold")
+        if t < 1 then return s.chevronFrom + (goal - s.chevronFrom) * T.easeInOut(t) end
+        s.chevronMs = nil
+    end
+    return goal
+end
+
 --- Fold or unfold a section: its grid rolls up under its header or comes out
 --- from under it (relayout, `foldMs`), the sections under it follow. The
 --- sections are not rebuilt for it (that dropped the animation, and a grid
@@ -147,10 +164,13 @@ function KnoxInventoryPanel:toggleCollapsed(container)
     KnoxInventoryPanel.collapsed[key] = not KnoxInventoryPanel.collapsed[key] or nil
     for _, s in ipairs(self.sections) do
         if s.view.container == container then
+            local now = getTimestampMs()
+            s.chevronFrom = foldChevron(s, now)
+            s.chevronMs = now
             s.collapsed = KnoxInventoryPanel.collapsed[key] == true
             -- (turned back half-way: from where it is now)
-            s.foldFrom = s.shown or (T.sectionH + (s.collapsed and s.viewH + GRID_TOP or 0))
-            s.foldMs = getTimestampMs()
+            s.foldFrom = s.shown or (headerHeight() + (s.collapsed and s.viewH + GRID_TOP or 0))
+            s.foldMs = now
             s.appearMs = nil
             s.view:setVisible(false)
             if not s.collapsed then
@@ -206,7 +226,7 @@ function KnoxInventoryPanel:rebuildSections()
     local old, oldKeys = {}, {}
     for _, s in ipairs(self.sections) do
         oldKeys[s.key] = s.y
-        table.insert(old, {key = s.key, h = T.sectionH + (s.collapsed and 0 or s.view:getHeight() + GRID_TOP),
+        table.insert(old, {key = s.key, h = headerHeight() + (s.collapsed and 0 or s.view:getHeight() + GRID_TOP),
                            cols = s.view.layout.cols, shape = s.view.layout.shape, title = s.title})
         self:removeChild(s.view)
     end
@@ -250,6 +270,8 @@ end
 --- a section is unfolding or folding away: every frame until it is done).
 function KnoxInventoryPanel:relayout()
     local now = getTimestampMs()
+    local headerH = headerHeight()
+    self.sectionHeaderH = headerH
     local y = T.pad
     local busy = false
     local keep = {}
@@ -270,11 +292,11 @@ function KnoxInventoryPanel:relayout()
         if s then
             s.y = y
             s.viewH = s.view:getHeight()
-            local full = T.sectionH + (s.collapsed and 0 or s.viewH + GRID_TOP)
+            local full = headerH + (s.collapsed and 0 or s.viewH + GRID_TOP)
             local shown = full
             if s.foldMs then
-                -- folding or unfolding (toggleCollapsed): the grid shown as an empty
-                -- one rolling, the real one back when it is out
+                -- Keep the child out of input until the fold ends. Its visible
+                -- part is drawn under the header by prerender.
                 local t = T.anim((now - s.foldMs) / SECTION_MS, "anim.fold")
                 if t >= 1 then
                     s.foldMs, s.foldFrom = nil, nil
@@ -309,7 +331,7 @@ function KnoxInventoryPanel:relayout()
                     busy = true
                 end
             end
-            s.view:setY(s.y + T.sectionH + GRID_TOP)
+            s.view:setY(s.y + headerH + GRID_TOP)
             local gx = s.x + gridOffset(s.view.layout.shape, s.view:getWidth())
             if s.view:getX() ~= gx then s.view:setX(gx) end
             y = y + shown + T.gap
@@ -345,9 +367,11 @@ end
 -- choice, 2026-10-20 - "4x7+10 1.3/19" told the grid's shape, not how much
 -- room is left): ten cubes are the whole bag, as many light up as it is full
 -- (one at least while anything is in it), the numbers right of them. Cells
--- in sand; the weight in green, yellow from 80 % of the limit, red over it.
+-- in sand; the weight in green, sand from 50 % of the limit, red from 80 %.
 -- Pockets have no weight limit of their own: cells only.
 local METER_CUBES = 10
+local meterLabelRect = {}
+local meterLabelOpts = {}
 
 --- Cells of a grid in all (its shape's, or its columns and rows).
 local function totalCells(L)
@@ -378,11 +402,17 @@ end
 
 --- (`n` cubes; `ui` nil: only where it would end; `st`, `key`: where the cubes'
 --- easing is kept)
-local function meter(ui, right, y, frac, text, c, n, st, key)
+local function meter(ui, right, y, frac, text, c, n, st, key, h)
+    local headerMeter = h ~= nil
+    h = h or T.sectionH
     local f = T.fontText
     local tw = T.measure(f, text)
     local x = right - tw
-    if ui then T.label(ui, text, {x, y, tw, T.sectionH}, T.color.dim, {font = f}) end
+    if ui then
+        meterLabelRect[1], meterLabelRect[2], meterLabelRect[3], meterLabelRect[4] = x, y, tw, h
+        meterLabelOpts.font, meterLabelOpts.inkRef = f, headerMeter and "0" or nil
+        T.label(ui, text, meterLabelRect, T.color.dim, meterLabelOpts)
+    end
     local cs = math.max(5, math.floor(T.sectionH * 0.22))
     local gap = 2
     local w = n * cs + (n - 1) * gap
@@ -392,7 +422,7 @@ local function meter(ui, right, y, frac, text, c, n, st, key)
     if frac > 0 then lit = math.max(1, math.min(n, math.ceil(frac * n - 1e-6))) end
     -- (in fractions of the meter, so that 10 cubes turning to 5 is not a jump)
     local shown = shownLit(st, key, lit / n) * n
-    local cy = y + math.floor((T.sectionH - cs) / 2)
+    local cy = y + math.floor((h - cs) / 2 + (headerMeter and 0.5 or 0))
     for i = 0, n - 1 do
         local cx = x + i * (cs + gap)
         T.rect(ui, cx, cy, cs, cs, T.color.border)
@@ -403,25 +433,29 @@ local function meter(ui, right, y, frac, text, c, n, st, key)
 end
 KnoxInventoryPanel.meter = meter   -- (the news post's live backpack, KnoxNewsLive: the same cubes - 2026-11-15)
 
-local function meters(ui, s, L, player, right, y, n)
-    s.meterSt = s.meterSt or {}
-    local wt, cap = L.container:getCapacityWeight(), L.container:getEffectiveCapacity(player)
+function KnoxInventoryPanel.capacityMeters(ui, st, L, player, right, y, n, h, used)
+    local wt = L.container:getCapacityWeight()
+    local cap = player and L.container:getEffectiveCapacity(player) or L.container:getCapacity()
     local frac = cap > 0 and wt / cap or 0
-    local c = frac > 1 and T.color.bad or (frac >= 0.8 and T.color.warn or T.color.good)
-    local x = meter(ui, right, y, frac, round1(wt) .. "/" .. round1(cap) .. " " .. getText("IGUI_Knox_Kg"), c, n, s.meterSt, "w")
+    local c = frac >= 0.8 and T.color.bad or (frac >= 0.5 and T.color.capacityMid or T.color.good)
+    local x = meter(ui, right, y, frac, round1(wt) .. "/" .. round1(cap) .. " " .. T.upper(getText("IGUI_Knox_Kg")), c, n, st, "w", h)
     -- no limit (KnoxGrid.free): the weight alone - the cells have no end to count to (the author 2026-11-15)
     if L.free then return x end
     x = x - 12
     local total = math.max(1, totalCells(L))
-    local used = s.cellsUsed or 0
-    return meter(ui, x, y, used / total, used .. "/" .. total, T.color.accent, n, s.meterSt, "c")
+    return meter(ui, x, y, used / total, used .. "/" .. total, T.color.accent, n, st, "c", h)
+end
+
+local function meters(ui, s, L, player, right, y, n)
+    s.meterSt = s.meterSt or {}
+    return KnoxInventoryPanel.capacityMeters(ui, s.meterSt, L, player, right, y, n, headerHeight(), s.cellsUsed or 0)
 end
 
 local function drawMeters(ui, s, L, player, right, y)
     -- pockets: no cubes, only the grid's size as before (the author, 2026-10-20)
     if s.pockets then
         local text = KnoxGrid.sizeText(L)
-        return right - T.label(ui, text, {right, y, 0, T.sectionH}, T.color.dim, {font = T.fontText, align = "right"})
+        return right - T.label(ui, text, {right, y, 0, headerHeight()}, T.color.dim, {font = T.fontText, align = "right"})
     end
     -- (the cells counted by the grid's own build while the grid is up - KnoxGrid.cellsOf;
     -- rolled up, it isn't built: then counted a few times a second, not every frame)
@@ -439,6 +473,36 @@ local function drawMeters(ui, s, L, player, right, y)
     return meters(ui, s, L, player, right, y, n)
 end
 
+local function drawFoldingGrid(panel, view, height)
+    if height <= 0 then return end
+    local x = view:getAbsoluteX() - panel:getAbsoluteX()
+    local y = view:getAbsoluteY() - panel:getAbsoluteY()
+    local outset = KnoxGridView.FRAME_OUTSET
+    local left = math.max(-outset, -x)
+    local right = math.min(view:getWidth() + outset, panel:getWidth() - x)
+    local top = math.max(-outset, -y)
+    local bottom = math.min(height, panel:getHeight() - y)
+    if right <= left or bottom <= top then return end
+
+    -- UIElement skips drawing when hidden. Show it only for these draw calls;
+    -- it stays hidden for normal child rendering and input dispatch.
+    local element = view.javaObject
+    element:setVisible(true)
+    view:setStencilRect(left, top, right - left, bottom - top)
+    view:renderGrid(bottom)
+    -- Fade towards the moving edge, narrowing the band near the natural bottom
+    -- so the grid's own frame comes back smoothly at the end of the fold.
+    local fade = math.min(28, view:getHeight() - height, height - top)
+    local c = T.color.window
+    for i = math.max(0, height - bottom), fade - 1 do
+        local a = 1 - i / fade
+        view:drawRect(left, height - i - 1, right - left, 1, a * a, c.r, c.g, c.b)
+    end
+    view:clearStencilRect()
+    view:repaintStencilRect(left, top, right - left, bottom - top)
+    element:setVisible(false)
+end
+
 function KnoxInventoryPanel:prerender()
     local now = getTimestampMs()
     if now - self.lastCheckMs > REFRESH_MS then
@@ -448,7 +512,8 @@ function KnoxInventoryPanel:prerender()
         end
     end
 
-    if self.animating then
+    local headerH = headerHeight()
+    if self.animating or self.sectionHeaderH ~= headerH then
         self:relayout()
     else
         for _, s in ipairs(self.sections) do
@@ -467,36 +532,37 @@ function KnoxInventoryPanel:prerender()
     box[3], box[4] = self:getWidth(), self:getHeight()
 
     local player = self:player()
-    local ft = T.fontH(T.fontText)
     local active = KnoxActions.activeContainer(player)
     local hover = self:isMouseOver() and self:sectionAtHeader(self:getMouseX(), self:getMouseY())
     -- sections rolling up: the header (its name only) and what is left of the grid
     for _, g in ipairs(self.ghosts or {}) do
         if g.shown and g.shown > 0 then
-            local hh = math.min(T.sectionH, g.shown)
+            local hh = math.min(headerH, g.shown)
             local hx = KnoxInventoryPanel.headerX()
             T.rect(self, hx, g.y, KnoxInventoryPanel.headerW(), hh, T.color.header, T.bgAlpha() * g.k)
-            if hh >= T.sectionH then
-                T.text(self, T.upper(g.title or ""), hx + 8, g.y + math.floor((T.sectionH - T.fontH(T.fontCaps)) / 2),
+            if hh >= headerH then
+                T.text(self, T.upper(g.title or ""), hx + 8, g.y + math.floor((headerH - T.fontH(T.fontCaps)) / 2),
                     T.color.dim, T.fontCaps, g.k)
             end
-            drawUnrolled(self, T.pad, g.y + T.sectionH + GRID_TOP, g.cols or 1, g.shown - T.sectionH - GRID_TOP, g.k, g.shape)
+            drawUnrolled(self, T.pad, g.y + headerH + GRID_TOP, g.cols or 1, g.shown - headerH - GRID_TOP, g.k, g.shape)
         end
     end
     for _, s in ipairs(self.sections) do
       -- unrolling: its header is there at once, its grid comes out from under it
-      if (s.appearMs and not s.collapsed) or s.foldMs then
-          drawUnrolled(self, s.x, s.y + T.sectionH + GRID_TOP, s.view.layout.cols, (s.shown or 0) - T.sectionH - GRID_TOP, 1, s.view.layout.shape)
+      if s.foldMs then
+          drawFoldingGrid(self, s.view, s.shown - headerH - GRID_TOP)
+      elseif s.appearMs and not s.collapsed then
+          drawUnrolled(self, s.x, s.y + headerH + GRID_TOP, s.view.layout.cols, (s.shown or 0) - headerH - GRID_TOP, 1, s.view.layout.shape)
       end
       do
         local L = s.view.layout
         local hx, vw = KnoxInventoryPanel.headerX(), KnoxInventoryPanel.headerW()
         local sy = s.y
         local isActive = s.view.container == active
-        T.rect(self, hx, sy, vw, T.sectionH, T.color.header, T.bgAlpha())
-        if hover == s and not isActive then self:drawRect(hx, sy, vw, T.sectionH, 0.05, 1, 1, 1) end
+        T.rect(self, hx, sy, vw, headerH, T.color.header, T.bgAlpha())
+        if hover == s and not isActive then self:drawRect(hx, sy, vw, headerH, 0.05, 1, 1, 1) end
         if isActive then
-            T.tileFrame(self, hx, sy, vw, T.sectionH, T.color.accent, 1, 3)
+            T.tileFrame(self, hx, sy, vw, headerH, T.color.accent, 1, HEADER_FRAME)
         end
         -- how full it is: cubes of the cells and of the weight (see drawMeters);
         -- a note goes left of them (things that did not fit), or instead of them
@@ -511,20 +577,21 @@ function KnoxInventoryPanel:prerender()
         -- collapse button at the right end, the info left of it
         local b = self:collapseRect(s)
         local bHover = self:isMouseOver() and T.inRect(self:getMouseX(), self:getMouseY(), b)
-        -- (pointing right: unfold; down: fold)
-        T.iconButton(self, b, s.collapsed and "right" or "down", bHover)
+        local turn = foldChevron(s, now)
+        HEADER_BUTTON_STYLE.turn = turn
+        T.iconButton(self, b, turn >= 0.5 and "right" or "down", bHover, HEADER_BUTTON_STYLE)
         -- Sort (KnoxOrder): the same picture as the surroundings' header has
         local sr = self:sortRect(s)
         local sHover = self:isMouseOver() and T.inRect(self:getMouseX(), self:getMouseY(), sr)
-        T.border(self, sr[1], sr[2], sr[3], sr[4], sHover and T.color.accent or T.color.tileEdge)
+        T.tileFrame(self, sr[1], sr[2], sr[3], sr[4], sHover and T.color.accent or T.color.tileEdge, 1, HEADER_BUTTON_STYLE.thickness)
         if KnoxLootPanel and KnoxLootPanel.drawIcon then
-            KnoxLootPanel.drawIcon(self, sr, "sort", sHover and T.color.accent or T.color.text)
+            KnoxLootPanel.drawIcon(self, sr, "sort", sHover and T.color.accent or T.color.text, 1, true)
         end
         -- Compact (no limit only: KnoxOrder.compact), left of Sort
         local cr = self:compactRect(s)
         if cr then
             local cHover = self:isMouseOver() and T.inRect(self:getMouseX(), self:getMouseY(), cr)
-            T.border(self, cr[1], cr[2], cr[3], cr[4], cHover and T.color.accent or T.color.tileEdge)
+            T.tileFrame(self, cr[1], cr[2], cr[3], cr[4], cHover and T.color.accent or T.color.tileEdge, 1, HEADER_BUTTON_STYLE.thickness)
             if KnoxLootPanel and KnoxLootPanel.drawIcon then
                 KnoxLootPanel.drawIcon(self, cr, "compact", cHover and T.color.accent or T.color.text)
             end
@@ -532,23 +599,22 @@ function KnoxInventoryPanel:prerender()
         local er = self:eyeRect(s)
         if er then
             local eHover = self:isMouseOver() and T.inRect(self:getMouseX(), self:getMouseY(), er)
-            T.border(self, er[1], er[2], er[3], er[4], eHover and T.color.accent or T.color.tileEdge)
-            KnoxOrder.drawEye(self, er, eHover and T.color.accent or T.color.text, KnoxOrder.ghostK())
+            T.tileFrame(self, er[1], er[2], er[3], er[4], eHover and T.color.accent or T.color.tileEdge, 1, HEADER_BUTTON_STYLE.thickness)
+            KnoxOrder.drawEye(self, er, eHover and T.color.accent or T.color.text, KnoxOrder.ghostK(), 1, true)
         end
-        local ty = sy + math.floor((T.sectionH - ft) / 2)
         local infoRight = (er or cr or sr)[1] - 6
         if not searching then
             infoRight = drawMeters(self, s, L, player, infoRight, sy) - (info and 10 or 0)
         end
         local infoW = 0
         if info then
-            infoW = T.label(self, info, {infoRight, sy, 0, T.sectionH}, searching and T.color.dim or T.color.bad,
+            infoW = T.label(self, info, {infoRight, sy, 0, headerH}, searching and T.color.dim or T.color.bad,
                 {font = T.fontText, align = "right"})
         end
         -- (a long container's name slides instead of being cut with a dot - the author,
         -- 2026-10-21; on the height the layout kit would put it at)
         local title = T.upper(s.title)
-        local _, tyInk = T.inkOrigin(title, hx + 8, sy, 0, T.sectionH, T.fontCaps)
+        local _, tyInk = T.inkOrigin(title, hx + 8, sy, 0, headerH, T.fontCaps)
         self.titleSt = self.titleSt or {}
         local tst = self.titleSt[s.title]
         if not tst then
@@ -562,8 +628,9 @@ end
 
 --- The collapse button of a section's header, in content coordinates.
 function KnoxInventoryPanel:collapseRect(s)
-    local bs = T.sectionH - 8
-    return {KnoxInventoryPanel.headerX() + KnoxInventoryPanel.headerW() - bs - 4, s.y + 4, bs, bs}
+    local inset = HEADER_BUTTON_INSET
+    local bs = headerHeight() - 2 * inset
+    return {KnoxInventoryPanel.headerX() + KnoxInventoryPanel.headerW() - bs - inset, s.y + inset, bs, bs}
 end
 
 --- The Sort button, left of the collapse button.
@@ -606,7 +673,7 @@ function KnoxInventoryPanel:sectionAtHeader(x, y)
     local hx = KnoxInventoryPanel.headerX()
     if x < hx or x >= hx + KnoxInventoryPanel.headerW() then return nil end
     for _, s in ipairs(self.sections) do
-        if y >= s.y and y < s.y + T.sectionH then return s end
+        if y >= s.y and y < s.y + headerHeight() then return s end
     end
     return nil
 end
@@ -691,7 +758,7 @@ function KnoxInventoryPanel:insertAt(s, x, y)
     local cy = y
     local at = nil
     for i, sec in ipairs(self.sections) do
-        if cy >= sec.y - T.gap and cy < sec.y + T.sectionH then at = i break end
+        if cy >= sec.y - T.gap and cy < sec.y + headerHeight() then at = i break end
     end
     if not at and cy >= self.contentH - T.gap then at = #self.sections + 1 end
     if not at then return nil end
@@ -812,12 +879,13 @@ function KnoxInventoryPanel:drawMoving()
         self:drawRect(x + w - 3, y - 6, 3, 12, 1, c.r, c.g, c.b)
     end
     -- the dragged section's own header dims while it is being moved
-    self:drawRect(x, s.y, w, T.sectionH, 0.45, 0, 0, 0)
+    local headerH = headerHeight()
+    self:drawRect(x, s.y, w, headerH, 0.45, 0, 0, 0)
     if self.moving then
-        local my = self:getMouseY() - math.floor(T.sectionH / 2)
-        T.rect(self, x, my, w, T.sectionH, T.color.header, 0.85 * T.bgAlpha())
-        T.tileFrame(self, x, my, w, T.sectionH, c, 1, 3)
-        T.text(self, T.upper(s.title), x + 8, my + math.floor((T.sectionH - T.fontH(T.fontCaps)) / 2), T.color.accent, T.fontCaps)
+        local my = self:getMouseY() - math.floor(headerH / 2)
+        T.rect(self, x, my, w, headerH, T.color.header, 0.85 * T.bgAlpha())
+        T.tileFrame(self, x, my, w, headerH, c, 1, HEADER_FRAME)
+        T.text(self, T.upper(s.title), x + 8, my + math.floor((headerH - T.fontH(T.fontCaps)) / 2), T.color.accent, T.fontCaps)
     end
 end
 
@@ -836,7 +904,7 @@ function KnoxInventoryPanel:drawPocketsHint()
     end
     w = w + 16
     local h = #list * (fh + 2) + 12
-    local x, y = s.x, s.y + T.sectionH + 2
+    local x, y = s.x, s.y + headerHeight() + 2
     T.rect(self, x, y, w, h, T.color.window)
     T.border(self, x, y, w, h, T.color.accent)
     local ty = y + 6
@@ -870,7 +938,7 @@ function KnoxInventoryPanel:drawNoRoom()
             if not f.ok then
                 -- the header plate here; the grid darkens itself, on its own cells
                 -- and compartments (KnoxGridView:drawNoRoomMask)
-                self:drawRect(KnoxInventoryPanel.headerX(), s.y, KnoxInventoryPanel.headerW(), T.sectionH, 0.55, 0.03, 0.03, 0.03)
+                self:drawRect(KnoxInventoryPanel.headerX(), s.y, KnoxInventoryPanel.headerW(), headerHeight(), 0.55, 0.03, 0.03, 0.03)
                 if not s.collapsed then s.view.knoxNoRoom = true end
             end
         end

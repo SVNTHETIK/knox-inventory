@@ -169,8 +169,7 @@ function KnoxQuickSlot:render()
         level = T.levelOf(self, item)   -- (its state: the colour's height, condition_v3, the author, 2026-10-31)
         dy, da = T.settleIn(self, (not leaving) and item or nil)   -- just hung here: it settles in
     end
-    local windowOpen = item and not leaving and ((KnoxInspectWindow and KnoxInspectWindow.isOpen(item))
-        or (KnoxFluidWindow and KnoxFluidWindow.isOpen(item)))
+    local windowOpen = item and not leaving and KnoxThread.isOpenFor(item)
     -- (from the ready list while the slot is not under the mouse: the key is all it
     -- shows - the item, its place, how it comes in, its colour, its number, its state,
     -- a window about it)
@@ -213,9 +212,6 @@ function KnoxQuickSlot:render()
         elseif over then
             edge = item and T.color.tileHover or T.color.hoverEdge
         end
-        if windowOpen then
-            edge = T.color.accent   -- being inspected, or in the pouring window
-        end
         KnoxEquip.drawSlotFrame(self, w, h, edge, leaving)
         if L then T.listEnd(L) end
     end
@@ -232,6 +228,8 @@ function KnoxQuickSlot:render()
     end
     if item and not leaving and KnoxContextMenu and KnoxContextMenu.isTarget(item) then
         KnoxContextMenu.drawTarget(self, 0, 0, w, h, frame)   -- its context menu is open
+    elseif windowOpen then
+        T.itemWindowHighlight(self, 0, 0, w, h, KnoxThread.FRAME)
     end
     if progress then T.progress(self, 0, 0, w, h, progress) end
     local use = item and not leaving and KnoxGrid.useNow[item]
@@ -974,8 +972,8 @@ local function addVisibleBandItems(view, sel, x0, y0, x1, y1)
         math.min(y1, hy + holder:getHeight(), vy + h) - vy)
 end
 
--- A band from the empty space or a main grid can cross both columns.
--- Only the portions of tiles visible inside their scroll areas take part.
+-- One band can cross both columns and the grids in open container windows.
+-- Clip each grid to the area that contains it.
 function KnoxScreen:updateSelectionBand()
     local b = KnoxSelect.band
     local mx, my = getMouseX(), getMouseY()
@@ -985,13 +983,18 @@ function KnoxScreen:updateSelectionBand()
     end
     if b.active then
         local ax, ay = self:getAbsoluteX(), self:getAbsoluteY()
-        local x = math.max(ax + self.columns[2].x, math.min(ax + self:getWidth(), mx))
-        local y = math.max(ay + self.colY, math.min(ay + self.colY + self.colH, my))
+        local windows = KnoxContainerWindow.list
+        local hasWindows = #windows > 0
+        local x = math.max(hasWindows and ax or ax + self.columns[2].x, math.min(ax + self:getWidth(), mx))
+        local top = hasWindows and ay or ay + self.colY
+        local bottom = hasWindows and ay + self:getHeight() or ay + self.colY + self.colH
+        local y = math.max(top, math.min(bottom, my))
         local invScroll = self.inventory:getYScroll()
         local loot = self.loot
         local lootScroll = loot and loot.area:getYScroll()
-        if x ~= b.x1 or y ~= b.y1 or invScroll ~= b.invScroll or lootScroll ~= b.lootScroll then
+        if x ~= b.x1 or y ~= b.y1 or invScroll ~= b.invScroll or lootScroll ~= b.lootScroll or #windows ~= b.windowCount then
             b.x1, b.y1, b.invScroll, b.lootScroll = x, y, invScroll, lootScroll
+            b.windowCount = #windows
             local x0, x1 = math.min(b.x0, x), math.max(b.x0, x)
             local y0, y1 = math.min(b.y0, y), math.max(b.y0, y)
             local sel = b.selected
@@ -1001,6 +1004,11 @@ function KnoxScreen:updateSelectionBand()
                 addVisibleBandItems(section.view, sel, x0, y0, x1, y1)
             end
             if loot then addVisibleBandItems(loot.view, sel, x0, y0, x1, y1) end
+            for _, window in ipairs(windows) do
+                if window.host == self and window:getIsVisible() then
+                    addVisibleBandItems(window.view, sel, x0, y0, x1, y1)
+                end
+            end
             KnoxSelect.items = sel
             KnoxSelect.toggles = KnoxSelect.toggles + 1
         end

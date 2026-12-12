@@ -128,9 +128,7 @@ end
 function S.clamp01(v) return math.max(0, math.min(1, v)) end
 --- The mockup's CSS "ease-in-out" (near enough).
 function S.ease(k)
-    k = math.max(0, math.min(1, k))
-    if k < 0.5 then return 2 * k * k end
-    return 1 - (-2 * k + 2) ^ 2 / 2
+    return T.easeInOut(k)
 end
 --- A value moving to 1 (on) or 0 in `dur` seconds.
 function S.toward(v, on, dt, dur)
@@ -443,7 +441,7 @@ end
 local function animFraction(cd, now)
     local goal = cd.animOpen and 1 or 0
     if cd.animAt and T.animOn() then
-        local t = (now - cd.animAt) / 0.25
+        local t = (now - cd.animAt) * 1000 / T.FOLD_CHEVRON_MS
         if t < 1 then return cd.animFrom + (goal - cd.animFrom) * S.ease(t) end
     end
     cd.animAt = nil

@@ -8,6 +8,7 @@
 
 require "ISUI/ISPanel"
 require "Knox/KnoxTheme"
+require "Knox/KnoxThread"
 require "Knox/KnoxWindowDrag"
 require "Knox/KnoxFluidWindow"
 
@@ -84,14 +85,13 @@ function KnoxFluidInfo:rects()
     local R = {}
     local closeT = getText("IGUI_Knox_Close")
     R.close = {pad, L.btnY, L.w - pad * 2, L.btnH, closeT}
-    local s = L.headerH - 8
-    R.x = {L.w - s - 4, 4, s, s}
+    R.x = {KnoxThread.closeRect(L.w, L.headerH)}
     R.slot = {L.infoX, L.top, L.slotS, L.slotS}
     return R
 end
 
 function KnoxFluidInfo:prerender()
-    if T.unfold(self) then return end   -- opening or closing: only its plate
+    if KnoxThread.unfold(self) then return end   -- opening or closing: only its plate
     if not self:validate() then return end
     local L, pad = self.L, T.pad
     local w, h = self:getWidth(), self:getHeight()
@@ -108,17 +108,10 @@ function KnoxFluidInfo:prerender()
     end
 
     -- plate as the other windows
-    self:drawRect(4, 6, w, h, 0.45, 0, 0, 0)
-    T.rect(self, 0, 0, w, h, T.color.window)
-    T.rect(self, 0, 0, w, L.headerH, T.color.header)
-    T.rect(self, 0, L.headerH, w, 1, T.color.border)
-    T.border(self, 0, 0, w, h, T.color.hoverEdge)
-    local ac, a = T.color.accent, self.knoxMove and 1 or 0.5
-    self:drawRectBorder(0, 0, w, h, a, ac.r, ac.g, ac.b)
-    self:drawRectBorder(1, 1, w - 2, h - 2, a, ac.r, ac.g, ac.b)
-    T.caps(self, T.fit(getText("Fluid_Info_Panel"), T.fontCaps, R.x[1] - pad * 2), pad,
-        math.floor((L.headerH - T.fontH(T.fontCaps)) / 2), T.color.bright)
-    T.closeButton(self, R.x[1], R.x[2], R.x[3], over and inRect(mx, my, R.x))
+    KnoxThread.drawWindow(self, w, h, L.headerH, self.knoxMove and 1 or 0.5)
+    T.inkLeft(self, T.fit(T.upper(getText("Fluid_Info_Panel")), T.fontCaps, R.x[1] - pad * 2), pad,
+        KnoxThread.FRAME, L.headerH - KnoxThread.FRAME, T.color.bright)
+    T.closeButton(self, R.x[1], R.x[2], R.x[3], over and inRect(mx, my, R.x), KnoxThread.FRAME)
 
     -- the tank
     F.drawTank(self, L.tankX, L.top, L.tankW, L.tankH, fc, nil, nil, false)

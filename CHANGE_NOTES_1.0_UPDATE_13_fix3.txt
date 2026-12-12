@@ -1,0 +1,9 @@
+[h1]Knox Inventory 1.0 BETA: a small fix[/h1]
+[list]
+[*]Drag a selection box across an open container to select items inside it. You can also start the selection in empty space inside the window.
+[*]Container headers and linked windows now use consistent borders and highlights. Open bags show cell usage and weight, and the weight indicator turns sand at 50% and red at 80%.
+[*]Folding a bag smoothly reveals or hides its items along with the grid.
+[*]The vanilla inventory shows magazine ammo counts while the Knox reload menu is enabled.
+[/list]
+
+Join us on [url=https://discord.gg/HKpREqdDqD]Discord[/url].

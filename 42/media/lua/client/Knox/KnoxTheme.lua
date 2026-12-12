@@ -209,6 +209,14 @@ function T.anim(t, key)
     return t
 end
 
+function T.easeInOut(k)
+    k = math.max(0, math.min(1, k))
+    if k < 0.5 then return 2 * k * k end
+    return 1 - (-2 * k + 2) ^ 2 / 2
+end
+
+T.FOLD_CHEVRON_MS = 250
+
 -- A tile settling into its cell, shared by the grid and the Order preview (2026-12-10).
 T.TILE_SETTLE_MS = 160
 function T.tileSettle(t, cell)
@@ -425,6 +433,7 @@ local function hex(s)
     }
 end
 
+local SAND_ACCENT = "#d4c38a"
 T.color = {
     window   = hex("#121414"),
     header   = hex("#1a1d1d"),
@@ -440,7 +449,8 @@ T.color = {
     text     = hex("#d9d6c8"),
     bright   = hex("#ece8d8"),
     dim      = hex("#8f9289"),
-    accent   = hex("#d4c38a"),
+    accent   = hex(SAND_ACCENT),
+    capacityMid = hex(SAND_ACCENT), -- weight warning stays sand across skins
     ok       = hex("#6ca050"),
     slotDropOk = hex("#5aa263"), -- valid drop on equipment and quick slots (2026-12-11)
     bad      = hex("#be463c"),
@@ -903,9 +913,10 @@ T.inkBox = inkBox
 -- where T.inkCentre starts drawing `s` in the box x, y, w, h
 -- (the boxes taken from the cache as they are when both are in it: some 1.6 us a
 -- caption went on asking for them value by value - offline, the game's Lua, 2026-10-28)
-local function inkStart(s, x, y, w, h, font)
+local function inkStart(s, x, y, w, h, font, inkRef)
+    inkRef = inkRef or "H"
     local byFont = type(font) == "table" and inkCache[font.key]
-    local box, cap = byFont and byFont[s], byFont and byFont.H
+    local box, cap = byFont and byFont[s], byFont and byFont[inkRef]
     -- Up and down by a plain capital's height, whatever the text: letters with a
     -- tail (Д, Щ, Ц) or a mark (Ё, Й) moved a caption off the line, and a number
     -- next to it then sat on another level ("НАЙДЕНО 4" - seen 2026-10-14). So
@@ -917,7 +928,7 @@ local function inkStart(s, x, y, w, h, font)
             y + math.floor((h - (cap[4] - cap[2])) / 2 + 0.5) - cap[2]
     end
     local left, _, right = inkBox(font, s)
-    local _, top, _, bottom = inkBox(font, "H")
+    local _, top, _, bottom = inkBox(font, inkRef)
     local tx = x + math.floor((w - (right - left)) / 2 + 0.5) - left
     local ty = y + math.floor((h - (bottom - top)) / 2 + 0.5) - top
     if string.byte(s, 1) == 49 and string.find(s, "^%d+$") then tx = tx - 1 end
@@ -997,9 +1008,9 @@ function T.label(ui, s, r, c, opts)
     local w = T.measure(font, s)
     local tx, ty
     if align == "centre" then
-        tx, ty = T.inkOrigin(s, r[1], r[2], r[3], r[4], font)
+        tx, ty = T.inkOrigin(s, r[1], r[2], r[3], r[4], font, opts.inkRef)
     else
-        local _, oy = T.inkOrigin(s, r[1], r[2], w, r[4], font)
+        local _, oy = T.inkOrigin(s, r[1], r[2], w, r[4], font, opts.inkRef)
         tx, ty = align == "right" and (r[1] + r[3] - w) or r[1], oy
     end
     T.drawText(ui, s, tx, ty, c.r, c.g, c.b, opts.a or 1, font)
@@ -1090,8 +1101,7 @@ local function turnChevronDot(ui, tex, cx, cy, x, y, ca, sa, c)
 end
 
 -- Turn the existing chevron around the centre of its pixel bounds (2026-12-10).
-local function turnChevron(ui, tex, r, cs, turn, c)
-    local angle = math.pi * turn
+local function turnChevron(ui, tex, r, cs, angle, c)
     local ca, sa = math.cos(angle), math.sin(angle)
     local cx, cy = r[1] + r[3] / 2, r[2] + r[4] / 2
     local left, top = -cs - 1, -(cs + 2) / 2
@@ -1119,28 +1129,33 @@ function T.iconButton(ui, r, glyph, hot, opts)
     local turn = opts and opts.turn
     if turn and turn > 0 and turn < 1 then
         local tex = T.readyTex("media/white.png")
-        if tex then return turnChevron(ui, tex, r, cs, turn, c) end
+        if tex then return turnChevron(ui, tex, r, cs, (opts.turnAngle or math.pi) * turn, c) end
     end
     -- the chevron's whole block (2 px squares: 2cs + 2 across, cs + 2 deep) in the middle of the
     -- button - set by its middle pixel, the squares growing right and down, it stood 1 px right
     -- and 1.5 px low (the critic 2026-11-15, the author: "поправить")
     local long, deep = cs * 2 + 2, cs + 2
     local across = glyph == "down" or glyph == "up"
+    local iconH = across and deep or long
+    -- Equal pixel margins need the button and glyph heights to have the same parity.
+    local trimY = opts and opts.centreY and (r[4] - iconH) % 2 or 0
     local x0 = r[1] + math.floor((r[3] - (across and long or deep)) / 2)
-    local y0 = r[2] + math.floor((r[4] - (across and deep or long)) / 2)
+    local y0 = r[2] + math.floor((r[4] - iconH + trimY) / 2)
     for i = 0, cs do
         if glyph == "down" then
-            ui:drawRect(x0 + i, y0 + i, 2, 2, 1, c.r, c.g, c.b)
-            ui:drawRect(x0 + cs * 2 - i, y0 + i, 2, 2, 1, c.r, c.g, c.b)
+            local dotH = i == cs and 2 - trimY or 2
+            ui:drawRect(x0 + i, y0 + i, 2, dotH, 1, c.r, c.g, c.b)
+            ui:drawRect(x0 + cs * 2 - i, y0 + i, 2, dotH, 1, c.r, c.g, c.b)
         elseif glyph == "up" then
-            ui:drawRect(x0 + i, y0 + cs - i, 2, 2, 1, c.r, c.g, c.b)
-            ui:drawRect(x0 + cs * 2 - i, y0 + cs - i, 2, 2, 1, c.r, c.g, c.b)
+            local dotH = i == 0 and 2 - trimY or 2
+            ui:drawRect(x0 + i, y0 + cs - i, 2, dotH, 1, c.r, c.g, c.b)
+            ui:drawRect(x0 + cs * 2 - i, y0 + cs - i, 2, dotH, 1, c.r, c.g, c.b)
         elseif glyph == "right" then
             ui:drawRect(x0 + i, y0 + i, 2, 2, 1, c.r, c.g, c.b)
-            ui:drawRect(x0 + i, y0 + cs * 2 - i, 2, 2, 1, c.r, c.g, c.b)
+            ui:drawRect(x0 + i, y0 + cs * 2 - i - trimY, 2, 2, 1, c.r, c.g, c.b)
         else   -- left
             ui:drawRect(x0 + cs - i, y0 + i, 2, 2, 1, c.r, c.g, c.b)
-            ui:drawRect(x0 + cs - i, y0 + cs * 2 - i, 2, 2, 1, c.r, c.g, c.b)
+            ui:drawRect(x0 + cs - i, y0 + cs * 2 - i - trimY, 2, 2, 1, c.r, c.g, c.b)
         end
     end
 end
@@ -1183,8 +1198,8 @@ function T.countPlate(ui, st, text, right, y, h, on, inset, a)
     return bx
 end
 --- Where T.inkCentre would start drawing `s` in the box: x, y.
-function T.inkOrigin(s, x, y, w, h, font)
-    return inkStart(s, x, y, w, h, font or T.fontCaps)
+function T.inkOrigin(s, x, y, w, h, font, inkRef)
+    return inkStart(s, x, y, w, h, font or T.fontCaps, inkRef)
 end
 
 --- A capital's height in pixels (what goes under a name is placed by it).
@@ -1385,6 +1400,13 @@ function T.tileFrame(ui, x, y, w, h, c, a, thickness)
     ui:drawRect(x, y + h - t, w, t, a, c.r, c.g, c.b)
     ui:drawRect(x, y + t, t, h - 2 * t, a, c.r, c.g, c.b)
     ui:drawRect(x + w - t, y + t, t, h - 2 * t, a, c.r, c.g, c.b)
+end
+
+--- Highlight the item a menu or container window belongs to.
+function T.itemWindowHighlight(ui, x, y, w, h, thickness)
+    local c = T.color.accent
+    ui:drawRect(x, y, w, h, 0.14, c.r, c.g, c.b)
+    T.tileFrame(ui, x, y, w, h, c, 1, thickness)
 end
 
 -- The frost in the winter bar's menu (the author, 2026-11-01): under the mouse the edge of the
@@ -1643,9 +1665,14 @@ end
 --- frame is a button's: 1 px grey at rest, 2 px sand under the mouse (as every
 --- sand frame - a 1 px sand one beside a button's 2 px looked of another kind,
 --- 2026-10-14).
-function T.closeButton(ui, x, y, s, hover)
+function T.closeButton(ui, x, y, s, hover, thickness)
     local c = hover and T.color.accent or T.color.text
-    if hover then T.tileFrame(ui, x, y, s, s, T.color.accent) else T.border(ui, x, y, s, s, T.color.tileEdge) end
+    local edge = hover and T.color.accent or T.color.tileEdge
+    if hover or thickness then
+        T.tileFrame(ui, x, y, s, s, edge, 1, thickness)
+    else
+        T.border(ui, x, y, s, s, edge)
+    end
     -- two diagonals of 2 px dots over the same square [m, s - m) both ways
     local m = math.floor(s / 3)
     local n = s - 2 * m - 2
@@ -2385,7 +2412,7 @@ end
 local UNFOLD_MS, FOLD_MS = 170, 130
 T.folding = {}
 
-local function foldPlate(win, k, sx, sy, sw, sh)
+local function foldPlate(win, k, sx, sy, sw, sh, thickness)
     local w, h = win:getWidth(), win:getHeight()
     if sx then
         sx, sy = sx - win:getAbsoluteX(), sy - win:getAbsoluteY()
@@ -2398,16 +2425,20 @@ local function foldPlate(win, k, sx, sy, sw, sh)
     local a = 0.15 + 0.8 * k
     T.rect(win, x, y, fw, fh, T.color.window, a)
     T.rect(win, x, y, fw, math.min(fh, math.floor((T.sectionH + 4) * k + 0.5)), T.color.header, a)
-    T.border(win, x, y, fw, fh, T.color.accent, a)
+    if thickness and fw >= 2 * thickness and fh >= 2 * thickness then
+        T.tileFrame(win, x, y, fw, fh, T.color.accent, a, thickness)
+    else
+        T.border(win, x, y, fw, fh, T.color.accent, a)
+    end
 end
 
-function T.unfold(win, sx, sy, sw, sh)
+function T.unfold(win, sx, sy, sw, sh, thickness)
     local now = getTimestampMs()
     if win.foldMs then
         -- closing: the plate shrinks back to where it came from
         local t = math.min(1, T.anim((now - win.foldMs) / FOLD_MS, win.knoxAnimKey))
         local k = (1 - t) * (1 - t)
-        if k > 0.01 then foldPlate(win, k, sx, sy, sw, sh) end
+        if k > 0.01 then foldPlate(win, k, sx, sy, sw, sh, thickness) end
         return true
     end
     if not win.openedMs then win.openedMs = now end
@@ -2428,7 +2459,7 @@ function T.unfold(win, sx, sy, sw, sh)
             end
         end
     end
-    foldPlate(win, 1 - (1 - t) * (1 - t), sx, sy, sw, sh)
+    foldPlate(win, 1 - (1 - t) * (1 - t), sx, sy, sw, sh, thickness)
     return true
 end
 

@@ -8,6 +8,38 @@ require "Knox/KnoxTheme"
 
 KnoxThread = KnoxThread or {}
 local T = KnoxTheme
+KnoxThread.FRAME = 3
+
+function KnoxThread.closeRect(w, headerH)
+    local gap = 4
+    local inset = KnoxThread.FRAME + gap
+    local s = headerH - inset - gap
+    return w - s - inset, inset, s, s
+end
+
+function KnoxThread.drawWindow(win, w, h, headerH, highlight)
+    local frame = KnoxThread.FRAME
+    win:drawRect(4, 6, w, h, 0.45, 0, 0, 0)
+    T.rect(win, 0, 0, w, h, T.color.window)
+    T.rect(win, 0, 0, w, headerH, T.color.header)
+    T.rect(win, 0, headerH, w, frame, T.color.border)
+    T.tileFrame(win, 0, 0, w, h, T.color.hoverEdge, 1, frame)
+    if highlight > 0 then T.tileFrame(win, 0, 0, w, h, T.color.accent, highlight, frame) end
+end
+
+function KnoxThread.unfold(win, sx, sy, sw, sh)
+    return T.unfold(win, sx, sy, sw, sh, KnoxThread.FRAME)
+end
+
+function KnoxThread.isOpenFor(item)
+    if not item then return false end
+    return (KnoxContainerWindow and KnoxContainerWindow.isOpen(item))
+        or (KnoxInspectWindow and KnoxInspectWindow.isOpen(item))
+        or (KnoxSplitDialog and KnoxSplitDialog.isOpen(item))
+        or (KnoxFluidWindow and KnoxFluidWindow.isOpen(item))
+        or (KnoxFluidInfo and KnoxFluidInfo.isOpen(item))
+        or (KnoxAlarmWindow and KnoxAlarmWindow.isOpen(item))
+end
 
 local function absRect(el)
     return el:getAbsoluteX(), el:getAbsoluteY(), el:getWidth(), el:getHeight()
@@ -81,30 +113,39 @@ function KnoxThread.draw(win, sx, sy, sw, sh, headerH, active)
     end
     x1, y1, x2, y2 = x1 - ax, y1 - ay, x2 - ax, y2 - ay
 
-    local c, a, t = T.color.accent, active and 0.9 or 0.35, 2
-    local function hline(xa, xb, y)
-        if xb < xa then xa, xb = xb, xa end
-        win:drawRect(xa, y - 1, xb - xa + t, t, a, c.r, c.g, c.b)
-    end
-    local function vline(x, ya, yb)
-        if yb < ya then ya, yb = yb, ya end
-        win:drawRect(x - 1, ya, t, yb - ya + t, a, c.r, c.g, c.b)
-    end
+    local c, a, t = T.color.accent, active and 0.9 or 0.35, KnoxThread.FRAME
+    local half = math.floor(t / 2)
+    -- Match the line's parity so both sides have the same pixel margin.
+    local nodeSize = 6 + t % 2
+    local nodeHalf = math.floor(nodeSize / 2)
+    local sourceX, sourceY = x1 - nodeHalf, y1 - nodeHalf
+    -- Mirror the source node at the window edge. For an odd node, its extra
+    -- pixel goes on the opposite side so the two visible ends match.
+    local nodeX, nodeY = x2 - nodeHalf, y2 - nodeHalf
     if horizontal then
-        local mid = math.floor((x1 + x2) / 2)
-        hline(x1, mid, y1)
-        vline(mid, y1, y2)
-        hline(mid, x2, y2)
+        nodeX = x2 - (nodeSize - nodeHalf)
     else
-        local mid = math.floor((y1 + y2) / 2)
-        vline(x1, y1, mid)
-        hline(x1, x2, mid)
-        vline(x2, mid, y2)
+        nodeY = y2 - (nodeSize - nodeHalf)
     end
-    local p = 6
+
+    -- Let the middle segment fill both corners. The ends stop at its edges,
+    -- so the translucent segments don't overlap or stick out at the bends.
+    if horizontal then
+        if x1 > x2 then x1, y1, x2, y2 = x2, y2, x1, y1 end
+        local mid = math.floor((x1 + x2) / 2)
+        win:drawRect(x1 - half, y1 - half, mid - x1, t, a, c.r, c.g, c.b)
+        win:drawRect(mid - half, math.min(y1, y2) - half, t, math.abs(y2 - y1) + t, a, c.r, c.g, c.b)
+        win:drawRect(mid - half + t, y2 - half, x2 - mid, t, a, c.r, c.g, c.b)
+    else
+        if y1 > y2 then x1, y1, x2, y2 = x2, y2, x1, y1 end
+        local mid = math.floor((y1 + y2) / 2)
+        win:drawRect(x1 - half, y1 - half, t, mid - y1, a, c.r, c.g, c.b)
+        win:drawRect(math.min(x1, x2) - half, mid - half, math.abs(x2 - x1) + t, t, a, c.r, c.g, c.b)
+        win:drawRect(x2 - half, mid - half + t, t, y2 - mid, a, c.r, c.g, c.b)
+    end
     local pa = active and 1 or 0.5
-    win:drawRect(x1 - p / 2, y1 - p / 2, p, p, pa, c.r, c.g, c.b)
-    win:drawRect(x2 - p / 2, y2 - p / 2, p, p, pa, c.r, c.g, c.b)
+    win:drawRect(sourceX, sourceY, nodeSize, nodeSize, pa, c.r, c.g, c.b)
+    win:drawRect(nodeX, nodeY, nodeSize, nodeSize, pa, c.r, c.g, c.b)
 end
 
 return KnoxThread

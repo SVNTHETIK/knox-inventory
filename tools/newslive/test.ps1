@@ -12,5 +12,5 @@ try {
     & $java -cp "$game\projectzomboid.jar" $run (Join-Path $mod 'tools\settings\stubs.lua') (Join-Path $knox 'KnoxTheme.lua') `
         (Join-Path $lists 'load_pre.lua') (Join-Path $lists 'rmenu_pre.lua') (Join-Path $here 'pre.lua') `
         (Join-Path $knox 'KnoxSlotPicker.lua') (Join-Path $knox 'KnoxLoad.lua') (Join-Path $mod '42\media\lua\shared\Knox\KnoxMagKnown.lua') `
-        (Join-Path $knox 'KnoxRMenu.lua') (Join-Path $knox 'KnoxSelect.lua') (Join-Path $knox 'KnoxGridView.lua') (Join-Path $knox 'KnoxNewsLive.lua') (Join-Path $here 'test.lua')
+        (Join-Path $knox 'KnoxRMenu.lua') (Join-Path $knox 'KnoxThread.lua') (Join-Path $knox 'KnoxSelect.lua') (Join-Path $knox 'KnoxGridView.lua') (Join-Path $knox 'KnoxNewsLive.lua') (Join-Path $here 'test.lua')
 } finally { Pop-Location }

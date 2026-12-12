@@ -118,11 +118,9 @@ function K.isTarget(item)
     return false
 end
 
---- Highlight of a menu's item: sand frame 2 px and a light sand tint.
+--- Highlight of a menu's item.
 function K.drawTarget(ui, x, y, w, h, thickness)
-    local c = T.color.accent
-    ui:drawRect(x, y, w, h, 0.14, c.r, c.g, c.b)
-    T.tileFrame(ui, x, y, w, h, c, 1, thickness)
+    T.itemWindowHighlight(ui, x, y, w, h, thickness)
 end
 
 -- A titled menu ----------------------------------------------------------------------
@@ -785,12 +783,15 @@ local function chipSide() return T.fontH(T.fontTile) end
 local function chipW() return chipSide() + 10 end
 local function nameOf(o) return o.knoxName or o.name end
 
---- Is this one of Knox's item menus (it, or the menu it hangs from, is about Knox's items)?
-local function itemMenuOf(menu)
-    if menu.knoxPreview then return true end
+local function rootMenu(menu)
     local m, n = menu, 0
     while m.parent and n < 8 do m, n = m.parent, n + 1 end
-    return m.knoxTarget ~= nil
+    return m
+end
+
+--- Is this one of Knox's item menus (it, or the menu it hangs from, is about Knox's items)?
+local function itemMenuOf(menu)
+    return menu.knoxPreview or rootMenu(menu).knoxTarget ~= nil
 end
 
 --- What else a recipe takes, besides the item itself: the things its tooltip
@@ -1315,6 +1316,7 @@ function ISContextMenu:clear()
     vanillaClear(self)
     self.knoxOpenMs = getTimestampMs()
     self.knoxTarget = nil
+    self.knoxOrderMenu = nil
     self.knoxFrom, self.knoxPlaced, self.knoxFromW = nil, nil, nil
     self.knoxOtherWant, self.knoxOtherLin, self.knoxOtherK, self.knoxHB = nil, nil, nil, nil
     self.knoxOnFold, self.knoxFoldRect, self.knoxHeadW = nil, nil, nil
@@ -1629,8 +1631,7 @@ local function drawRight(menu, r, y, w, hover, mx, a)
             else
                 T.rect(menu, qx, qy + s - half, half, half, sand, fa)
             end
-            -- (a 2 px frame, as a tile's: 1 px was lost against the plate - 2026-10-18)
-            T.tileFrame(menu, qx, qy, s, s, lit and sand or T.color.tileFrame, a)
+            T.tileFrame(menu, qx, qy, s, s, lit and sand or T.color.tileFrame, a, 3)
         end
     end
     return x
@@ -1668,13 +1669,11 @@ local function renderMenu(self, visH, plateA, rowsA)
     -- (the world's menus too, the same look: the author, 2026-10-18)
     local itemMenu = itemMenuOf(self)
     local framed = itemMenu or worldOf(self) ~= nil
-    if framed then
-        -- an item's menu, and its sub menus: the same sand frame as its tile (the author, 2026-10-18)
-        local c = T.color.accent
-        self:drawRectBorderStatic(0, 0, w, h, fromTip and 1 or aP, c.r, c.g, c.b)
-        self:drawRectBorderStatic(1, 1, w - 2, h - 2, fromTip and 1 or aP, c.r, c.g, c.b)
-    else
-        self:drawRectBorderStatic(0, 0, w, h, fromTip and 1 or aP, EDGE.r, EDGE.g, EDGE.b)
+    local inset = (itemMenu or rootMenu(self).knoxOrderMenu) and 3 or (framed and 2 or 1)
+    local edge = framed and T.color.accent or EDGE
+    local frameAlpha = fromTip and 1 or aP
+    for i = 0, inset - 1 do
+        self:drawRectBorderStatic(i, i, w - 2 * i, h - 2 * i, frameAlpha, edge.r, edge.g, edge.b)
     end
 
     -- the highlight of the option under the mouse glides from row to row
@@ -1693,8 +1692,7 @@ local function renderMenu(self, visH, plateA, rowsA)
     else
         hb.a = hb.a * (1 - s)
     end
-    -- (inside the frame: over the sand frame's 2 px it ran onto it - 2026-10-18)
-    local inset = framed and 2 or 1
+    -- Keep the row highlight inside the frame (2026-10-18).
     if hb.a > 0.02 then
         local by, bh = top + math.floor(hb.y + 0.5), math.floor(hb.h + 0.5)
         T.rect(self, inset, by, w - inset * 2, bh, HOVER, hb.a * a0)

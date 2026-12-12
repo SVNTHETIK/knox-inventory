@@ -108,8 +108,7 @@ end
 function KnoxAlarmWindow:rects()
     local L, pad = self.L, T.pad
     local R = {}
-    local s = L.headerH - 8
-    R.x = {L.w - s - 4, 4, s, s}
+    R.x = {KnoxThread.closeRect(L.w, L.headerH)}
     -- the arrows: drawn small, taken by the mouse over the whole group's width
     local a = L.arrow
     local gap = math.max(3, math.floor(T.cell * 0.1))
@@ -156,7 +155,7 @@ local function tri(ui, r, dir, hot)
 end
 
 function KnoxAlarmWindow:prerender()
-    if T.unfold(self) then return end   -- opening or closing: only its plate
+    if KnoxThread.unfold(self) then return end   -- opening or closing: only its plate
     if not self:validate() then return end
     local L, pad = self.L, T.pad
     local w, h = self:getWidth(), self:getHeight()
@@ -171,19 +170,13 @@ function KnoxAlarmWindow:prerender()
     end
 
     -- plate as the other windows
-    self:drawRect(4, 6, w, h, 0.45, 0, 0, 0)
-    T.rect(self, 0, 0, w, h, T.color.window)
-    T.rect(self, 0, 0, w, L.headerH, T.color.header)
-    T.rect(self, 0, L.headerH, w, 1, T.color.border)
-    T.border(self, 0, 0, w, h, T.color.hoverEdge)
-    local ac, a = T.color.accent, self.knoxMove and 1 or 0.5
-    self:drawRectBorder(0, 0, w, h, a, ac.r, ac.g, ac.b)
-    self:drawRectBorder(1, 1, w - 2, h - 2, a, ac.r, ac.g, ac.b)
+    KnoxThread.drawWindow(self, w, h, L.headerH, self.knoxMove and 1 or 0.5)
     -- ("Set alarm", as the menu's option - the game's dialog said "Set alarm to")
     -- (up and down by the letters' own pixels: by the font's box "Й" and "Д" set it off the bar's middle)
-    T.inkLeft(self, T.fit(T.upper(getText("ContextMenu_SetAlarm")), T.fontCaps, R.x[1] - pad * 2), pad, 0, L.headerH,
+    T.inkLeft(self, T.fit(T.upper(getText("ContextMenu_SetAlarm")), T.fontCaps, R.x[1] - pad * 2), pad,
+        KnoxThread.FRAME, L.headerH - KnoxThread.FRAME,
         T.color.bright, T.fontCaps)
-    T.closeButton(self, R.x[1], R.x[2], R.x[3], over and inRect(mx, my, R.x))
+    T.closeButton(self, R.x[1], R.x[2], R.x[3], over and inRect(mx, my, R.x), KnoxThread.FRAME)
 
     -- the thing: a wristwatch on its strap, or a desk clock on its feet
     local cx = L.caseX + math.floor(L.caseW / 2)

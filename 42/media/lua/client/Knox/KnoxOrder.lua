@@ -713,20 +713,39 @@ end
 --- An eye drawn of plain rectangles in square `r`, open `k` (0 closed .. 1
 --- open): two lids that part from a line, the pupil showing as they do; shut,
 --- three short lashes hang under the line.
-function O.drawEye(ui, r, c, k, a)
+function O.drawEye(ui, r, c, k, a, centreY)
     a = a or 1
     local s = r[3]
     local u = math.max(2, math.floor(s / 10 + 0.5))           -- stroke
     local cx, cy = r[1] + math.floor(s / 2), r[2] + math.floor(s / 2)
     local half = math.floor(s * 0.36)                          -- half the eye's width
     local open = s * 0.27 * k                                  -- half its height, at the middle
+    local lidH = u
+    local lashLen = math.max(2, math.floor(s * 0.1))
+    if centreY then
+        -- Centre the whole eye, including the lashes as it closes.
+        lidH = u + (r[4] - u) % 2
+        local lidHalf = math.floor(lidH / 2)
+        local openPx = math.floor(open + 0.5)
+        local top = -openPx - lidHalf
+        local bottom = openPx - lidHalf + lidH
+        if k < 0.5 then
+            local lashBottom = lidHalf + 1 + lashLen
+            if lashBottom > bottom then
+                local extra = (r[4] - (lashBottom - top)) % 2
+                lashLen, bottom = lashLen + extra, lashBottom + extra
+            end
+        end
+        cy = r[2] + math.floor((r[4] - (bottom - top)) / 2) - top
+    end
+    local lidHalf = math.floor(lidH / 2)
     local function box(x, y, w, h, al) ui:drawRect(x, y, w, h, (al or 1) * a, c.r, c.g, c.b) end
     for dx = -half, half do
         local t = dx / half
         -- (an almond: pointed corners, round in the middle)
         local h = math.floor(open * (1 - t * t) + 0.5)
-        box(cx + dx, cy - h - math.floor(u / 2), 1, u)          -- upper lid
-        if h > 0 then box(cx + dx, cy + h - math.floor(u / 2), 1, u) end   -- lower lid
+        box(cx + dx, cy - h - lidHalf, 1, lidH)          -- upper lid
+        if h > 0 then box(cx + dx, cy + h - lidHalf, 1, lidH) end   -- lower lid
     end
     -- the pupil, as much of it as the lids let show
     local p = math.floor(s * 0.15 + 0.5)
@@ -740,9 +759,8 @@ function O.drawEye(ui, r, c, k, a)
     -- shut: lashes under the line
     if k < 0.5 then
         local la = 1 - k * 2
-        local len = math.max(2, math.floor(s * 0.1))
         for _, dx in ipairs({-math.floor(half * 0.6), 0, math.floor(half * 0.6)}) do
-            box(cx + dx - math.floor(u / 2), cy + math.floor(u / 2) + 1, u, len, la)
+            box(cx + dx - math.floor(u / 2), cy + lidHalf + 1, u, lashLen, la)
         end
     end
 end
@@ -752,6 +770,7 @@ end
 --- Sort, the rule, the layout: added to a context menu for a grid view.
 function O.addMenu(menu, view)
     if not view or not view.layout then return end
+    menu.knoxOrderMenu = true
     menu:addOption(getText("IGUI_Knox_Order_Sort"), view, function(v) O.sort(v) end)
     local rules = menu:addOption(getText("IGUI_Knox_Order_Rule"), nil, nil)
     local sub = ISContextMenu:getNew(menu)

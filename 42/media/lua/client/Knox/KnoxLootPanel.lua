@@ -565,10 +565,11 @@ function KnoxLootPanel:headerLayout()
     for _, a in ipairs(self:objectActions()) do
         table.insert(list, {title = a.title, id = "act", icon = actionIcon(a.type), action = a})
     end
-    local s = m.headerH - 6
+    local gap = 3
+    local s = m.headerH - KnoxGridView.FRAME_OUTSET - 2 * gap
     local x = right - 3
     for _, b in ipairs(list) do
-        b.rect = {x - s, 3, s, s}
+        b.rect = {x - s, gap, s, s}
         out.textRight = b.rect[1] - pad
         x = x - s - 4
         table.insert(out.buttons, b)
@@ -577,7 +578,7 @@ function KnoxLootPanel:headerLayout()
 end
 
 --- The picture of a header button, drawn of plain rectangles inside rect `r`.
-local function drawIcon(ui, r, icon, c, a)
+local function drawIcon(ui, r, icon, c, a, centreY)
     local s = r[3]
     local u = math.max(2, math.floor(s / 9 + 0.5))        -- stroke
     local p = math.floor(s * 0.24 + 0.5)                  -- margin
@@ -595,7 +596,7 @@ local function drawIcon(ui, r, icon, c, a)
         local d = math.floor(w / 3 + 0.5)
         box(x0, y0, w, u)
         box(x0, y0 + step, w - d, u)
-        box(x0, y0 + step * 2, w - d * 2, u)
+        box(x0, centreY and y1 - u or y0 + step * 2, w - d * 2, u)
     elseif icon == "take" then
         -- an arrow to the left, towards the character's bags, onto a line
         local head = math.max(3, math.floor(w * 0.36 + 0.5))
@@ -778,7 +779,8 @@ end
 -- The rows of the container list: ready lists by the row's place, a set per player,
 -- for good (the inventory's FPS, stage 2 - the author, 2026-10-29)
 local rowLists = {}
-local SELECTED_ROW_FRAME = 3
+local ROW_FRAME = 3
+local HEADER_BUTTON_FRAME = 3
 
 function KnoxLootPanel.knoxHotReload()
     T.listEpoch = T.listEpoch + 1
@@ -920,7 +922,7 @@ function KnoxLootPanel:prerender()
                 end
                 local flags = (active and 1 or 0) + (hover and 2 or 0) + (c.locked and 4 or 0) + (seen and 8 or 0)
                     + (zero and 16 or 0) + (partial and 32 or 0) + (plateOff and 64 or 0)
-                if T.listDraw(self, L, c, y, flags, countText, c.name, c.icon or false, m, SELECTED_ROW_FRAME) then L = false end
+                if T.listDraw(self, L, c, y, flags, countText, c.name, c.icon or false, m, ROW_FRAME) then L = false end
             end
         end
         if L ~= false then
@@ -928,20 +930,20 @@ function KnoxLootPanel:prerender()
             if hover then self:drawRect(r[1], r[2], r[3], r[4], 0.05, 1, 1, 1) end
             local selectedFrame = active and not sliding
             T.tileFrame(self, r[1], r[2], r[3], r[4], selectedFrame and T.color.accent or T.color.border,
-                1, selectedFrame and SELECTED_ROW_FRAME or 2)
+                1, ROW_FRAME)
             -- an item held over the row: it can be dropped on it, into that container
             -- (green: it may go there, red: it may not)
             if dragOver then
                 local dc = (KnoxDrag.canDropInto(c.container, player) and not KnoxDrag.tooFarFor(player, c.container)) and T.color.ok or T.color.bad
                 self:drawRect(r[1], r[2], r[3], r[4], 0.18, dc.r, dc.g, dc.b)
-                T.tileFrame(self, r[1], r[2], r[3], r[4], dc, 1, active and SELECTED_ROW_FRAME or 2)
+                T.tileFrame(self, r[1], r[2], r[3], r[4], dc, 1, ROW_FRAME)
             end
             -- the picture sits on a small framed plate of its own, like an item on
             -- its tile (bare on the row it looked lost); sand frame on the chosen one
             local fp = 3
             T.rect(self, ix - fp, iy - fp, iconS + fp * 2, iconS + fp * 2, T.color.header)
             T.tileFrame(self, ix - fp, iy - fp, iconS + fp * 2, iconS + fp * 2, active and T.color.accent or T.color.tileEdge,
-                c.locked and 0.4 or 1, active and SELECTED_ROW_FRAME or 2)
+                c.locked and 0.4 or 1, ROW_FRAME)
             if c.icon then
                 -- the game's container pictures are small pixel art: stretched or
                 -- squeezed to an odd size they blur. Drawn at their own size or a
@@ -1001,7 +1003,7 @@ function KnoxLootPanel:prerender()
             local k = 1 - (1 - t) * (1 - t)
             local r = self.selRow
             local from = self.selFrom - self.listScroll
-            T.tileFrame(self, r[1], math.floor(from + (r[2] - from) * k + 0.5), r[3], r[4], T.color.accent, 1, SELECTED_ROW_FRAME)
+            T.tileFrame(self, r[1], math.floor(from + (r[2] - from) * k + 0.5), r[3], r[4], T.color.accent, 1, ROW_FRAME)
         end
     end
     self.selRow = nil
@@ -1108,14 +1110,15 @@ function KnoxLootPanel:prerender()
                 and ((hover and isMouseButtonDown(0)) or T.anim((getTimestampMs() - bp.ms) / 120) < 1)
             local br = b.rect
             if down then br = {b.rect[1] + 1, b.rect[2] + 1, b.rect[3] - 2, b.rect[4] - 2} end
-            T.button(self, br, "", {hover = hover})
+            local framePx = down and 1 or HEADER_BUTTON_FRAME
+            T.button(self, br, "", {hover = hover, framePx = framePx})
             if lit then
                 T.rect(self, br[1], br[2], br[3], br[4], T.color.good)
-                T.border(self, br[1], br[2], br[3], br[4], hover and T.color.bright or T.color.good)
+                T.tileFrame(self, br[1], br[2], br[3], br[4], hover and T.color.bright or T.color.good, 1, framePx)
             end
             if down then
                 self:drawRect(br[1], br[2], br[3], br[4], 0.3, 0, 0, 0)
-                T.border(self, b.rect[1], b.rect[2], b.rect[3], b.rect[4], T.color.accent)
+                T.tileFrame(self, b.rect[1], b.rect[2], b.rect[3], b.rect[4], T.color.accent, 1, HEADER_BUTTON_FRAME)
             end
             -- (the object's own actions in green, as the game marks them)
             local c = hover and T.color.accent or (b.action and T.color.good or T.color.text)

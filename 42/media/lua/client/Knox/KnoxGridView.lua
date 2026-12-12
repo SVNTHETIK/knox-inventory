@@ -5,6 +5,7 @@ require "ISUI/ISInventoryItem"
 require "ISUI/ISToolTipInv"
 require "ISUI/ISInventoryPaneContextMenu"
 require "Knox/KnoxTheme"
+require "Knox/KnoxThread"
 require "Knox/KnoxGrid"
 require "Knox/KnoxDrag"
 require "Knox/KnoxReasonIcons"
@@ -1105,11 +1106,7 @@ function KnoxGridView:isQuiet(e)
     if KnoxDrag.entity and KnoxGridView.isDragged(e) then return false end
     if KnoxSelect.isSelected(e) then return false end
     if KnoxContextMenu and KnoxContextMenu.isTarget(item) then return false end
-    if (KnoxContainerWindow and KnoxContainerWindow.isOpen(item)) or (KnoxInspectWindow and KnoxInspectWindow.isOpen(item))
-        or (KnoxSplitDialog and KnoxSplitDialog.isOpen(item)) or (KnoxFluidWindow and KnoxFluidWindow.isOpen(item))
-        or (KnoxFluidInfo and KnoxFluidInfo.isOpen(item)) or (KnoxAlarmWindow and KnoxAlarmWindow.isOpen(item)) then
-        return false
-    end
+    if KnoxThread.isOpenFor(item) then return false end
     if KnoxSlotPicker and KnoxSlotPicker.isOffered(item) then return false end
     if KnoxLoad and KnoxLoad.shown[item] then return false end   -- (lit up, or fading out)
     if KnoxLoad and KnoxLoad.opened == item then return false end   -- (its rounds told, its panel up)
@@ -1187,20 +1184,13 @@ function KnoxGridView:drawTile(e, alpha)
         -- (`from`: a tile fading out where a thing has just gone - not this)
         T.tileFrame(self, x, y, pw, ph, T.color.accent, 0.9, 3)
         frameC = T.color.accent
-    elseif not e.ghost and KnoxContextMenu and (contextTarget or (KnoxAlarmWindow and KnoxAlarmWindow.isOpen(item))) then
-        KnoxContextMenu.drawTarget(self, x, y, pw, ph, contextTarget and 3 or 2)
+    elseif contextTarget then
+        KnoxContextMenu.drawTarget(self, x, y, pw, ph, 3)
+    elseif not e.ghost and KnoxThread.isOpenFor(item) then
+        T.itemWindowHighlight(self, x, y, pw, ph, KnoxThread.FRAME)
+        frameC = T.color.accent
     elseif KnoxSelect.isSelected(e) and not e.ghost then
         T.tileFrame(self, x, y, pw, ph, T.color.accent, alpha, 3)
-        frameC = T.color.accent
-    elseif not e.ghost and KnoxContainerWindow and KnoxContainerWindow.isOpen(item) then
-        T.tileFrame(self, x, y, pw, ph, T.color.accent, alpha, 3)
-        frameC = T.color.accent
-    elseif not e.ghost and ((KnoxInspectWindow and KnoxInspectWindow.isOpen(item))
-            or (KnoxSplitDialog and KnoxSplitDialog.isOpen(item))
-            or (KnoxFluidWindow and KnoxFluidWindow.isOpen(item))
-            or (KnoxFluidInfo and KnoxFluidInfo.isOpen(item))) then
-        T.border(self, x, y, pw, ph, T.color.accent, alpha)   -- its inspect, split or fluid window is open
-        T.border(self, x + 1, y + 1, pw - 2, ph - 2, T.color.tileFrame, alpha)   -- (the fill stops 2 px in, as at any frame)
         frameC = T.color.accent
     elseif e.overflow then
         T.tileFrame(self, x, y, pw, ph, T.color.bad, alpha)   -- doesn't fit the grid: take it out
@@ -1545,7 +1535,7 @@ function KnoxGridView:drawZone(H, y)
     if hatch and h > 1 then
         self.javaObject:DrawSubTextureRGBA(hatch, 0, 0, W - 1, h - 1, 1, y + 1, W - 1, h - 1, a.r, a.g, a.b, 0.13)
     end
-    self:drawRect(0, y, W + 1, 1, 0.6, a.r, a.g, a.b)
+    self:drawRect(0, y, W + 1, math.min(3, h), 0.6, a.r, a.g, a.b)
     if not (KnoxDrag.entity and self:isMouseOver()) then
         local arm, th = math.max(4, math.floor(cs / 5)), math.max(2, math.floor(cs / 20))
         local cx, cy = math.floor(W / 2), y + math.floor(h / 2)
@@ -1604,7 +1594,7 @@ local function drawDropRect(ui, x, y, w, h, color)
     T.tileFrame(ui, x, y, w, h, color, 1, 3)
 end
 
-function KnoxGridView:renderGrid()
+function KnoxGridView:renderGrid(foldBottom)
     local cs = T.cell
     local L = self.layout
     local rows = self:shownRows()
@@ -1623,7 +1613,7 @@ function KnoxGridView:renderGrid()
     local g = self:geo()
     -- (the cells, their lines and the rows of what doesn't fit look the same as long
     -- as the grid's size does: drawn once into a ready list, then by Java - stage 3)
-    local CL = gridList(self, "cellsList")
+    local CL = not foldBottom and gridList(self, "cellsList")
     if not (CL and not easing and T.listDraw(self, CL, L.cols, rows, base, L.limit or false, L.shape or false)) then
         if g then
             -- a bag with compartments: each its own little grid in a frame, a gap
@@ -1650,15 +1640,20 @@ function KnoxGridView:renderGrid()
     end
     if L.free and not L.shape then self:drawZone(H, zoneY) end
 
-    self.hovered = (self:entityUnderMouse())
-    self:updateLift()
-    self:offerKinds()
-    self:offerBattery()
-    self:offerLoad()
+    if foldBottom then
+        self.hovered = nil
+    else
+        self.hovered = self:entityUnderMouse()
+        self:updateLift()
+        self:offerKinds()
+        self:offerBattery()
+        self:offerLoad()
+    end
     local dragged = KnoxDrag.entity
     -- only the rows that can be seen: the grid lies in a scrolled column (or
     -- window) that shows a part of it, and a long one has hundreds of tiles
     local top, bottom = self:visibleRows()
+    if foldBottom and not g then bottom = math.min(bottom, math.ceil(foldBottom / cs)) end
     self.quiet = self.quiet or {}
     local quiet, nq = self.quiet, 0
     local raised = nil
@@ -1670,6 +1665,16 @@ function KnoxGridView:renderGrid()
             -- (not where a tile is just being dragged over or comes to: those cells aren't free any more)
             if en.y + sh > top and en.y < bottom and not L:cellAt(en.x, en.y) then self:drawSilhouette(en, gk) end
         end
+    end
+    if foldBottom then
+        -- The parent clips the live cells and tiles at the moving fold edge.
+        for _, e in ipairs(L.placed) do
+            local _, eh = KnoxGrid.dims(e, e.r)
+            if e.y + eh > top and e.y < bottom and drawEntry(self, e, false) == "raised" then
+                self:drawTile(e, KnoxGridView.isDragged(e) and 0.3 or 1)
+            end
+        end
+        return
     end
     -- (the Java part draws a grid's cells in rows: not a bag's compartments)
     local quietOk = not g and knoxDrawTiles and not (KnoxTestBench and KnoxTestBench.luaTiles)
@@ -2572,8 +2577,10 @@ function KnoxGridView:onMouseDown(x, y)
         -- on an empty cell: a click drops the selection, a drag draws a
         -- selection frame (as on the Windows desktop); with Ctrl it adds
         local screen = KnoxScreen and KnoxScreen.instance
-        if screen and screen.startSelectionBand and (self.parent == screen.inventory
-                or (screen.loot and self == screen.loot.view)) then
+        local parent = self.parent
+        local containerWindow = parent and KnoxContainerWindow and KnoxContainerWindow.isOpen(parent.item) == parent
+        if screen and screen.startSelectionBand and (parent == screen.inventory
+                or (screen.loot and self == screen.loot.view) or containerWindow) then
             screen:startSelectionBand()
         else
             self.band = KnoxSelect.newBand(self:getMouseX(), self:getMouseY())

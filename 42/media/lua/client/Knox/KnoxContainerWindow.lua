@@ -6,6 +6,7 @@
 require "ISUI/ISPanel"
 require "Knox/KnoxTheme"
 require "Knox/KnoxGridView"
+require "Knox/KnoxInventoryPanel"
 require "Knox/KnoxActions"
 require "Knox/KnoxWindowDrag"
 require "Knox/KnoxThread"
@@ -20,6 +21,10 @@ local T = KnoxTheme
 KnoxContainerWindow.active = nil
 local FADE_MS = 500
 local ACTIVE_DIM = 0.5
+local FRAME_PX = KnoxThread.FRAME
+local METER_CUBES = 5
+local infoRect = {0, FRAME_PX, 0, 0}
+local infoLabel = {align = "right"}
 
 function KnoxContainerWindow:activate()
     KnoxContainerWindow.active = self
@@ -81,15 +86,21 @@ function KnoxContainerWindow:createChildren()
     self:fitToView()
 end
 
-function KnoxContainerWindow:fitToView()
-    -- room for the title, the size and weight next to it and the close button,
-    -- however narrow the grid is (a wallet's is two cells)
-    -- (up to 5 cells for the name, no more: a small parcel's 2x2 grid stood in a
-    -- window 8 cells wide, empty on both sides - the author, 2026-10-18; a longer
-    -- name slides, T.marquee)
-    local titleW = T.measure(T.fontCaps, T.upper(self.item:getDisplayName())) + T.pad * 4 + self.headerH
-        + T.measure(T.fontText, "0x0  00.0/00") + 16
-    self:setWidth(math.max(self.view:getWidth() + T.pad * 2, math.min(titleW, T.cell * 5)))
+function KnoxContainerWindow:capacityMeters(ui, player, right)
+    local L = self.view.layout
+    self.meterSt = self.meterSt or {}
+    return KnoxInventoryPanel.capacityMeters(ui, self.meterSt, L, player, right, FRAME_PX,
+        METER_CUBES, self.headerH - FRAME_PX, L.free and 0 or KnoxGrid.cellsOf(L))
+end
+
+function KnoxContainerWindow:fitToView(infoW)
+    -- Reserve some space for a scrolling name even when the grid is narrow.
+    infoW = infoW or -self:capacityMeters(nil, self:player(), 0)
+    self.headerInfoW = math.max(infoW, self.headerInfoW or 0)
+    local titleW = T.measure(T.fontCaps, T.upper(self.item:getDisplayName()))
+    local controlsW = self.headerH + self.headerInfoW + 24
+    local nameW = math.min(titleW, math.max(T.cell * 2, T.cell * 5 - controlsW))
+    self:setWidth(math.max(self.view:getWidth() + T.pad * 2, controlsW + nameW))
     self:setHeight(self.headerH + self.view:getHeight() + T.pad * 2)
     -- a window wider than its grid (a long name): the grid in the middle, not
     -- against the left edge with empty room on the right
@@ -105,8 +116,7 @@ function KnoxContainerWindow:markAllDirty()
 end
 
 function KnoxContainerWindow:closeRect()
-    local s = self.headerH - 8
-    return self:getWidth() - s - 4, 4, s, s
+    return KnoxThread.closeRect(self:getWidth(), self.headerH)
 end
 
 --- Called by the screen before it draws its children (changing the children
@@ -142,48 +152,44 @@ function KnoxContainerWindow:prerender()
     local inv = self.item:getInventory()
     if not inv or (not player and not self.previewOnly) then return end
 
+    local L = self.view.layout
+    local info = #L.overflow > 0 and getText("IGUI_Knox_Overflow", #L.overflow) or nil
+    -- Being searched: show how many items have been found so far.
+    if KnoxSearch and KnoxSearch.busy(inv) then info = getText("IGUI_Knox_Searching", KnoxSearch.found(), inv:getItems():size()) end
+    local infoW = -self:capacityMeters(nil, player, 0)
+    if info then infoW = infoW + 10 + T.measure(T.fontText, info) end
+    if infoW > (self.headerInfoW or 0) or self.view:getX() ~= self:centredX()
+        or self.view:getHeight() + self.headerH + T.pad * 2 ~= self:getHeight()
+        or self.view:getWidth() + T.pad * 2 > self:getWidth() then
+        self:fitToView(infoW)
+    end
+
     if not self.previewOnly then
         -- just opened: it unfolds out of the bag's tile
-        if T.unfold(self, KnoxThread.sourceRect(self.item, self.view)) then return end
+        if KnoxThread.unfold(self, KnoxThread.sourceRect(self.item, self.view)) then return end
         self:drawThread()
     end
     local w, h = self:getWidth(), self:getHeight()
-    local ft = T.fontH(T.fontText)
-    -- soft shadow, then the frame
-    self:drawRect(4, 6, w, h, 0.45, 0, 0, 0)
-    T.rect(self, 0, 0, w, h, T.color.window)
-    T.rect(self, 0, 0, w, self.headerH, T.color.header)
-    T.rect(self, 0, self.headerH, w, 1, T.color.border)
-    -- frame: sand on the active window (bright while dragged), grey otherwise
     local hl = self.previewOnly and ACTIVE_DIM or self:highlight()
-    T.border(self, 0, 0, w, h, T.color.hoverEdge)
-    if hl > 0 then
-        local ac = T.color.accent
-        self:drawRectBorder(0, 0, w, h, hl, ac.r, ac.g, ac.b)
-        self:drawRectBorder(1, 1, w - 2, h - 2, hl, ac.r, ac.g, ac.b)
-    end
+    KnoxThread.drawWindow(self, w, h, self.headerH, hl)
 
-    -- overflow rows came or went, the grid changed its width
-    if self.view:getHeight() + self.headerH + T.pad * 2 ~= h or self.view:getX() ~= self:centredX()
-        or self.view:getWidth() + T.pad * 2 > w then
-        self:fitToView()
-    end
-    local L = self.view.layout
-    local info = KnoxGrid.sizeText(L) .. "  " .. KnoxInventoryPanel.round1(inv:getCapacityWeight())
-        .. "/" .. KnoxInventoryPanel.round1(player and inv:getEffectiveCapacity(player) or inv:getCapacity())
-    if #L.overflow > 0 then info = getText("IGUI_Knox_Overflow", #L.overflow) .. "  " .. info end
-    -- being searched (KnoxSearch): how much is found, as the surroundings say it
-    if KnoxSearch and KnoxSearch.busy(inv) then info = getText("IGUI_Knox_Searching", KnoxSearch.found(), inv:getItems():size()) end
     local cx, cy, cw, ch = self:closeRect()
-    local ty = math.floor((self.headerH - ft) / 2)
-    local infoW = T.measure(T.fontText, info)
-    T.textRight(self, info, cx - 8, ty, #L.overflow > 0 and T.color.bad or T.color.dim, T.fontText)
+    -- Centre both labels in the visible header, below the top frame.
+    local headerInkH = self.headerH - FRAME_PX
+    local infoLeft = self:capacityMeters(self, player, cx - 8)
+    if info then
+        infoRect[1], infoRect[4] = infoLeft - 10, headerInkH
+        infoLabel.font = T.fontText
+        infoLeft = infoRect[1] - T.label(self, info, infoRect, #L.overflow > 0 and T.color.bad or T.color.dim, infoLabel)
+    end
     -- (a long name slides to its end and back - no "...": the author, 2026-10-18)
+    local title = T.upper(self.item:getDisplayName())
+    local _, titleY = T.inkOrigin(title, 8, FRAME_PX, 0, headerInkH, T.fontCaps)
     self.titleSt = self.titleSt or {}
-    T.marquee(self, self.titleSt, T.upper(self.item:getDisplayName()), 8, math.floor((self.headerH - T.fontH(T.fontCaps)) / 2),
-        cx - 16 - infoW - 8, T.color.text, T.fontCaps)
+    T.marquee(self, self.titleSt, title, 8, titleY, infoLeft - 16, T.color.text, T.fontCaps)
 
-    T.closeButton(self, cx, cy, cw, self:isMouseOver() and T.inRect(self:getMouseX(), self:getMouseY(), {cx, cy, cw, ch}))
+    local closeHover = self:isMouseOver() and T.inRect(self:getMouseX(), self:getMouseY(), {cx, cy, cw, ch})
+    T.closeButton(self, cx, cy, cw, closeHover, FRAME_PX)
 end
 
 -- Settings preview, 2026-11-23: render the bag and its grid with no input,
@@ -223,7 +229,11 @@ function KnoxContainerWindow:onMouseDown(x, y)
         return true
     end
     self:activate()
-    KnoxWindowDrag.begin(self, x, y, self.headerH)
+    if y < self.headerH then
+        KnoxWindowDrag.begin(self, x, y, self.headerH)
+    elseif self.host.startSelectionBand then
+        self.host:startSelectionBand()
+    end
     return true
 end
 

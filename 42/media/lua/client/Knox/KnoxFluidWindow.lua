@@ -404,8 +404,7 @@ function KnoxFluidWindow:rects()
     local pw2, cw = T.buttonW(pourT), T.buttonW(closeT)
     R.close = {L.w - pad - cw, L.btnY, cw, L.btnH, closeT}
     R.pour = {L.w - pad * 2 - cw - pw2, L.btnY, pw2, L.btnH, pourT}
-    local s = L.headerH - 8
-    R.x = {L.w - s - 4, 4, s, s}
+    R.x = {KnoxThread.closeRect(L.w, L.headerH)}
     if self.preview then self.previewRects = R end
     return R
 end
@@ -416,7 +415,7 @@ function KnoxFluidWindow:mouseOverWindow(x, y)
 end
 
 function KnoxFluidWindow:prerender()
-    if not self.preview and T.unfold(self) then return end   -- opening or closing: only its plate
+    if not self.preview and KnoxThread.unfold(self) then return end   -- opening or closing: only its plate
     if self.previewStarted then
         self:updatePreviewPour(getTimestampMs())
     end
@@ -456,16 +455,10 @@ function KnoxFluidWindow:drawContents()
     end
 
     -- plate as the other windows
-    self:drawRect(4, 6, w, h, 0.45, 0, 0, 0)
-    T.rect(self, 0, 0, w, h, T.color.window)
-    T.rect(self, 0, 0, w, L.headerH, T.color.header)
-    T.rect(self, 0, L.headerH, w, 1, T.color.border)
-    T.border(self, 0, 0, w, h, T.color.hoverEdge)
-    local ac, a = T.color.accent, self.knoxMove and 1 or 0.5
-    self:drawRectBorder(0, 0, w, h, a, ac.r, ac.g, ac.b)
-    self:drawRectBorder(1, 1, w - 2, h - 2, a, ac.r, ac.g, ac.b)
-    T.caps(self, getText("Fluid_Transfer_Fluids"), pad, math.floor((L.headerH - T.fontH(T.fontCaps)) / 2), T.color.bright)
-    T.closeButton(self, R.x[1], R.x[2], R.x[3], not self.preview and over and inRect(mx, my, R.x))
+    KnoxThread.drawWindow(self, w, h, L.headerH, self.knoxMove and 1 or 0.5)
+    T.inkLeft(self, T.upper(getText("Fluid_Transfer_Fluids")), pad,
+        KnoxThread.FRAME, L.headerH - KnoxThread.FRAME, T.color.bright)
+    T.closeButton(self, R.x[1], R.x[2], R.x[3], not self.preview and over and inRect(mx, my, R.x), KnoxThread.FRAME)
 
     self:drawSide(self.left, L.leftX, getText("Fluid_Source"), mx, my)
     self:drawSide(self.right, L.rightX, getText("Fluid_Target"), mx, my)

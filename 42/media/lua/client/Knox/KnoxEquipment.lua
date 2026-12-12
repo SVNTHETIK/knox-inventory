@@ -14,6 +14,7 @@ require "ISUI/ISUI3DModel"
 require "ISUI/ISInventoryItem"
 require "ISUI/ISInventoryPaneContextMenu"
 require "Knox/KnoxTheme"
+require "Knox/KnoxThread"
 require "Knox/KnoxDrag"
 require "Knox/KnoxTooltip"
 
@@ -705,8 +706,7 @@ function KnoxEquipSlot:render()
     local frac = meterFrac(self, shownItem)
     local cat = shownItem and T.category[T.categoryOf(item)] or false
     local open = not dragging and not leaving and not twoHandGhost and KnoxSlotPicker.isOpenFor(self)
-    local windowOpen = live and ((KnoxInspectWindow and KnoxInspectWindow.isOpen(item))
-        or (KnoxFluidWindow and KnoxFluidWindow.isOpen(item)))
+    local windowOpen = live and not twoHandGhost and KnoxThread.isOpenFor(item)
 
     -- (from the ready list while the slot is not under the mouse and its pick panel is
     -- shut: the key is all the slot shows - the item, its place, how it comes in, its
@@ -770,9 +770,6 @@ function KnoxEquipSlot:render()
         elseif over then
             edge = live and T.color.tileHover or T.color.hoverEdge
         end
-        if windowOpen then
-            edge = T.color.accent   -- a window about it is open (inspect, pouring)
-        end
         E.drawSlotFrame(self, w, h, edge, leaving)
         if showOffer then T.target(self, 0, 0, w, h, nil, nil, E.SLOT_FRAME) end
         if L then T.listEnd(L) end
@@ -784,6 +781,8 @@ function KnoxEquipSlot:render()
     end
     if live and KnoxContextMenu and KnoxContextMenu.isTarget(item) then
         KnoxContextMenu.drawTarget(self, 0, 0, w, h, E.SLOT_FRAME)   -- its context menu is open
+    elseif windowOpen then
+        T.itemWindowHighlight(self, 0, 0, w, h, KnoxThread.FRAME)
     end
     if progress then T.progress(self, 0, 0, w, h, progress) end
     -- fits the thing under the mouse (rounds for a gun in hand or on the back - the author 2026-11-14)

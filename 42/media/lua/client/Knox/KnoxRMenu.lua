@@ -494,12 +494,11 @@ function M.on()
     return not M.failed and T.on("rmenu") and not (JoypadState and JoypadState.players and JoypadState.players[1])
 end
 
---- The rounds hidden while this menu is the way to see them: the module on, no error, the
---- keyboard (QA 2026-10-31: on a gamepad or after an error the game's round menu is back,
---- and with it the numbers). Each frame, a change only now and then.
-function M.syncHide()
-    local on = M.on() == true
-    if on == K.hide then return end
+--- Hide counts only while the Knox inventory and reload menu are both active.
+--- The vanilla inventory has no Shift panel to inspect magazines (author, 2026-12-12).
+function M.syncHide(force)
+    local on = M.on() == true and T.on("inventory") == true
+    if not force and on == K.hide then return end
     K.hide = on
     if knoxHideRounds then pcall(knoxHideRounds, on) end
 end
@@ -1541,8 +1540,7 @@ end
 Events.OnGameStart.Add(function()
     -- (a world entered with it left on: the Java part outlives the Lua)
     if knoxSetRMenuOpen then pcall(knoxSetRMenuOpen, false) end
-    K.hide = M.on() == true
-    if knoxHideRounds then pcall(knoxHideRounds, K.hide) end
+    M.syncHide(true)
     if not T.active or M.layer then return end
     M.layer = KnoxRMenuLayer:new()
     M.layer:initialise()

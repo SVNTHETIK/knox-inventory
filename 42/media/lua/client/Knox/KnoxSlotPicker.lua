@@ -44,6 +44,7 @@ P.offered = {}   -- item -> true while the panel is up
 P.offeredMs = 0  -- when what is offered last changed
 P.offerA = 1     -- how far it has faded in (0..1), once a frame by P.sync
 local OFFER_FADE_MS = 200
+local LOAD_FRAME = 3
 P.dying = {}     -- closed panels still fading out
 
 --- A slot under the mouse offers `items`; `pick(item)` runs on a click.
@@ -368,8 +369,12 @@ function P:prerender()
     self:drawRect(ox + 4, oy + 6, w, h, 0.45 * a, 0, 0, 0)
     T.rect(self, ox, oy, w, h, T.color.window, a)
     T.rect(self, ox, oy, w, self.headH, T.color.header, a)
-    T.rect(self, ox, oy + self.headH, w, 1, T.color.border, a)
-    T.border(self, ox, oy, w, h, T.color.accent, a)
+    T.rect(self, ox, oy + self.headH, w, self.load and LOAD_FRAME or 1, T.color.border, a)
+    if self.load then
+        T.tileFrame(self, ox, oy, w, h, T.color.accent, a, LOAD_FRAME)
+    else
+        T.border(self, ox, oy, w, h, T.color.accent, a)
+    end
     -- the title and the count on one line, in the middle of the header by their
     -- pixels (by the fonts' line heights the caps sat high and the number low -
     -- the author, 2026-10-19: "В СТОПКЕ 2" crooked)
@@ -632,7 +637,7 @@ function P:loadTile(x, y, s, hot, a, own)
         end
         T.outlinedRight(self, c, x + cs - 4, y + cs - T.fontTileH - 3, T.color.bright, T.fontTile, a)
     end
-    T.tileFrame(self, x, y, cs, cs, s.jam and T.color.bad or ((hot or own) and T.color.accent or T.color.tileFrame), a)
+    T.tileFrame(self, x, y, cs, cs, s.jam and T.color.bad or ((hot or own) and T.color.accent or T.color.tileFrame), a, LOAD_FRAME)
     if s.busy then T.inUse(self, x, y, cs, cs, s.busy) end
 end
 
@@ -670,9 +675,9 @@ function P:drawLoad(ox, oy, a, hi, since)
         if hi == 1 then
             local c = inHint and T.color.ok or T.color.bad
             self:drawRect(x, y, cs, cs, 0.2 * a, c.r, c.g, c.b)
-            T.border(self, x, y, cs, cs, c, a)
+            T.tileFrame(self, x, y, cs, cs, c, a, LOAD_FRAME)
         else
-            T.border(self, x, y, cs, cs, T.color.tileEdge, a)
+            T.tileFrame(self, x, y, cs, cs, T.color.tileEdge, a, LOAD_FRAME)
         end
     else
         self:loadTile(x, y, inner, inHint, a, true)
@@ -680,7 +685,7 @@ function P:drawLoad(ox, oy, a, hi, since)
         if hi == 1 and not inHint and #spares == 0 then
             local c = T.color.bad
             self:drawRect(x, y, cs, cs, 0.2 * a, c.r, c.g, c.b)
-            T.tileFrame(self, x, y, cs, cs, c, a)
+            T.tileFrame(self, x, y, cs, cs, c, a, LOAD_FRAME)
         end
     end
     local cells = self.shown + (self.more > 0 and 1 or 0)
@@ -697,7 +702,7 @@ function P:drawLoad(ox, oy, a, hi, since)
             if k <= self.shown then
                 self:loadTile(tx, ty, spares[k], hi == k + 1 and l.hint(k + 1) ~= nil, ta)
                 -- (the empty slot hovered: the one a click puts in, framed green)
-                if k == 1 and inHint and inner.empty then T.tileFrame(self, tx, ty, cs, cs, T.color.ok, ta) end
+                if k == 1 and inHint and inner.empty then T.tileFrame(self, tx, ty, cs, cs, T.color.ok, ta, LOAD_FRAME) end
             else
                 local m = mores[self.more]
                 if not m then
@@ -705,7 +710,7 @@ function P:drawLoad(ox, oy, a, hi, since)
                     mores[self.more] = m
                 end
                 T.rect(self, tx, ty, cs, cs, T.color.cell, ta)
-                T.border(self, tx, ty, cs, cs, T.color.tileEdge, ta)
+                T.tileFrame(self, tx, ty, cs, cs, T.color.tileEdge, ta, LOAD_FRAME)
                 local d = T.color.dim
                 T.inkCentre(self, m, tx, ty, cs, cs, d.r, d.g, d.b, ta, T.fontCaps)
             end

@@ -392,6 +392,13 @@ check("a gamepad: shown", K.hide == false and HIDE_FLAG == false)
 JoypadState.players[1] = nil
 ui:render()
 check("the gamepad gone: hidden", K.hide == true and HIDE_FLAG == true)
+T.modules.inventory = false
+ui:render()
+check("vanilla inventory: counts shown while the Knox reload menu is on",
+    M.on() and K.hide == false and HIDE_FLAG == false)
+T.modules.inventory = true
+ui:render()
+check("Knox inventory again: counts hidden", K.hide == true and HIDE_FLAG == true)
 
 -- nothing to show -----------------------------------------------------------------------
 clearAll()

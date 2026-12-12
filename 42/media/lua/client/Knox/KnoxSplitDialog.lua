@@ -83,7 +83,7 @@ local function button(ui, r, text, hover, primary, disabled)
 end
 
 function KnoxSplitDialog:prerender()
-    if T.unfold(self) then return end   -- opening or closing: only its plate
+    if KnoxThread.unfold(self) then return end   -- opening or closing: only its plate
     local L, pad = self.L, T.pad
     local w, h = self:getWidth(), self:getHeight()
     local ft, fh = T.fontH(T.fontText), T.fontH(T.fontHeader)
@@ -99,20 +99,14 @@ function KnoxSplitDialog:prerender()
     KnoxThread.draw(self, sx, sy, sw, sh, L.headerH, true)
 
     -- plate as the other windows: shadow, frame, sand edge (bright while dragged)
-    self:drawRect(4, 6, w, h, 0.45, 0, 0, 0)
-    T.rect(self, 0, 0, w, h, T.color.window)
-    T.rect(self, 0, 0, w, L.headerH, T.color.header)
-    T.rect(self, 0, L.headerH, w, 1, T.color.border)
-    T.border(self, 0, 0, w, h, T.color.hoverEdge)
-    local ac, a = T.color.accent, self.knoxMove and 1 or 0.5
-    self:drawRectBorder(0, 0, w, h, a, ac.r, ac.g, ac.b)
-    self:drawRectBorder(1, 1, w - 2, h - 2, a, ac.r, ac.g, ac.b)
+    KnoxThread.drawWindow(self, w, h, L.headerH, self.knoxMove and 1 or 0.5)
 
     -- header: title, the stack's count, the close button
     local cx, cy, cw = self:closeRect()
-    T.caps(self, getText("IGUI_Knox_Split"), pad, math.floor((L.headerH - T.fontH(T.fontCaps)) / 2), T.color.bright)
+    T.inkLeft(self, T.upper(getText("IGUI_Knox_Split")), pad,
+        KnoxThread.FRAME, L.headerH - KnoxThread.FRAME, T.color.bright)
     T.textRight(self, tostring(#self.entity.items), cx - 8, math.floor((L.headerH - ft) / 2), T.color.dim, T.fontText)
-    T.closeButton(self, cx, cy, cw, inRect(mx, my, {cx, cy, cw, cw}))
+    T.closeButton(self, cx, cy, cw, inRect(mx, my, {cx, cy, cw, cw}), KnoxThread.FRAME)
 
     T.text(self, self.entity.item:getDisplayName(), pad, L.nameY, T.color.text, T.fontText)
 
@@ -152,8 +146,7 @@ end
 
 --- Close button in the header, as the other windows': x, y, size.
 function KnoxSplitDialog:closeRect()
-    local s = self.L.headerH - 8
-    return self:getWidth() - s - 4, 4, s
+    return KnoxThread.closeRect(self:getWidth(), self.L.headerH)
 end
 
 function KnoxSplitDialog:onMouseDown(x, y)
