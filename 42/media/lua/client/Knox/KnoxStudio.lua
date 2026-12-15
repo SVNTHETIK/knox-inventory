@@ -11,6 +11,7 @@
 -- go to Zomboid/Lua/knox_studio.txt. Things it makes are the test bench's
 -- (KnoxTestBench: "Clean up" takes them away).
 
+if not KnoxStorage then require "Knox/KnoxStorage" end
 require "ISUI/ISPanel"
 require "Knox/KnoxTheme"
 require "Knox/KnoxWindowDrag"
@@ -74,7 +75,7 @@ end
 
 local function loadMarks()
     S.done = {}
-    local r = getFileReader(MARKS, false)
+    local r = KnoxStorage.reader(MARKS)
     if not r then return end
     local line = r:readLine()
     while line do
@@ -86,7 +87,7 @@ local function loadMarks()
 end
 
 local function saveMarks()
-    local w = getFileWriter(MARKS, true, false)
+    local w = KnoxStorage.writer(MARKS)
     if not w then return end
     for _, sc in ipairs(S.scenes or {}) do
         if S.done[sc.id] then w:write(sc.id .. "|1\r\n") end

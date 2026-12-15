@@ -8,6 +8,8 @@ local function check(name, ok, detail)
     if ok then pass = pass + 1 else fail = fail + 1; print("FAIL " .. name .. (detail ~= nil and (" : " .. tostring(detail)) or "")) end
 end
 
+check("only finite saved coordinates", N.FIELDS.knox({k = "p", x = 0, y = 0/0}) == nil
+    and N.FIELDS.knox({k = "p", x = math.huge, y = 0}) == nil)
 local function copy(v)
     if type(v) ~= "table" then return v end
     local t = {}

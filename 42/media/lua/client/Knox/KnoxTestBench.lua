@@ -13,6 +13,7 @@
 --
 -- Everything it makes is marked (modData knoxBench) and "Clean up" takes it away.
 
+if not KnoxStorage then require "Knox/KnoxStorage" end
 require "ISUI/ISPanel"
 require "ISUI/ISTextEntryBox"
 require "Knox/KnoxTheme"
@@ -645,7 +646,7 @@ end
 
 local function readLines(file)
     local out = {}
-    local r = getFileReader(file, false)
+    local r = KnoxStorage.reader(file)
     if not r then return out end
     local line = r:readLine()
     while line do
@@ -666,7 +667,7 @@ local function savedSel()
 end
 
 local function saveSel(id)
-    local w = getFileWriter(SEL_FILE, true, false)
+    local w = KnoxStorage.writer(SEL_FILE)
     if not w then return end
     w:write(tostring(id or ""))
     w:close()
@@ -1563,7 +1564,7 @@ local function checkBar()
     local name = s and s.Type or "-"
     local kept = "-"
     pcall(function()
-        local r = getFileReader(KnoxMenuPlace.FILE, false)
+        local r = KnoxStorage.reader(KnoxMenuPlace.FILE)
         if r then
             r:readLine()
             kept = string.gsub(tostring(r:readLine() or "-"), "\t", " ")
@@ -1851,7 +1852,7 @@ B.POINTS = {
 local function clean(s) return (string.gsub(tostring(s or ""), "[|\r\n]", " ")) end
 
 function B.save()
-    local w = getFileWriter(REPORT, true, false)
+    local w = KnoxStorage.writer(REPORT)
     if not w then return end
     w:write("Knox test bench " .. RELEASE .. " | mod " .. tostring(Knox and Knox.VERSION or "?") .. " | ms " .. getTimestampMs() .. "\r\n")
     w:write("id|verdict|auto ok|auto|note\r\n")
@@ -2060,7 +2061,7 @@ function B:prerender()
     end
     local ly = self.listBottom + pad
     T.text(self, getText("IGUI_KnoxTB_Done", done, #B.POINTS), pad, ly, T.color.dim, T.fontText)
-    local rl = T.wrap(getText("IGUI_KnoxTB_Report"), T.fontTile, self.listW)
+    local rl = T.wrap(getText("IGUI_KnoxTB_Report", KnoxStorage.folder()), T.fontTile, self.listW)
     for _, l in ipairs(rl) do
         ly = ly + T.fontTileH + 2
         T.text(self, l, pad, ly, T.color.dim, T.fontTile)
@@ -2273,7 +2274,7 @@ Events.OnGameStart.Add(reopen)
 local devFile = nil
 local function devAllowed()
     if devFile == nil then
-        local r = getFileReader("knox_dev.txt", false)
+        local r = KnoxStorage.reader("knox_dev.txt")
         devFile = r ~= nil
         if r then r:close() end
     end

@@ -21,12 +21,13 @@
 --     the character knows, the containers it has searched, its locks, the order
 --     of its sections, the layout of its pockets (KnoxNet.me).
 --   * the sizes are the server's: its "Size of bags and pockets" and its own
---     knox_overrides.txt (Zomboid/Lua/knox_server.txt, knox_overrides.txt on the
+--     knox_overrides.txt (knox_server.txt, knox_overrides.txt on the
 --     server), sent to each player as they come in. Since the item editor
 --     (2026-10-25) with the server's presets under them (KnoxPresets: knox_presets
 --     on the server), which its admins change from the editor - sent to all again.
 -- Alone (no server) none of this runs: the things' modData as before.
 
+if not KnoxStorage then require "Knox/KnoxStorage" end
 require "Knox/KnoxPerf"   -- (first: Knox's performance counter times the handlers this file adds, when dev.perf=1)
 
 KnoxNet = KnoxNet or {}
@@ -56,7 +57,7 @@ local function int(v, lo, hi)
     v = tonumber(v)
     if not v then return nil end
     v = math.floor(v)
-    if v < lo or v > hi then return nil end
+    if not (v >= lo and v <= hi) then return nil end   -- reject NaN as well (audit, 2026-12-13)
     return v
 end
 
@@ -543,13 +544,13 @@ function N.serverMe(player, args)
     end
 end
 
---- The server's sizes: Zomboid/Lua/knox_server.txt ("grid.scale = 100") and its
+--- The server's sizes: knox_server.txt ("grid.scale = 100") and its
 --- knox_overrides.txt (as a player's, read again when a player comes in).
 local SERVER_FILE = "knox_server.txt"
 
 local function readLines(name)
     local out = {}
-    local r = getFileReader and getFileReader(name, false)
+    local r = KnoxStorage.reader(name)
     if not r then return nil end
     local line = r:readLine()
     while line do
@@ -564,7 +565,7 @@ function N.serverConfig()
     local scale = 100
     local lines = readLines(SERVER_FILE)
     if not lines then
-        local w = getFileWriter and getFileWriter(SERVER_FILE, true, false)
+        local w = KnoxStorage.writer(SERVER_FILE)
         if w then
             w:write("# Knox Inventory on this server. The same for every player:\r\n")
             w:write("#   grid.scale  the size of bags and pockets, 50..200 (% of Knox's own; players' own setting is not used here)\r\n")
@@ -610,9 +611,11 @@ function N.serverStore()
         KnoxFootprint.defaultsRead = true
     end
     local ok, store = pcall(KnoxPresets.loadLocal)
-    if not ok or not store then
+    if not ok then
+        store = {list = {}, blocked = true}
+    elseif not store then
         local ok2, made = pcall(KnoxPresets.migrate)
-        store = ok2 and made or {list = {}}
+        store = ok2 and made or {list = {}, blocked = true}
     end
     presetStore = store
     return store
@@ -650,7 +653,10 @@ function N.serverPresetsPut(player, args)
     for _, p in ipairs((N.serverStore() or {list = {}}).list) do
         if not KnoxPresets.find(store, p.file) then gone[p.file] = true end
     end
-    KnoxPresets.saveLocal(store, nil, gone)
+    if (presetStore and presetStore.blocked) or not KnoxPresets.saveLocal(store, nil, gone) then
+        sendServerCommand(player, N.MODULE, "presets", {saveFailed = true})
+        return
+    end
     presetStore = store
     print("[Knox] presets of the server changed by " .. tostring(player:getUsername()))
     sendServerCommand(N.MODULE, "config", N.serverConfig())

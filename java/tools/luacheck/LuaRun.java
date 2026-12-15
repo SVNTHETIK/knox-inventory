@@ -1,6 +1,8 @@
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.ArrayDeque;
+import java.util.IdentityHashMap;
 
 import se.krka.kahlua.j2se.J2SEPlatform;
 import se.krka.kahlua.luaj.compiler.LuaCompiler;
@@ -15,10 +17,38 @@ import se.krka.kahlua.vm.LuaClosure;
  *   java -cp projectzomboid.jar LuaRun.java stubs.lua SomeModFile.lua test.lua name=value
  * Run it from the game's folder (Kahlua reads stdlib.lua from the working directory).
  * Only the language and its standard library are there - the game's API is whatever the first
- * files define (stubs). Added: readfile(path) -> text, writefile(path, text), nanotime(), print to the
+ * files define (stubs). Added: readfile(path) -> text, writefile(path, text), nanotime(), finiteArgs(...), luaHolds(root, target), print to the
  * console; an argument "name=value" becomes a global string.
  */
 public class LuaRun {
+    // Does Lua still keep this object through a table or a captured local?
+    // Check by identity without relying on GC timing or traversing Java objects.
+    private static boolean holds(Object root, Object target) {
+        if (root == null || target == null) throw new IllegalArgumentException("luaHolds: two non-nil objects required");
+        var todo = new ArrayDeque<Object>();
+        var seen = new IdentityHashMap<Object, Boolean>();
+        java.util.function.Consumer<Object> add = obj -> {
+            if ((obj == target || obj instanceof LuaClosure || obj instanceof KahluaTable)
+                    && seen.put(obj, Boolean.TRUE) == null) todo.add(obj);
+        };
+        add.accept(root);
+        while (!todo.isEmpty()) {
+            Object value = todo.removeFirst();
+            if (value == target) return true;
+            if (value instanceof LuaClosure f) {
+                for (var uv : f.upvalues) if (uv != null) add.accept(uv.getValue());
+            } else if (value instanceof KahluaTable t) {
+                var it = t.iterator();
+                while (it.advance()) {
+                    add.accept(it.getKey());
+                    add.accept(it.getValue());
+                }
+                add.accept(t.getMetatable());
+            }
+        }
+        return false;
+    }
+
     public static void main(String[] args) throws Exception {
         J2SEPlatform platform = new J2SEPlatform();
         KahluaTable env = platform.newEnvironment();
@@ -33,6 +63,22 @@ public class LuaRun {
             return 1;
         });
         // (offline profiles: microseconds of a run - the game's Lua has no clock of its own)
+        // Dash stubs check millions of draw arguments. Walk the frame once,
+        // keeping nil and other non-number arguments legal (audit, 2026-12-13).
+        env.rawset("finiteArgs", (JavaFunction) (LuaCallFrame frame, int n) -> {
+            for (int i = 0; i < n; i++) {
+                if (frame.get(i) instanceof Number v && !Double.isFinite(v.doubleValue())) {
+                    frame.push(false);
+                    return 1;
+                }
+            }
+            frame.push(true);
+            return 1;
+        });
+        env.rawset("luaHolds", (JavaFunction) (LuaCallFrame frame, int n) -> {
+            frame.push(holds(frame.get(0), frame.get(1)));
+            return 1;
+        });
         env.rawset("nanotime", (JavaFunction) (LuaCallFrame frame, int n) -> {
             frame.push((double) System.nanoTime());
             return 1;
@@ -58,7 +104,19 @@ public class LuaRun {
         }
         for (String a : args) {
             if (a.matches("^[A-Za-z_]\\w+=.*")) continue;
-            String src = Files.readString(Path.of(a), StandardCharsets.UTF_8);
+            // The suites stub require(). Load the same shared storage as the game before
+            // the first Knox file, including suites that only exercise a single client.
+            Path script = Path.of(a).toAbsolutePath().normalize();
+            Path folder = script.getParent();
+            if (env.rawget("KnoxStorage") == null && folder.endsWith("Knox") && !script.endsWith("KnoxStorage.lua")) {
+                Path storage = folder.resolve("../../shared/Knox/KnoxStorage.lua").normalize();
+                if (Files.isRegularFile(storage)) {
+                    var init = LuaCompiler.loadstring(Files.readString(storage), "KnoxStorage.lua", env);
+                    var result = thread.pcall(init, new Object[0]);
+                    if (!Boolean.TRUE.equals(result[0])) throw new IllegalStateException("KnoxStorage: " + result[1]);
+                }
+            }
+            String src = Files.readString(script, StandardCharsets.UTF_8);
             LuaClosure c = LuaCompiler.loadstring(src, Path.of(a).getFileName().toString(), env);
             Object[] r = thread.pcall(c, new Object[0]);
             if (r.length > 0 && !Boolean.TRUE.equals(r[0])) {

@@ -3,7 +3,7 @@
 --
 -- A preset is lines as knox_overrides.txt has them, for every item ("all"), for the
 -- items of one of the editor's tabs ("tab:bag", "tab:ammo"...) or for the items of
--- one mod ("mod:<its ID>"). A file each, Zomboid/Lua/knox_presets/<name>.txt:
+-- one mod ("mod:<its ID>"). A file each, knox_presets/<name>.txt:
 --     # Knox Inventory preset
 --     # name = Tactical Gear: compact
 --     # for = mod TacticalGear            (all | tab bag | mod <mod ID>)
@@ -22,6 +22,7 @@
 -- of them it gives the item as the editor showed it.
 -- In a game with others the server's presets are everyone's (KnoxNet).
 
+if not KnoxStorage then require "Knox/KnoxStorage" end
 require "Knox/KnoxFootprint"
 
 KnoxPresets = KnoxPresets or {}
@@ -183,7 +184,7 @@ end
 -- Files ------------------------------------------------------------------------------
 
 local function readLines(name)
-    local r = getFileReader and getFileReader(name, false)
+    local r = KnoxStorage.reader(name)
     if not r then return nil end
     local out = {}
     local line = r:readLine()
@@ -197,10 +198,16 @@ end
 P.readLines = readLines
 
 local function writeLines(name, lines)
-    local w = getFileWriter and getFileWriter(name, true, false)
+    local w = KnoxStorage.writer(name)
     if not w then return false end
     for _, l in ipairs(lines) do w:write(l .. "\r\n") end
-    w:close()
+    if w:close() == false then return false end
+    -- Server-only installs have no client jar. Check the game writer too.
+    if getModStorage and (not knoxCommitProfile or (isServer and isServer())) then
+        local saved = readLines(name)
+        if not saved or #saved ~= #lines then return false end
+        for i, line in ipairs(lines) do if saved[i] ~= line then return false end end
+    end
     return true
 end
 P.writeLines = writeLines
@@ -209,7 +216,7 @@ P.writeLines = writeLines
 function P.fileFor(name, store)
     local base = string.gsub(name or "preset", "[\\/:%*%?\"<>|%.%c]", "_")
     base = string.gsub(base, "^%s+", "")
-    if base == "" or base == "index" then base = "preset" end
+    if base == "" or string.lower(base) == "index" then base = "preset" end
     local taken = {}
     for _, q in ipairs(store and store.list or {}) do taken[string.lower(q.file)] = true end
     local file, n = base .. ".txt", 1
@@ -224,7 +231,12 @@ end
 --- or nil when the Java part can't list them (an older jar).
 function P.listFiles()
     if not knoxPresetFiles then return nil end
-    local ok, s = pcall(knoxPresetFiles)
+    local ok, s
+    if getModStorage and knoxProfilePresets then
+        ok, s = pcall(knoxProfilePresets, KnoxModId or "KnoxInventory")
+    else
+        ok, s = pcall(knoxPresetFiles)
+    end
     if not ok or type(s) ~= "string" then return nil end
     local out = {}
     for line in string.gmatch(s, "[^\n]+") do
@@ -284,16 +296,27 @@ function P.indexLines(store)
     return out
 end
 
---- The presets of this computer (Zomboid/Lua/knox_presets).
+--- The presets of this computer (knox_presets).
 function P.loadLocal()
     local index = readLines(P.INDEX)
-    if not index then return nil end
-    local files = {}
+    if not index then
+        if KnoxStorage.blocked[P.INDEX] then return {list = {}, blocked = true} end
+        return nil
+    end
+    local files, incomplete = {}, #index == 0
     for _, l in ipairs(index) do
         local file = string.match(l, "^%s*preset%s*=%s*(.-%.txt)")
-        if file then files[file] = readLines(P.DIR .. file) end
+        if file then
+            files[file] = readLines(P.DIR .. file)
+            if not files[file] or #files[file] == 0 then incomplete = true end
+        end
     end
-    return P.storeFrom(index, files)
+    local store = P.storeFrom(index, files)
+    if incomplete then
+        print("[Knox] presets: incomplete profile, keeping its index untouched")
+        store.blocked = true
+    end
+    return store
 end
 
 --- The first time: the lines of knox_overrides.txt become the preset "My preset", in
@@ -307,8 +330,12 @@ function P.migrate()
         if ok and s and s ~= "IGUI_KnoxEd_MyPreset" then name = s end
     end
     local p = {name = name, scope = "all", items = {}, n = 0, on = true}
-    p.file = P.fileFor(name, store)
     local lines = readLines(F.OVERRIDES_FILE)
+    if KnoxStorage.blocked[F.OVERRIDES_FILE] then
+        store.blocked = true
+        return store
+    end
+    local notes
     if lines then
         local moved, out = 0, {}
         for _, l in ipairs(lines) do
@@ -323,28 +350,53 @@ function P.migrate()
             end
         end
         if moved > 0 then
-            writeLines("knox_overrides_backup.txt", lines)
-            writeLines(F.OVERRIDES_FILE, out)
-            print("[Knox] presets: " .. moved .. " line(s) of " .. F.OVERRIDES_FILE .. " moved to " .. P.DIR .. p.file)
+            notes = out
         end
+    end
+    -- A failed index save can leave this exact preset on disk. Reuse it
+    -- on retry. Never overwrite another export with the same display name.
+    local taken, expected = {list = {}}, table.concat(P.text(p), "\n")
+    while true do
+        p.file = P.fileFor(name, taken)
+        local found = readLines(P.DIR .. p.file)
+        if KnoxStorage.blocked[P.DIR .. p.file] then store.blocked = true return store end
+        if not found or table.concat(found, "\n") == expected then break end
+        table.insert(taken.list, {file = p.file})
     end
     table.insert(store.list, p)
     store.edit = p.file
-    P.saveLocal(store, {[p.file] = true})
+    -- Commit the preset first, then its index. Until both are readable the
+    -- original overrides must remain active, also after a crash or restart.
+    if notes and not readLines("knox_overrides_backup.txt") and not writeLines("knox_overrides_backup.txt", lines) then
+        store.blocked = true
+    elseif not P.saveLocal(store, {[p.file] = true}) then
+        store.blocked = true
+    elseif notes then
+        writeLines(F.OVERRIDES_FILE, notes)
+    end
     return store
 end
 
 --- Write the store here: the index, and the presets named in `which` (file -> true),
 --- or all of them; `gone`: files of presets taken away (emptied, or deleted by the Java part).
 function P.saveLocal(store, which, gone)
+    if store.blocked or KnoxStorage.blocked[P.INDEX] then return false end
     for _, p in ipairs(store.list) do
-        if not which or which[p.file] then writeLines(P.DIR .. p.file, P.text(p)) end
+        if not which or which[p.file] then
+            if not writeLines(P.DIR .. p.file, P.text(p)) then return false end
+        end
     end
+    if not writeLines(P.INDEX, P.indexLines(store)) then return false end
     for file in pairs(gone or {}) do
-        local ok = knoxPresetDelete and pcall(knoxPresetDelete, file)
-        if not ok then writeLines(P.DIR .. file, {}) end
+        if not P.find(store, file) then
+            -- A zero-length modern copy hides the old file without deleting it.
+            -- Deleting just the new copy would make the old one reappear.
+            local ok, deleted = false, false
+            if not getModStorage and knoxPresetDelete then ok, deleted = pcall(knoxPresetDelete, file) end
+            if not (ok and deleted) and not writeLines(P.DIR .. file, {}) then return false end
+        end
     end
-    writeLines(P.INDEX, P.indexLines(store))
+    return true
 end
 
 -- Layers -------------------------------------------------------------------------------
@@ -397,12 +449,12 @@ end
 --- Read this computer's presets (the first time: made from knox_overrides.txt) and
 --- put them in effect.
 function P.init()
-    if not getFileReader then return end
+    if not KnoxStorage.available() then return end
     local ok, store = pcall(P.loadLocal)
-    if not ok then print("[Knox] presets: " .. tostring(store)) store = nil end
+    if not ok then print("[Knox] presets: " .. tostring(store)) store = {list = {}, blocked = true} end
     if not store then
         local ok2, made = pcall(P.migrate)
-        store = ok2 and made or {list = {}}
+        store = ok2 and made or {list = {}, blocked = true}
         if not ok2 then print("[Knox] presets: " .. tostring(made)) end
         -- (the player's file read again: its moved lines are notes now)
         if F.loadOverrides then F.loadOverrides() end
@@ -411,7 +463,7 @@ function P.init()
     P.apply()
 end
 
-if getFileReader and not (isServer and isServer()) then
+if KnoxStorage.available() and not (isServer and isServer()) then
     P.init()
 end
 

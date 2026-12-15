@@ -5,12 +5,13 @@
 -- So the camp fills with the things of the player's stories - the axe of a
 -- hero long dead, a flask, a radio - each with the name of whose it was.
 --
--- Kept in Zomboid/Lua/knox_camp_keepsakes.txt (getFileWriter's own folder):
+-- Kept in knox_camp_keepsakes.txt:
 --   KK1
 --   type <tab> x <tab> z <tab> yaw <tab> hero <tab> save <tab> name
 -- The scene puts them down and lets them be moved, turned and taken away
 -- (KnoxMenuScene: "Keepsakes").
 
+if not KnoxStorage then require "Knox/KnoxStorage" end
 KnoxMenuKeep = {}
 local K = KnoxMenuKeep
 
@@ -41,7 +42,7 @@ end
 function K.load()
     if K.list then return K.list end
     K.list = {}
-    local r = getFileReader(K.FILE, false)
+    local r = KnoxStorage.reader(K.FILE)
     if not r then return K.list end
     local first = r:readLine()
     if first == "KK1" then
@@ -60,7 +61,7 @@ function K.load()
 end
 
 function K.save()
-    local w = getFileWriter(K.FILE, true, false)
+    local w = KnoxStorage.writer(K.FILE)
     if not w then return end
     w:writeln("KK1")
     for _, k in ipairs(K.list or {}) do

@@ -22,6 +22,7 @@
 -- author approved, 2026-10-31): the storm's light with real shadows, shafts of light in
 -- the air, the glow, the snow. Here is what stands where; the light is all there.
 
+if not KnoxStorage then require "Knox/KnoxStorage" end
 require "Knox/KnoxMenuScene"
 
 KnoxMenuBar = KnoxMenuScene:derive("KnoxMenuBar")
@@ -312,7 +313,7 @@ local garlandOn
 function B.garlandSaved()
     if garlandOn == nil then
         garlandOn = false
-        local r = getFileReader and getFileReader(GARLAND_FILE, false)
+        local r = KnoxStorage.reader(GARLAND_FILE)
         if r then
             garlandOn = r:readLine() == "on"
             r:close()
@@ -842,7 +843,7 @@ function B:addEyes()
     self.lookHeld = false
     self.uiAway = false
     if not (knoxBiteStart and knoxBiteDress and knoxBiteHold) then return end
-    local marker = getFileReader and getFileReader(AUTHOR_FILE, false)
+    local marker = KnoxStorage.reader(AUTHOR_FILE)
     self.eyesKey = marker ~= nil
     if marker then marker:close() end
     knoxBiteStop()
@@ -871,7 +872,7 @@ local walkPlateR = {0, 0, 0, 0}
 local walkPlateOpts = {}
 
 local function walkLoad()
-    local r = getFileReader(WALK_FILE, false)
+    local r = KnoxStorage.reader(WALK_FILE)
     if not r then return end
     local line = r:readLine()
     while line do
@@ -883,7 +884,7 @@ local function walkLoad()
 end
 
 local function walkSave()
-    local w = getFileWriter(WALK_FILE, true, false)
+    local w = KnoxStorage.writer(WALK_FILE)
     if not w then return end
     for i = 0, knoxBarWalkTunes() - 1 do w:write(i .. "=" .. knoxBarWalkTune(i) .. "\r\n") end
     w:close()
@@ -1155,7 +1156,7 @@ function B:pressSwitch(clicked)
     garlandOn = not B.garlandSaved()
     if knoxBarGarland then knoxBarGarland(garlandOn, false) end
     getSoundManager():playUISound("KnoxGarlandSwitch")
-    local w = getFileWriter(GARLAND_FILE, true, false)
+    local w = KnoxStorage.writer(GARLAND_FILE)
     if w then
         w:write(garlandOn and "on" or "off")
         w:close()

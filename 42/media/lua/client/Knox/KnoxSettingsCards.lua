@@ -139,7 +139,8 @@ end
 -- The card pages ------------------------------------------------------------------------------------------------------
 -- (the mockup's GAME_SET etc.: each card's setting, its words - IGUI_KnoxSC_<txt>_Name / _Lead / _Desc (_Sub: its
 -- slider's name) - and its picture; "mode": the grid's two modes, a card each; vp: Viewpoint's, dimmed without it)
-require "Knox/KnoxSettingsPics"
+-- Optional pictures must not block settings if their file fails to load (2026-12-15).
+pcall(require, "Knox/KnoxSettingsPics")
 -- Keep the same table if DEV restores the pictures after the cards have loaded.
 KnoxSettingsPics = KnoxSettingsPics or {}
 local D = KnoxSettingsPics
@@ -283,7 +284,7 @@ local function words()
     end
     WORDS.choice.skin = names
     WORDS.camp = T.upper(getText("IGUI_Knox_Camp_Reset"))
-    D.words()
+    if D.ready then D.words() end
     P.words()
     return WORDS
 end
@@ -301,7 +302,7 @@ local function card(sp, name, lead, desc, z, span, ctH)
     local f15, f18 = font(500, 15), font(600, 18)
     local inner = (span and SPAN_W or COL_W) - 2 - 2 * PAD_X
     if sp.kind == "cats" then inner = inner - CAT_W - CAT_GAP end
-    local cd = {sp = sp, name = T.upper(name), span = span, pic = sp.pic}
+    local cd = {sp = sp, name = T.upper(name), span = span, pic = D.ready and sp.pic or nil}
     cd.lead = lead and T.wrap(lead, f18, inner * z) or nil
     cd.desc = T.wrap(desc, f15, inner * z)
     cd.ctH = ctH or ROW_H
@@ -539,7 +540,7 @@ function S.updateSkin(t)
 end
 --- (the window closed mid-way: the skin put on at once)
 function S.settle()
-    D.quiet()
+    if D.ready then D.quiet() end
     if FADE.on then
         FADE.on = false
         T.applySkin()
@@ -550,7 +551,7 @@ end
 local function after(key)
     if (key == "grid.free" or key == "grid.scale") and KnoxScreen and KnoxScreen.instance then KnoxScreen.instance:markAllDirty() end
     if key == "loot.scope" and KnoxLootPanel then KnoxLootPanel.dirty = true end
-    if key == "search.sound" or key == "ui.sound" then D.nudge(key) end
+    if D.ready and (key == "search.sound" or key == "ui.sound") then D.nudge(key) end
     if key == "skin" then
         -- (picked in the menu: seen at once, the place's own skin back with the next scene - as the old row did)
         T.menuSkin = nil
@@ -1165,7 +1166,7 @@ function S.holes(win, page, ox, oy, z, vy0, vy1, out, now)
 end
 
 --- Each frame of the window, whatever its page: a picture's sound no longer drawn (another page, scrolled away) stops.
-function S.frameDone(win) D.tick(win) end
+function S.frameDone(win) if D.ready then D.tick(win) end end
 
 --- The fonts the cards write in at the scale z, asked of Knox's atlases early (read in the background).
 function S.warm(z)

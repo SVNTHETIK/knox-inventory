@@ -22,6 +22,7 @@
 -- A switch in the settings (T.switch("vp.panel")); off - or anything amiss, one
 -- line in console.txt - Viewpoint's own panel is back.
 
+if not KnoxStorage then require "Knox/KnoxStorage" end
 require "Knox/KnoxTheme"
 require "Knox/KnoxSearch"
 
@@ -568,7 +569,7 @@ end
 local actLook = {}
 
 -- The rows left without an icon, written down while the test bench asks for it (the
--- author, 2026-10-29: find which actions lack Knox's icons) - Zomboid\Lua\knox_noicons.txt,
+-- author, 2026-10-29: find which actions lack Knox's icons) - knox_noicons.txt,
 -- "what is looked at | the row", each once.
 P.noIconLog = false
 local logged = {}
@@ -589,7 +590,7 @@ local function lookOf(label, i, name)
         actLook[key] = v
         if not icon and P.noIconLog and not logged[label] then
             logged[label] = true
-            local f = getFileWriter("knox_noicons.txt", true, true)
+            local f = KnoxStorage.writer("knox_noicons.txt", true)
             if f then
                 f:write(tostring(P.src.actionsTitle() or "") .. " | " .. label .. "\r\n")
                 f:close()

@@ -78,6 +78,10 @@ function isDebugEnabled() return false end
 function getDebug() return false end
 function getText(k) return tostring(k) end
 function getTextOrNull() return nil end
+-- A missing profile must yield nil, not the generic endless reader.
+local storage = {reader = function() end, exists = function() return false end, writer = function() end,
+                 appender = function() end}
+function getModStorage() return storage end
 function getFileReader() return nil end
 function getModFileReader() return nil end
 function getFileWriter() return nil end

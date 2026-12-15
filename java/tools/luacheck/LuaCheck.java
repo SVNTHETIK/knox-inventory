@@ -1,4 +1,3 @@
-import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 
@@ -11,15 +10,24 @@ import se.krka.kahlua.luaj.compiler.LuaCompiler;
 public class LuaCheck {
     public static void main(String[] args) throws Exception {
         int bad = 0;
-        for (String a : args) {
-            String src = Files.readString(Path.of(a), StandardCharsets.UTF_8);
-            try {
-                LuaCompiler.loadstring(src, Path.of(a).getFileName().toString(), null);
-            } catch (Throwable e) {
-                bad++;
-                System.out.println("FAIL " + a + ": " + e.getMessage());
+        // Debug emits local-variable metadata with its own 200-entry limit.
+        // Use the same stream reader as the mod loader (2026-12-15).
+        for (boolean debug : new boolean[]{false, true}) {
+            zombie.core.Core.debug = debug;
+            for (String a : args) {
+                Path file = Path.of(a);
+                try (var in = Files.newInputStream(file)) {
+                    LuaCompiler.loadis(in, file.getFileName().toString(), null);
+                } catch (Exception e) {
+                    bad++;
+                    System.out.println("FAIL debug=" + debug + " " + a + ": " + e);
+                }
             }
         }
-        System.out.println(bad == 0 ? "all ok (" + args.length + ")" : bad + " failed");
+        if (bad != 0) {
+            System.out.println(bad + " failed");
+            System.exit(1);
+        }
+        System.out.println("all ok (" + args.length + " files, normal + debug)");
     }
 }

@@ -1638,6 +1638,45 @@ function KnoxGrid.cellsOf(L)
     return n
 end
 
+-- Keep build below Kahlua debug's 200 local records (2026-12-15).
+local function placeOverflow(layout, cols)
+    -- Items the game put in although the grid has no room left (spawned,
+    -- crafted, added by its own actions - it only checks weight): shown in
+    -- extra rows under the grid, marked, until there is room in it. Nothing
+    -- can be dropped there; their places aren't saved, so a later build moves
+    -- them into the grid as soon as it fits.
+    -- They are stacked in one pass, each where its columns' tops are lowest
+    -- (a skyline): looking for the first free spot in the whole grid for each
+    -- of them, and growing it a row at a time, took half a second for a floor
+    -- of hundreds of things - built four times a second, the game crawled.
+    -- (a bag with compartments: the rows under it as wide as its widest row of
+    -- cells - narrower than its grid, whose compartments are apart)
+    local ovCols = layout.shape and layout.shape.ovCols or cols
+    local top = {}
+    for x = 0, ovCols - 1 do top[x] = layout.baseRows end
+    for _, e in ipairs(layout.overflow) do
+        e.overflow = true
+        -- wider than the grid even turned (a long item in a narrow pouch):
+        -- shown squeezed to the grid's width, so it is never lost from view
+        if math.min(e.w, e.h) > ovCols then
+            e.w, e.h = ovCols, math.min(math.max(e.w, e.h), ovCols)
+        end
+        local r = (e.w > ovCols) and 1 or 0
+        local w, h = KnoxGrid.dims(e, r)
+        local bestX, bestY = 0, nil
+        for x = 0, ovCols - w do
+            local y = top[x]
+            for xx = x + 1, x + w - 1 do
+                if top[xx] > y then y = top[xx] end
+            end
+            if not bestY or y < bestY then bestX, bestY = x, y end
+        end
+        for xx = bestX, bestX + w - 1 do top[xx] = bestY + h end
+        layout.rows = math.max(layout.rows, bestY + h)
+        layout:occupy(e, bestX, bestY, r)
+    end
+end
+
 --- Build the grid for a container. Saves first-free places it picks - unless
 --- `dry`: then the places are only worked out, nothing is written on the items
 --- (what a hero carries, written for the menu's bag while the player may use
@@ -1864,41 +1903,7 @@ function KnoxGrid.build(container, player, dry, mayWait)
 
     if pt then pt = Pf.part("part: grid build 5 new places", pt, #homeless) end
 
-    -- Items the game put in although the grid has no room left (spawned,
-    -- crafted, added by its own actions - it only checks weight): shown in
-    -- extra rows under the grid, marked, until there is room in it. Nothing
-    -- can be dropped there; their places aren't saved, so a later build moves
-    -- them into the grid as soon as it fits.
-    -- They are stacked in one pass, each where its columns' tops are lowest
-    -- (a skyline): looking for the first free spot in the whole grid for each
-    -- of them, and growing it a row at a time, took half a second for a floor
-    -- of hundreds of things - built four times a second, the game crawled.
-    -- (a bag with compartments: the rows under it as wide as its widest row of
-    -- cells - narrower than its grid, whose compartments are apart)
-    local ovCols = layout.shape and layout.shape.ovCols or cols
-    local top = {}
-    for x = 0, ovCols - 1 do top[x] = layout.baseRows end
-    for _, e in ipairs(layout.overflow) do
-        e.overflow = true
-        -- wider than the grid even turned (a long item in a narrow pouch):
-        -- shown squeezed to the grid's width, so it is never lost from view
-        if math.min(e.w, e.h) > ovCols then
-            e.w, e.h = ovCols, math.min(math.max(e.w, e.h), ovCols)
-        end
-        local r = (e.w > ovCols) and 1 or 0
-        local w, h = KnoxGrid.dims(e, r)
-        local bestX, bestY = 0, nil
-        for x = 0, ovCols - w do
-            local y = top[x]
-            for xx = x + 1, x + w - 1 do
-                if top[xx] > y then y = top[xx] end
-            end
-            if not bestY or y < bestY then bestX, bestY = x, y end
-        end
-        for xx = bestX, bestX + w - 1 do top[xx] = bestY + h end
-        layout.rows = math.max(layout.rows, bestY + h)
-        layout:occupy(e, bestX, bestY, r)
-    end
+    if #layout.overflow > 0 then placeOverflow(layout, cols) end
 
     if pt then Pf.part("part: grid build 6 not fitting", pt, #layout.overflow) end
 

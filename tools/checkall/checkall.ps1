@@ -11,8 +11,12 @@ $game = 'C:\Program Files (x86)\Steam\steamapps\common\ProjectZomboid'
 $java = 'C:\Users\pielo\Zomboid\tools\jdk-25\bin\java.exe'
 $t = Join-Path $mod 'java\tools\luacheck'
 $files = (Get-ChildItem -Recurse -Filter *.lua (Join-Path $mod '42\media\lua')).FullName
-"LuaCheck: " + ((& $java -cp "$game\projectzomboid.jar" "$t\LuaCheck.java" $files) -join ' ')
+$problems = @()
+$lua = ((& $java -cp "$game\projectzomboid.jar" "$t\LuaCheck.java" $files) -join ' ')
+"LuaCheck: $lua"
+if ($LASTEXITCODE -ne 0 -or $lua -notmatch 'all ok') { $problems += 'LuaCheck' }
 $now = & $java -cp "$game\projectzomboid.jar" "$t\GlobalScan.java" $files
+if ($LASTEXITCODE -ne 0 -or -not $now) { throw 'GlobalScan failed' }
 $base = Join-Path $here 'globals_baseline.txt'
 if ($baseline) { [IO.File]::WriteAllLines($base, [string[]]$now, (New-Object Text.UTF8Encoding($false))) }
 $nameOf = { param($l) if ($l -match '^(READ-ONLY|SET) (\S+)') { $Matches[1] + ' ' + $Matches[2] } }
@@ -20,14 +24,30 @@ $b = @{}; foreach ($l in (Get-Content $base)) { $k = & $nameOf $l; if ($k) { $b[
 $n = @{}; $newG = @(); foreach ($l in $now) { $k = & $nameOf $l; if ($k) { $n[$k] = $true; if (-not $b.ContainsKey($k)) { $newG += $l } } }
 $gone = @(); foreach ($k in $b.Keys) { if (-not $n.ContainsKey($k)) { $gone += $k } }
 "GlobalScan: new [" + ($newG -join '; ') + "] gone [" + ($gone -join ', ') + "]"
-foreach ($l in 'EN', 'RU', 'CN') {
-    $f = Join-Path $mod "42\media\lua\shared\Translate\$l\IG_UI.json"
-    try { $o = [IO.File]::ReadAllText($f, [Text.Encoding]::UTF8) | ConvertFrom-Json; "JSON ${l}: ok, " + @($o.PSObject.Properties).Count + " keys" } catch { "JSON ${l}: BROKEN " + $_ }
-}
-foreach ($s in 'footprint', 'order', 'home', 'search', 'saveguard', 'net', 'carradio', 'dash', 'menu', 'gen', 'perf', 'crosshair', 'vpscreen', 'settings', 'editor', 'pinned', 'newslive', 'lists', 'place', 'freegrid', 'bar', 'barwalk', 'scene', 'health', 'snake') {
-    $out = & (Join-Path $mod "tools\$s\test.ps1") 2>&1 | Out-String
-    $lines = ($out -split "`r?`n") | Where-Object { $_ -match 'pass|FAIL|rror' -and $_ -notmatch 'NativeCommandError' }   # (not a JVM's warning on stderr as PowerShell 5.1 wraps it)
+if ($newG.Count -or $gone.Count) { $problems += 'GlobalScan' }
+try { & (Join-Path $here 'translations.ps1') }
+catch { "JSON: BROKEN $_"; $problems += 'JSON' }
+# One .ps1 can invoke several JVMs. A later successful process must not
+# hide an earlier crash or a missing summary (audit, 2026-12-13).
+$multiple = @{settings=2; carradio=2; menu=2; perf=2; lists=10; storage=6}
+foreach ($s in 'footprint', 'order', 'home', 'search', 'saveguard', 'net', 'carradio', 'dash', 'menu', 'gen', 'perf', 'crosshair', 'vpscreen', 'settings', 'editor', 'pinned', 'newslive', 'lists', 'place', 'freegrid', 'bar', 'barwalk', 'scene', 'health', 'snake', 'storage') {
+    try {
+        $out = & (Join-Path $mod "tools\$s\test.ps1") 2>&1 | Out-String
+        $code = $LASTEXITCODE
+    } catch { $out = "$_"; $code = 1 }
+    $lines = ($out -split "`r?`n") | Where-Object { $_ -match 'pass|FAIL|rror|^Exception|Optional target' -and $_ -notmatch 'NativeCommandError' }
     "${s}: " + ($lines -join ' | ')
+    $expected = if ($multiple.ContainsKey($s)) { $multiple[$s] } else { 1 }
+    $summaries = @($lines | Where-Object { $_ -match '(?i)(\d+ pass(ed)?,? 0 fail|pass[= ]\d+[, ]+fail[= ]0\b|all passed)' })
+    if ($code -ne 0 -or $summaries.Count -lt $expected -or $out -match '(?m)^\s*(FAIL\b|ERROR in |Exception in thread)') {
+        $problems += $s
+        if (-not $lines) { $out }
+    }
 }
-"hot: " + ((& (Join-Path $mod 'tools\hot\test.ps1') -brief 2>&1 | ForEach-Object { "$_" }) -join ' | ')   # (the DEV reloader, 2026-11-10: its own short form - its passes are many)
-"uilint: " + ((& (Join-Path $mod 'tools\uilint\uilint.ps1') 2>&1 | Select-Object -Last 1) -join ' ')
+$hot = (& (Join-Path $mod 'tools\hot\test.ps1') -brief 2>&1 | ForEach-Object { "$_" }) -join ' | '
+"hot: $hot"
+if ($hot -match '\bFAIL\b|Exception' -or $hot -notmatch 'hot: all pass' -or $hot -notmatch 'javatest: all pass' -or $hot -notmatch 'scenario: all pass') { $problems += 'hot' }
+$ui = (& (Join-Path $mod 'tools\uilint\uilint.ps1') 2>&1 | Select-Object -Last 1) -join ' '
+"uilint: $ui"
+if ($ui -notmatch 'files over baseline: 0$') { $problems += 'uilint' }
+if ($problems.Count) { throw ("Failed: " + ($problems -join ', ')) }

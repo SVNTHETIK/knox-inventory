@@ -1,6 +1,6 @@
 -- Settings 2.0, 2026-12-07: isolated samples for the eleven module cards.
 require "Knox/KnoxSettingsModuleArt"
-require "Knox/KnoxSettingsPics"
+if not KnoxSettingsPics then pcall(require, "Knox/KnoxSettingsPics") end
 local A = KnoxSettingsModuleArt
 local P, T = KnoxFirstRunPics, KnoxTheme
 local K = P.kit

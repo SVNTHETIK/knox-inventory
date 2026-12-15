@@ -14,7 +14,7 @@
 --   * once a game has started, Knox's drawing (prerender / render of its
 --     windows and of the game's elements it draws: hotbar, tooltips, menus)
 --     and a few busy functions are timed the same way.
---   * every 10 s a block goes to Zomboid/Lua/knox_perf.txt: frames, the
+--   * every 10 s a block goes to knox_perf.txt: frames, the
 --     slowest frame, Java heap and GC, UI elements; per handler and function
 --     its calls, time and longest call (microseconds, inclusive of what it
 --     calls); the sizes of Knox's caches; how many handlers each event holds
@@ -24,6 +24,7 @@
 -- (PeePee, the profiler players use, wraps the same handlers: with both on,
 -- it sees Knox's handlers as this file's - one of them at a time.)
 
+if not KnoxStorage then require "Knox/KnoxStorage" end
 KnoxPerf = KnoxPerf or {}
 local P = KnoxPerf
 if P.loaded then return P end
@@ -38,8 +39,8 @@ local HALF_US, BUSY_US = 16667, 8000        -- (the UI or Knox alone: slower tha
 --- Is dev.perf=1 in knox_settings.txt? (the same file and format as KnoxTheme's)
 local function wanted()
     if isServer and isServer() then return false end
-    if not getFileReader then return false end
-    local r = getFileReader("knox_settings.txt", false)
+    if not KnoxStorage.available() then return false end
+    local r = KnoxStorage.reader("knox_settings.txt")
     if not r then return false end
     local on = false
     local line = r:readLine()
@@ -54,7 +55,7 @@ end
 
 --- Write lines to knox_perf.txt (appended).
 local function write(text)
-    local w = getFileWriter(FILE, true, true)
+    local w = KnoxStorage.writer(FILE, true)
     if not w then return end
     w:write(text .. "\r\n")
     w:close()
@@ -608,7 +609,7 @@ write("=== KnoxPerf on\t" .. clock() .. "\tLua loaded; events taken over: " .. e
     .. " H: us/frame, calls, total us, longest us, name (time includes what it calls), d=drawing calls a frame (detailed mode),"
     .. " n=what a part went over a call (detailed mode: parts of a slow function, \"part: ...\")."
     .. " D (detailed mode): Knox's drawing calls a frame by kind. C: sizes of Knox's lists. E: event=Knox's handlers/all handlers (Java).")
-print("[Knox] perf: the counter is on (dev.perf=1), writing Zomboid/Lua/" .. FILE)
+print("[Knox] perf: the counter is on (dev.perf=1), writing " .. KnoxStorage.folder() .. "/" .. FILE)
 
 -- (the counter's own handlers go straight to the game: not counted)
 local function addOwn(name, fn)

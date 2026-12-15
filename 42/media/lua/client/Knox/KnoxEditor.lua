@@ -16,6 +16,7 @@
 -- Drawn from a list of drawing steps made again only when something changes
 -- (build): a frame only plays them back, lighting what the mouse is on.
 
+if not KnoxStorage then require "Knox/KnoxStorage" end
 require "ISUI/ISPanel"
 require "ISUI/ISTextEntryBox"
 require "Knox/KnoxTheme"
@@ -1468,8 +1469,8 @@ function E:buildPreset(p, y)
         end}},
         {tx("ToFile"), {font = T.fontTile, disabled = #ch == 0 or p.builtin, fn = function()
             local file = p.file or P.fileFor(p.name, self.store)
-            P.writeLines(P.DIR .. file, P.text(p))
-            self.flash = tx("SavedFile", file)
+            self.flash = P.writeLines(P.DIR .. file, P.text(p))
+                and tx("SavedFile", KnoxStorage.folder() .. "/" .. P.DIR .. file) or tx("ProfileFailed")
         end}}}, x0, y) + pad
     if self.flash then
         label(T.fit(self.flash, T.fontText, x1 - x0), x0, y, 0, L.textH, T.color.accent)
@@ -1576,7 +1577,7 @@ function E:buildImport(y)
     local L, pad = self.L, T.pad
     local x0, x1 = L.ex0, L.ex1
     local imp = self.imp
-    y = self:pageHead(tx("ImportTitle"), tx("ImportSub"), y, imp and imp.ok > 0 and function(top, TS)
+    y = self:pageHead(tx("ImportTitle"), tx("ImportSub", KnoxStorage.folder() .. "/knox_presets"), y, imp and imp.ok > 0 and function(top, TS)
         local bw = textW(T.fontTile, T.upper(tx("AddPreset"))) + pad * 4
         local bx, by = x1 - bw, top + math.floor((TS - L.choiceH) / 2)
         button(bx, by, bw, L.choiceH, tx("AddPreset"), {font = T.fontTile, primary = true, fn = function()
@@ -1758,6 +1759,11 @@ function E:build()
     rect(0, 0, W, L.headerH, T.color.header)
     rect(0, L.headerH, W, 1, T.color.border)
     label(T.fit(T.upper(tx("Title")), T.fontCaps, W - L.headerH - pad * 2), pad * 2, 0, 0, L.headerH, T.color.bright, T.fontCaps)
+    if self.profileError then
+        local msg = tx("ProfileFailed")
+        local left = pad * 4 + textW(T.fontCaps, T.upper(tx("Title")))
+        label(T.fit(msg, T.fontText, W - left - L.headerH - pad), left, 0, 0, L.headerH, T.color.warn, T.fontText)
+    end
     local cs = L.headerH - 8
     self.closeR = {W - cs - 4, 4, cs, cs}
     local cb = op({k = "close", x = self.closeR[1], y = 4, w = cs, h = cs})
@@ -2172,8 +2178,15 @@ function E:save()
         for _, p in ipairs(self.store.list) do files[p.file] = P.text(p) end
         sendClientCommand(getSpecificPlayer(0), KnoxNet.MODULE, "presetsPut", {index = P.indexLines(self.store), files = files})
         self.waiting = true
+        self:build()
+        return  -- keep edits and undo until the server confirms the save
     else
-        P.saveLocal(self.store, nil, self.gone)
+        if (P.store and P.store.blocked) or not P.saveLocal(self.store, nil, self.gone) then
+            self.profileError = true
+            self:build()
+            return
+        end
+        self.profileError = nil
         P.store = self.store
         D.forgetAll()
         P.apply()
@@ -2206,6 +2219,13 @@ end
 function E.onServerPresets(args)
     local self = E.instance
     if not self or not self.server then return end
+    if args.saveFailed then
+        self.waiting, self.profileError = false, true
+        self:build()
+        return
+    end
+    if self.waiting then self.undo = {} end
+    self.profileError = nil
     local files = {}
     for file, lines in pairs(type(args.files) == "table" and args.files or {}) do
         local t = {}

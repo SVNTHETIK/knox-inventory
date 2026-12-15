@@ -22,6 +22,7 @@ require "Knox/KnoxFirstRunPics"
 
 KnoxSettingsPics = KnoxSettingsPics or {}
 local D = KnoxSettingsPics
+D.ready = false
 local T = KnoxTheme
 local P = KnoxFirstRunPics
 local K = P.kit
@@ -1272,6 +1273,9 @@ local function step(t, at, dur, on)
     return easeIO((t - at) / dur)
 end
 
+-- Kahlua debug counts every local declared in a function, including expired loop
+-- indices. Install the animated scenes in a separate scope once at load (2026-12-15).
+local function installScenes()
 local A_BEANS, A_POP, A_MILK = I("Item_Beans", "food", 1, 1), I("Item_Pop", "food", 1, 1), I("Item_Milk", "food", 1, 1)
 local A_TORCH = I("Item_Flashlight", "tool", 1, 2)
 local A_KETCHUP = I("Item_Ketchup", "food", 1, 2)
@@ -2628,8 +2632,9 @@ controlsOverlay = function(ui, st, id, t, now, x, y, w, h, z)
         end
     end
 end
-
-
+end
+installScenes()
+D.ready = true
 
 -- (DEV reloader: the words are this file's own table, made anew empty when it runs again - read them anew while the
 -- settings are open, or the pictures index nothing; the author's game 2026-11-17)

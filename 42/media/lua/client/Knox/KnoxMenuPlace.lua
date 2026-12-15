@@ -3,12 +3,13 @@
 -- comes by itself; after that the menu keeps the scene it was left on - Tab
 -- switches them (KnoxMenuScene: M:updateSwitch).
 --
--- Kept in Zomboid/Lua/knox_menu_place.txt (getFileWriter's own folder):
+-- Kept in knox_menu_place.txt:
 --   KP1
 --   place <tab> season
 -- with the season it was chosen in: a new season brings its own scene once,
 -- and whatever is chosen then stays until the next one.
 
+if not KnoxStorage then require "Knox/KnoxStorage" end
 KnoxMenuPlace = {}
 local P = KnoxMenuPlace
 
@@ -42,7 +43,7 @@ function P.month()
 end
 
 local function read()
-    local r = getFileReader(P.FILE, false)
+    local r = KnoxStorage.reader(P.FILE)
     if not r then return nil, nil end
     local first, line = r:readLine(), r:readLine()
     r:close()
@@ -51,7 +52,7 @@ local function read()
 end
 
 local function write(place, season)
-    local w = getFileWriter(P.FILE, true, false)
+    local w = KnoxStorage.writer(P.FILE)
     if not w then return end
     w:writeln("KP1")
     w:writeln(place .. "\t" .. season)

@@ -1,6 +1,7 @@
 -- Look of the whole mod in one place: colors, sizes, fonts.
 -- Colors match the approved mockup (dark Tarkov palette, sand accent).
 
+if not KnoxStorage then require "Knox/KnoxStorage" end
 KnoxTheme = KnoxTheme or {}
 local T = KnoxTheme
 
@@ -18,16 +19,16 @@ T.MOD_ID = KnoxModId or "KnoxInventory"
 -- the game is replaced - the player gets the game's own UI and a message.
 -- (raised with every change of the jar: Lua of one release with the jar of
 -- another, both "22", failed on calls the older jar lacked - 0.9.5, 14.10.2026)
-T.JAVA_NEEDED = 178
+T.JAVA_NEEDED = 190
 T.javaVersion = knoxJavaVersion and tonumber(knoxJavaVersion()) or nil
 T.active = T.javaVersion ~= nil and T.javaVersion >= T.JAVA_NEEDED
 
--- Settings: Zomboid/Lua/knox_settings.txt, "key=value" lines. Read once, when
+-- Settings: knox_settings.txt, "key=value" lines. Read once, when
 -- the Lua loads (much of the mod decides what to replace right then).
 local SETTINGS_FILE = "knox_settings.txt"
 T.settings = {}
 do
-    local r = getFileReader(SETTINGS_FILE, false)
+    local r = KnoxStorage.reader(SETTINGS_FILE)
     if r then
         local line = r:readLine()
         while line do
@@ -40,7 +41,7 @@ do
 end
 
 function T.saveSettings()
-    local w = getFileWriter(SETTINGS_FILE, true, false)
+    local w = KnoxStorage.writer(SETTINGS_FILE)
     if not w then return end
     local keys = {}
     for k in pairs(T.settings) do table.insert(keys, k) end

@@ -4,7 +4,7 @@
 -- size of its 3D models (the Java part's knoxMeasureModel: the mesh's box, no
 -- texture loaded).
 --
--- The result is Zomboid/Lua/knox_measure.txt, one item per line, fields split
+-- The result is knox_measure.txt, one item per line, fields split
 -- by "|" (the first line names them). It is read outside the game to build the
 -- mod's table of footprints; the mod itself never reads it.
 --
@@ -12,6 +12,7 @@
 -- stop). Items are made with instanceItem and never put in the world.
 -- No pcall probing: the game's debugger stops even on caught errors.
 
+if not KnoxStorage then require "Knox/KnoxStorage" end
 require "Knox/KnoxTheme"
 
 KnoxMeasure = KnoxMeasure or {}
@@ -134,7 +135,7 @@ local function sizeOf(name)
 end
 
 local function finish()
-    local w = getFileWriter(FILE, true, false)
+    local w = KnoxStorage.writer(FILE)
     if not w then
         print("[Knox] MEASURE could not write " .. FILE)
         run = nil
@@ -155,7 +156,7 @@ local function finish()
     w:close()
     local msg = "items " .. #run.records .. ", with a measured model " .. measured .. ", models " .. #run.modelList
         .. " (failed " .. run.modelsFailed .. ")"
-    print("[Knox] MEASURE done: " .. msg .. " -> Zomboid/Lua/" .. FILE)
+    print("[Knox] MEASURE done: " .. msg .. " -> " .. KnoxStorage.folder() .. "/" .. FILE)
     M.last = msg
     run = nil
 end

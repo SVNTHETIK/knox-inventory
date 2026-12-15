@@ -13,8 +13,9 @@
 --   @ picture.png                       a picture from media\knox\news\
 --   anything else                       text; an empty line starts a paragraph
 --   ; comment                           ignored
--- Posts already read are kept in Zomboid\Lua\knox_news_seen.txt.
+-- Posts already read are kept in knox_news_seen.txt.
 
+if not KnoxStorage then require "Knox/KnoxStorage" end
 require "ISUI/ISPanel"
 require "Knox/KnoxTheme"
 require "Knox/KnoxCrosshairDemo"
@@ -136,7 +137,7 @@ local seen = nil
 
 local function loadSeen()
     seen = {}
-    local r = getFileReader(SEEN_FILE, false)
+    local r = KnoxStorage.reader(SEEN_FILE)
     if not r then return end
     local line = r:readLine()
     while line do
@@ -147,7 +148,7 @@ local function loadSeen()
 end
 
 local function saveSeen()
-    local w = getFileWriter(SEEN_FILE, true, false)
+    local w = KnoxStorage.writer(SEEN_FILE)
     if not w then return end
     for id in pairs(seen) do w:write(id .. "\n") end
     w:close()

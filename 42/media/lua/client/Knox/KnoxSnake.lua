@@ -1,5 +1,6 @@
 -- Snake in the inventory (author, 2026-12-13). The board holds cell numbers,
 -- never a container or a player's items. Time here is independent of world speed.
+if not KnoxStorage then require "Knox/KnoxStorage" end
 require "ISUI/ISUIElement"
 require "Knox/KnoxTheme"
 require "Knox/KnoxGridView"
@@ -20,14 +21,14 @@ local GAIN_MS, MIN_STEP_MS = 650, 88
 local RARE_MS, MINT_MS = 9000, 8000
 
 local function readScores(best)
-    local f = getFileReader(RECORDS, false)
+    local f = KnoxStorage.reader(RECORDS)
     if not f then return end
     for i = 1, 2 do best[i] = math.max(0, floor(tonumber(f:readLine() or "") or 0)) end
     f:close()
 end
 
 local function writeScores(best)
-    local f = getFileWriter(RECORDS, true, false)
+    local f = KnoxStorage.writer(RECORDS)
     if not f then return end
     f:write(tostring(best[1]) .. "\n" .. tostring(best[2]) .. "\n")
     f:close()

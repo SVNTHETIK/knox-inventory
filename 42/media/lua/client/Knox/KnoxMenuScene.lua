@@ -10,6 +10,7 @@
 -- save's hero is known from a snapshot written while the save is played, at
 -- the end of this file.
 
+if not KnoxStorage then require "Knox/KnoxStorage" end
 require "ISUI/ISUIElement"
 require "ISUI/ISUI3DModel"
 require "Vehicles/ISUI/ISUI3DScene"
@@ -3138,7 +3139,7 @@ local function fmt(v)
 end
 
 function M:writeLayout()
-    local w = getFileWriter("knox_menu_layout.txt", true, false)
+    local w = KnoxStorage.writer("knox_menu_layout.txt")
     if not w then return end
     for _, o in ipairs(self.objects) do
         w:write(o.id .. " x=" .. fmt(o.x) .. " y=" .. fmt(o.y) .. " z=" .. fmt(o.z) .. " yaw=" .. fmt(o.yaw)

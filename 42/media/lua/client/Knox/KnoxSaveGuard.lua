@@ -10,8 +10,9 @@
 -- mods.txt has lost it, not had it removed. Knox asks, once, whether to add it
 -- back, and writes mods.txt as the game's Mods screen does (the save's mods,
 -- ZombieBuddy and Knox switched on, manipulateSavefile "WriteModsDotTxt"). A "no"
--- is kept (Zomboid/Lua/knox_saveguard.txt) and not asked again for that save.
+-- is kept (knox_saveguard.txt) and not asked again for that save.
 
+if not KnoxStorage then require "Knox/KnoxStorage" end
 require "Knox/KnoxTheme"
 require "ISUI/ISModalDialog"
 require "OptionScreens/MainScreen"
@@ -26,7 +27,7 @@ local MOD_ID, JAVA_ID = T.MOD_ID, "ZombieBuddy"
 
 local function readSkipped()
     local out = {}
-    local r = getFileReader and getFileReader(FILE, false)
+    local r = KnoxStorage.reader(FILE)
     if not r then return out end
     local line = r:readLine()
     while line do
@@ -38,7 +39,7 @@ local function readSkipped()
 end
 
 local function writeSkipped(set)
-    local w = getFileWriter and getFileWriter(FILE, true, false)
+    local w = KnoxStorage.writer(FILE)
     if not w then return end
     for rel in pairs(set) do w:write(rel .. "\r\n") end
     w:close()

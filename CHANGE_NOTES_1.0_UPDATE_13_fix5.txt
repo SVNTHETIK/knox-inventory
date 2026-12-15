@@ -1,0 +1,11 @@
+[h1]Knox Inventory 1.0 BETA: a small fix[/h1]
+[list]
+[*]Fixed a loading error that could stop Knox settings from opening when you launched the game with -debug. If the previews fail to load, you can still change your settings.
+[*]Fixed errors when the game displayed percentages in the sound settings.
+[*]On Build 42.23, Knox now saves your settings and item presets in Zomboid/mod_storage/knoxinventorybeta. It reads your existing files from Zomboid/Lua when needed and leaves the originals in place. You don't need to move anything.
+[*]If a preset can't be saved, the editor keeps your changes open so you can try again.
+[/list]
+
+[b]ZombieBuddy may ask for permission again. Choose Yes for Knox Inventory and click OK.[/b]
+
+Join us on [url=https://discord.gg/HKpREqdDqD]Discord[/url].

@@ -19,11 +19,12 @@
 -- Named to load first of Knox's client files: what the game's tables hold before Knox's
 -- files wrap any of their functions is taken here (KnoxHotEngine.baseline).
 
+if not KnoxStorage then require "Knox/KnoxStorage" end
 if isServer and isServer() then return end
-if not getFileReader or not knoxHotStart then return end
+if not KnoxStorage.available() or not knoxHotStart then return end
 
 local function devFile()
-    local r = getFileReader("knox_dev.txt", false)
+    local r = KnoxStorage.reader("knox_dev.txt")
     if not r then return false end
     r:close()
     return true
@@ -32,7 +33,7 @@ if not devFile() then return end
 
 --- dev.hot=0 in knox_settings.txt: off (the same file and format as KnoxTheme's)
 local function wanted()
-    local r = getFileReader("knox_settings.txt", false)
+    local r = KnoxStorage.reader("knox_settings.txt")
     if not r then return true end
     local on = true
     local line = r:readLine()
@@ -266,7 +267,7 @@ end
 H.dump = dump
 
 local function remote()
-    local r = getFileReader("knox_remote_in.lua", false)
+    local r = KnoxStorage.reader("knox_remote_in.lua")
     if not r then return end
     local lines = {}
     local line = r:readLine()
@@ -294,7 +295,7 @@ local function remote()
         results = {pcall(fn)}
         print = realPrint
     end
-    local w = getFileWriter("knox_remote_out.txt", true, false)
+    local w = KnoxStorage.writer("knox_remote_out.txt")
     if not w then return end
     w:write("id " .. id .. "\r\n")
     w:write((results[1] and "ok" or "error") .. "\r\n")

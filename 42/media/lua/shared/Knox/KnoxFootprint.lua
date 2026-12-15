@@ -17,8 +17,9 @@
 -- "Measure") with the rules below - this file is the only place they live.
 -- Items of other mods go through the same rules at run time; their models are
 -- measured by the Java part when first seen and remembered in
--- Zomboid/Lua/knox_sizes.txt, so an item keeps its size from then on.
+-- knox_sizes.txt, so an item keeps its size from then on.
 
+if not KnoxStorage then require "Knox/KnoxStorage" end
 require "Knox/KnoxPerf"   -- (first: Knox's performance counter times the handlers this file adds, when dev.perf=1)
 require "Knox/KnoxFootprintData"
 require "Knox/KnoxBagShapes"
@@ -410,8 +411,8 @@ local asking = {}            -- full type -> {names, i, since}
 local unsaved = {}
 
 local function loadLearned()
-    if not getFileReader then return end
-    local r = getFileReader(SIZES_FILE, false)
+    if not KnoxStorage.available() then return end
+    local r = KnoxStorage.reader(SIZES_FILE)
     if not r then return end
     local line = r:readLine()
     while line do
@@ -422,13 +423,21 @@ local function loadLearned()
     r:close()
 end
 
+-- appender() starts an empty file when only the legacy copy exists.
+-- Include the measurements we read on the first flush, then append as usual.
+local firstFlush = true
 local function saveLearned()
-    if #unsaved == 0 or not getFileWriter then return end
-    local w = getFileWriter(SIZES_FILE, true, true)
-    if w then
+    if #unsaved == 0 or not KnoxStorage.writable() then return end
+    local seed = firstFlush and getModStorage ~= nil
+    local w = KnoxStorage.writer(SIZES_FILE, not seed)
+    if not w then return end
+    if seed then
+        for key, text in pairs(learned) do w:write(key .. "=" .. text .. "\r\n") end
+    else
         for _, line in ipairs(unsaved) do w:write(line .. "\r\n") end
-        w:close()
     end
+    if w:close() == false then return end
+    firstFlush = false
     unsaved = {}
 end
 
@@ -533,7 +542,7 @@ local function factsOf(item, fullType)
 end
 
 -- The player's own sizes ---------------------------------------------------------
--- Zomboid/Lua/knox_overrides.txt: a line per item, written by hand, read when the
+-- knox_overrides.txt: a line per item, written by hand, read when the
 -- mod's Lua loads (a game start, the main menu). It goes over everything else:
 --   Base.Katana = 1x5            the item's cells (it still turns: 1x5 = 5x1)
 --   Base.Bag_ALICEpack = grid 8x10   a bag's grid inside, whatever its capacity
@@ -669,7 +678,7 @@ local TEMPLATE = {
     "#   Base.Pistol = stack 2             stack 1: never stacks; 2 and more: alike ones stack",
     "#",
     "# Easier: the item editor (an item's menu > Item editor). It keeps",
-    "# presets in Zomboid/Lua/knox_presets; the lines of this file go over them.",
+    "# presets in knox_presets; the lines of this file go over them.",
     "# The ID of an item: set show_ids to yes below, and item tooltips show it.",
     "# Lines starting with # are notes. A bag's grid has 15 rows at most.",
     "",
@@ -681,12 +690,12 @@ F.handLines = {}
 
 local function loadOverrides()
     F.handLines = {}
-    if not getFileReader then return end
-    local r = getFileReader(OVERRIDES_FILE, false)
+    if not KnoxStorage.available() then return end
+    local r = KnoxStorage.reader(OVERRIDES_FILE)
     if not r then
         -- no file yet: one with the instructions, for the player to find and fill
-        if getFileWriter then
-            local w = getFileWriter(OVERRIDES_FILE, true, false)
+        if KnoxStorage.writable() then
+            local w = KnoxStorage.writer(OVERRIDES_FILE)
             if w then
                 for _, l in ipairs(TEMPLATE) do w:write(l .. "\r\n") end
                 w:close()
@@ -865,7 +874,7 @@ function F.bagGrid(item, capacity, scale)
     return cols, math.max(c.minRows or 1, round(cells / cols))
 end
 
-if getFileReader and not (isServer and isServer()) then
+if KnoxStorage.available() and not (isServer and isServer()) then
     F.loadDefaults()
     loadOverrides()
     loadLearned()

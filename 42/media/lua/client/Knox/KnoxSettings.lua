@@ -199,7 +199,7 @@ local function controlsLayout(L, items, pad, ft, fc)
         local inset, gap = px(22), px(44)
         local bx, width = cd.x + inset, cd.w - 2 * inset
         cd.y = y
-        cd.picH = px(cd.vp and 352 or 400)
+        cd.picH = D.ready and px(cd.vp and 352 or 400) or 0
         cd.st = cd.vp and P.newVp(true) or {}
         local header = cd.heading
         header.y, header.x1 = y + cd.picH + px(16), cd.x + cd.w - inset
@@ -298,7 +298,7 @@ function KnoxSettings:layout()
             elseif kind == "mod" then
                 e.name = T.upper(getText("IGUI_Knox_Module_" .. key))
                 e.lines = T.wrap(getText("IGUI_Knox_Module_" .. key .. "_Info"), S.font(500,15), wide-px(46))
-                e.picH = key=="menu" and math.floor((wide-2)*9/16+.5) or px(Modules.height(key))
+                e.picH = D.ready and (key=="menu" and math.floor((wide-2)*9/16+.5) or px(Modules.height(key))) or 0
                 e.switchY = e.picH+px(16+24+6+#e.lines*20+16)
                 e.h = e.switchY+px(26+18)+2
                 e.sample = {}
@@ -730,7 +730,7 @@ function KnoxSettings:drawItem(e, oy, mx, my, hot, now)
         local w=L.x1-L.x0
         T.rect(self,L.x0,y,w,e.h,c.window)
         local py=y+1
-        if py+e.picH>L.viewY and py<L.viewY+L.viewH then
+        if D.ready and py+e.picH>L.viewY and py<L.viewY+L.viewH then
             T.clip(self,L.x0+1,py,w-2,e.picH)
             Modules.draw(self,e,L.x0+1,py,w-2,e.picH,z,now/1000,hot)
             T.unclip(self)
@@ -894,7 +894,7 @@ function KnoxSettings:drawControlCards(pg, oy, mx, my, hot, now)
             local top = math.min(y + cd.h, math.max(L.viewY, py + cd.picH + 1))
             local panelY = math.max(y, L.viewY)
             T.rect(self, cd.x, panelY, cd.w, y + cd.h - panelY, S.mix(CONTROL_CARD_COLOR, c.window, c.header, 0.5))
-            if py + cd.picH >= L.viewY then
+            if D.ready and py + cd.picH >= L.viewY then
                 local x, w = cd.x + 1, cd.w - 2
                 local picTop, picBottom = math.max(L.viewY, py + 1), math.min(bottom, py + cd.picH)
                 if picBottom > picTop then
@@ -1559,8 +1559,10 @@ function KnoxSettings:apply()
 end
 
 function KnoxSettings:render()
-    D.drawPreviewCursor(self)
-    D.drawCycleFade(self)
+    if D.ready then
+        D.drawPreviewCursor(self)
+        D.drawCycleFade(self)
+    end
 end
 
 function KnoxSettings:close()

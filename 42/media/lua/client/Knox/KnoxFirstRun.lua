@@ -8,6 +8,7 @@
 -- The mockup: .claude/mockups/first_run/first_run_src.html, variant A - its sizes are the window's here, in its pixels
 -- (1080p) times the window's scale. Shown once automatically; M opens it again from the main menu.
 
+if not KnoxStorage then require "Knox/KnoxStorage" end
 require "ISUI/ISUIElement"
 require "Knox/KnoxTheme"
 require "Knox/KnoxFirstRunPics"
@@ -954,7 +955,7 @@ end
 local sinceNoScene
 function F.waits()
     if F.busy() then return true end
-    if T.settings["firstrun"] == "1" or not T.on("menu") or not KnoxMenuScene then return false end
+    if KnoxStorage.blocked["knox_settings.txt"] or T.settings["firstrun"] == "1" or not T.on("menu") or not KnoxMenuScene then return false end
     if KnoxMenuScene.instance then
         sinceNoScene = nil
         return true
@@ -1057,7 +1058,7 @@ local function watch()
         end
         return
     end
-    if T.settings["firstrun"] == "1" then return end
+    if KnoxStorage.blocked["knox_settings.txt"] or T.settings["firstrun"] == "1" then return end
     local main, scene = readyMenu()
     if not main then plainReadyAt = nil return end
     if not scene then plainReadyAt = plainReadyAt or getTimestampMs() end
@@ -1090,7 +1091,7 @@ Events.OnKeyPressed.Add(function(key)
     end
     if key ~= Keyboard.KEY_F8 then return end
     if devFile == nil then
-        local r = getFileReader("knox_dev.txt", false)
+        local r = KnoxStorage.reader("knox_dev.txt")
         devFile = r ~= nil
         if r then r:close() end
     end

@@ -5,11 +5,12 @@
 -- style, the inspect window's models, translations and the screen layout.
 --
 -- One step per tick, so the game stays responsive. Each line goes to
--- console.txt and to Zomboid/Lua/Knox_selftest.txt, which ends with
+-- console.txt and to Knox_selftest.txt, which ends with
 --   DONE pass=N fail=N skip=N
 -- Test items are made with instanceItem and never put in the world.
 -- No pcall probing: the game's debugger stops even on caught errors.
 
+if not KnoxStorage then require "Knox/KnoxStorage" end
 require "Knox/KnoxTheme"
 require "Knox/KnoxGrid"
 require "Knox/KnoxDrag"
@@ -28,7 +29,7 @@ local run = nil
 
 local function log(s)
     print("[Knox] TEST " .. s)
-    local w = getFileWriter(REPORT, true, not run.fresh)
+    local w = KnoxStorage.writer(REPORT, not run.fresh)
     if w then
         w:write(s .. "\r\n")
         w:close()
