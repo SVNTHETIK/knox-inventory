@@ -451,6 +451,11 @@ public class KnoxMusicNet {
 
     private static final long[] SND = new long[SLOTS], CH = new long[SLOTS];
 
+    static void forgetMixer() {
+        java.util.Arrays.fill(SND, 0L);
+        java.util.Arrays.fill(CH, 0L);
+    }
+
     static boolean slotOk(double slot) {
         return slot >= 0 && slot < SLOTS;
     }

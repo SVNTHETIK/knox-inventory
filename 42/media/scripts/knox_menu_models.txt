@@ -87,6 +87,13 @@ module KnoxMenu
         scale = 1.0,
     }
 
+    model Raccoon
+    {
+        mesh = knoxmenu/camp_raccoon,
+        texture = knoxmenu/bar_raccoon,
+        scale = 1.0,
+    }
+
     model Lantern
     {
         mesh = knoxmenu/lantern,

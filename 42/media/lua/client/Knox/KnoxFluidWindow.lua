@@ -123,6 +123,10 @@ function KnoxFluidWindow:createChildren()
     L.leftX = pad
     L.midX = pad * 2 + L.colW
     L.rightX = pad * 3 + L.colW + L.midW
+    -- Fixed until the next layout, even when the contents swap (audit, 2026-12-13).
+    local offset = math.floor((L.colW - L.slotS) / 2)
+    L.slotLeft = {L.leftX + offset, L.slotY, L.slotS, L.slotS}
+    L.slotRight = {L.rightX + offset, L.slotY, L.slotS, L.slotS}
     self.L = L
     self.previewRects = nil
     self:setWidth(L.w)
@@ -130,9 +134,7 @@ function KnoxFluidWindow:createChildren()
 end
 
 function KnoxFluidWindow:slotRect(side)
-    local L = self.L
-    local x = (side == self.left) and L.leftX or L.rightX
-    return {x + math.floor((L.colW - L.slotS) / 2), L.slotY, L.slotS, L.slotS}
+    return side == self.left and self.L.slotLeft or self.L.slotRight
 end
 
 function KnoxFluidWindow:other(side)
@@ -183,15 +185,13 @@ function KnoxFluidWindow:setSide(side, item)
     self:other(side).cands = nil
     side.wrap = item and ISFluidContainer:new(item:getFluidContainer()) or nil
     self.frac = 1
-    self.previewKey = nil
-    self.checkedFrac = nil
+    self.previewFrom, self.previewTo, self.checkedFrac = nil, nil, nil
 end
 
 function KnoxFluidWindow:swap()
     self.left, self.right = self.right, self.left
     self.frac = 1
-    self.previewKey = nil
-    self.checkedFrac = nil
+    self.previewFrom, self.previewTo, self.checkedFrac = nil, nil, nil
     getSoundManager():playUISound("UIActivateButton")
 end
 
@@ -220,7 +220,8 @@ function KnoxFluidWindow:validate()
             end
         end
         -- an item that left the inventory leaves its slot (the world container closes the window)
-        for _, side in ipairs({self.left, self.right}) do
+        for i = 1, 2 do
+            local side = i == 1 and self.left or self.right
             if side.wrap and not ISFluidUtil.validateContainer(side.wrap) then
                 if side.wrap == self.home then self:close() return false end
                 self:setSide(side, nil)
@@ -232,17 +233,23 @@ function KnoxFluidWindow:validate()
 
     local from, to = fluidOf(self.left), fluidOf(self.right)
     self.canPour, self.maxPour, self.amount, self.error = false, 0, 0, nil
+    local sourceLevel, targetLevel
     if from and to and FluidContainer.CanTransfer(from, to) then
-        self.maxPour = FluidUtil.roundTransfer(math.min(from:getAmount(), to:getCapacity() - to:getAmount()))
+        sourceLevel, targetLevel = from:getAmount(), to:getAmount()
+        self.maxPour = FluidUtil.roundTransfer(math.min(sourceLevel, to:getCapacity() - targetLevel))
         self.amount = FluidUtil.roundTransfer(self.maxPour * self.frac)
         self.canPour = self.amount > 0 and not self.locked
     elseif from or to then
         self.error = FluidContainer.GetTransferReason(from, to)
     end
     -- the target's look after pouring: the game's transfer on a copy of it
-    local key = tostring(from) .. tostring(to) .. tostring(self.amount) .. (to and tostring(to:getAmount()) or "")
-    if to and from and self.amount > 0 and key ~= self.previewKey and (not self.preview or not self.locked) then
-        self.previewKey = key
+    -- Compare identities and levels directly. A concatenated string also
+    -- confused distinct amounts and target levels (audit, 2026-12-13).
+    if to and from and self.amount > 0 and (not self.preview or not self.locked)
+        and (from ~= self.previewFrom or to ~= self.previewTo or self.amount ~= self.previewPour
+            or sourceLevel ~= self.sourceLevel or targetLevel ~= self.targetLevel) then
+        self.previewFrom, self.previewTo, self.previewPour = from, to, self.amount
+        self.sourceLevel, self.targetLevel = sourceLevel, targetLevel
         if not self.right.copy then self.right.copy = to:copy() end
         self.right.copy:copyFluidsFrom(to)
         FluidContainer.Transfer(from, self.right.copy, self.amount, true)
@@ -385,7 +392,7 @@ function KnoxFluidWindow:drawSide(side, x, caption, mx, my)
 end
 
 function KnoxFluidWindow:rects()
-    if self.previewRects then return self.previewRects end
+    if self.previewRects and self.rectEpoch == T.listEpoch then return self.previewRects end
     local L, pad = self.L, T.pad
     local R = {}
     local mx, mw = L.midX, L.midW
@@ -405,7 +412,7 @@ function KnoxFluidWindow:rects()
     R.close = {L.w - pad - cw, L.btnY, cw, L.btnH, closeT}
     R.pour = {L.w - pad * 2 - cw - pw2, L.btnY, pw2, L.btnH, pourT}
     R.x = {KnoxThread.closeRect(L.w, L.headerH)}
-    if self.preview then self.previewRects = R end
+    self.previewRects, self.rectEpoch = R, T.listEpoch
     return R
 end
 
@@ -445,7 +452,8 @@ function KnoxFluidWindow:drawContents()
 
     -- threads from the items' tiles (with the Knox screen open)
     if not self.preview and KnoxScreen and KnoxScreen.instance then
-        for _, side in ipairs({self.left, self.right}) do
+        for i = 1, 2 do
+            local side = i == 1 and self.left or self.right
             local item = ownerItem(side)
             if item then
                 local sx, sy, sw, sh = KnoxThread.sourceRect(item)
@@ -625,7 +633,7 @@ end
 --- Pour: as the game's window (walk to a world container first; copies of the
 --- containers for the action).
 function KnoxFluidWindow:pour()
-    if not self.canPour then return end
+    if self.foldMs or not self:validate() or not self.canPour then return end
     if self.preview then
         self.previewStarted, self.previewAmount = getTimestampMs(), self.amount
         self.previewSourceStart = fluidOf(self.left):getAmount()
@@ -665,7 +673,7 @@ function KnoxFluidWindow:updatePreviewPour(now)
     local delta = from:getAmount() - remaining
     if delta > 0 then FluidContainer.Transfer(from, fluidOf(self.right), delta) end
     if progress >= 1 then
-        self.previewStarted, self.checkedFrac, self.previewKey = nil, nil, nil
+        self.previewStarted, self.checkedFrac, self.previewFrom, self.previewTo = nil, nil, nil, nil
     end
 end
 
@@ -709,6 +717,7 @@ function F:placePreview(x, y, w, h, top, bottom, hot)
 end
 
 function F.knoxHotReload()
+    if F.instance then F.instance:createChildren() end
     local settings = KnoxSettings and KnoxSettings.instance
     local preview = settings and settings.previewGuests and settings.previewGuests.fluids
     if preview then

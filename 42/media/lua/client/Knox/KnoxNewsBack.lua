@@ -807,7 +807,7 @@ local function snowGround(ui, x, y, w, h, c, am, ya, yh)
 end
 
 function B.draw(ui, kind, x, y, w, h, c, lit)
-    if kind == "blizzard" then
+    if kind == "blizzard" or kind == "christmas" then
         stepSnow(w, h, T.cell / 48)
         snowGround(ui, x, y, w, h, c, 1)
         for i = 1, SNOW do flake(ui, i, x, y, 1) end
@@ -866,7 +866,7 @@ function B.drawStrip(ui, kind, x, y0, w, h0, c, lit, y, h, am)
         if am > 0.003 and road.t then drawRoad(ui, x + 2, y0 + 2, w - 4, h0 - 4, T.cell / 48, y, y + h, am) end
         return
     end
-    if kind == "blizzard" then
+    if kind == "blizzard" or kind == "christmas" then
         if am <= 0.003 or snow.w == 0 then return end
         local S = snow
         snowGround(ui, x, y0, w, h0, c, am, y, h)
@@ -927,5 +927,135 @@ function B.drawStrip(ui, kind, x, y0, w, h0, c, lit, y, h, am)
 end
 
 B.bar = bar   -- (the scribbled-out words of a post: KnoxNews.drawMarked)
+
+-- Christmas 2026. A string of lights over the survivor's three instant prints.
+-- The main menu's reader mounts the post's inline photos in this album. The
+-- smaller in-game reader keeps the same photographs inline with their stories.
+do
+    local paper = {r = .95, g = .89, b = .75}
+    local bottle = {r = .036, g = .104, b = .105}
+    local dark = {r = .028, g = .038, b = .041}
+    local brass = {r = .88, g = .66, b = .35}
+    local light = {
+        {r = 1, g = .27, b = .17}, {r = 1, g = .71, b = .25},
+        {r = .35, g = .9, b = .57}, {r = .4, g = .66, b = 1}
+    }
+    local band = {0, 0, 0, 0}
+    local centre = {align = "centre"}
+
+    local function cable(ui, x, y, w, h, s, t)
+        local soft, bulb = tex("soft"), tex("disc")
+        local lx, ly = x, y
+        for i = 1, 16 do
+            local u = i / 16
+            local px = x + w * u
+            local py = y + h * math.abs(math.sin(u * 6.283185)) * (.96 + .04 * math.sin(t * 1.4))
+            bar(ui, lx, ly, px, py, 1.8 * s, brass, .65)
+            lx, ly = px, py
+            if i % 2 == 1 and soft and bulb then
+                local c = light[1 + (i - 1) / 2 % 4]
+                local dx = 2.4 * s * math.sin(t * 1.75 + u * 3)
+                local bx, by = px + dx, py + 11 * s
+                bar(ui, px, py, bx, by, 3 * s, brass, .97)
+                ui:drawTextureScaled(soft, bx - 47*s, by - 47*s, 94*s, 94*s, .58, c.r, c.g, c.b)
+                ui:drawTextureScaled(bulb, bx - 4.7*s, by - 6*s, 9.4*s, 13*s, 1, c.r, c.g, c.b)
+                ui:drawTextureScaled(bulb, bx - 2*s, by - 3*s, 3*s, 5*s, .85, 1, 1, .9)
+            end
+        end
+    end
+
+    local function printPhoto(ui, path, x, y, w, h, a)
+        local photo = T.readyTex(path)
+        if not photo or a <= 0 then return end
+        local tw, th = photo:getWidth(), photo:getHeight()
+        local k = math.min(w / math.max(1, tw), h / math.max(1, th))
+        local dw, dh = tw * k, th * k
+        T.rect(ui, x, y, w, h, dark, a)
+        ui:drawTextureScaled(photo, x + (w - dw) / 2, y + (h - dh) / 2, dw, dh, a, 1, 1, 1)
+    end
+
+    function B.drawAlbum(ui, album, x, y, w, h, mx, my)
+        local count = #album
+        if count == 0 then return end
+        local s = math.min(w / 640, h / 740)
+        local sw = math.floor(math.min(w * .92, h * .82))
+        local sh = math.floor(sw * 9 / 16)
+        local left = x + (w - sw) / 2
+        local top = y + (h - sh) / 2 - 16 * s
+        local gap = 12 * s
+        local thumbW = (sw - gap * (count - 1)) / count
+        local thumbH = thumbW * 9 / 16
+        local row = top + sh + 79 * s
+        local now, animate = getTimestampMs(), T.animOn("anim.news")
+        local dt = animate and math.max(0, math.min(100, now - (ui.albumTime or now))) or 0
+        ui.albumTime = now
+        ui.albumClock = (ui.albumClock or 0) + dt
+        local t = ui.albumClock / 1000
+        local current = ui.albumIndex or 1
+        local nextPhoto = current
+        local hover = mx >= left and mx < left + sw and my >= top and my < row + thumbH
+        if hover and my >= row then
+            local id = 1 + math.floor((mx - left) / (thumbW + gap))
+            if id <= count and mx - left < id * (thumbW + gap) - gap then nextPhoto = id end
+        end
+        ui.albumStay = (ui.albumStay or 0) + (hover and 0 or dt)
+        if ui.albumStay >= 7200 then nextPhoto = current % count + 1 end
+        if nextPhoto ~= current then
+            ui.albumPrev, ui.albumStay = current, 0
+            current = nextPhoto
+        end
+        ui.albumIndex = current
+        -- A separate transition clock lets the picture develop while the cursor is still.
+        ui.albumBlend = animate and math.min(1, (nextPhoto ~= ui.albumLast and 0 or ui.albumBlend) + dt / 420) or 1
+        ui.albumLast = current
+        local a = ui.albumBlend
+        a = a * a * (3 - 2 * a)
+
+        T.clip(ui, x + 2, y + 2, w - 4, h - 4)
+        T.rect(ui, x, y, w, h, bottle, .91)
+        local soft = tex("soft")
+        if soft then
+            ui:drawTextureScaled(soft, x - .2*w, y - .41*h, 1.4*w, 1.2*h, .16, 1, .76, .39)
+            for i = 1, 40 do
+                local px = x + w * ((i * .618 + .019 * math.sin(t + i)) % 1)
+                local py = y + h * ((i * .371 + t * (.031 + (i % 5) * .01)) % 1)
+                local d = (5 + i % 4 * 3) * s
+                ui:drawTextureScaled(soft, px - d/2, py - d/2, d, d, .54, .88, .97, 1)
+            end
+        end
+        cable(ui, x, y + 8*s, w, 51*s, s, t)
+        if ui.albumScale ~= s then
+            ui.albumScale = s
+            ui.albumTitleFont = T.javaFonts and T.makeFont("title", math.max(14, math.min(52, 38*s))) or T.fontHeader
+        end
+        centre.font = ui.albumTitleFont
+        band[1], band[2], band[3], band[4] = left, y + 78*s, sw, top - y - 100*s
+        T.label(ui, T.fit(album.greeting, centre.font, sw), band, paper, centre)
+
+        local rim = 10*s
+        T.rect(ui, left - rim, top, sw + 2*rim, sh + 62*s, dark, .68)
+        T.rect(ui, left - rim, top - rim, sw + 2*rim, sh + 62*s, paper)
+        if a < 1 and ui.albumPrev then
+            printPhoto(ui, album[ui.albumPrev].path, left, top, sw, sh, 1)
+        end
+        printPhoto(ui, album[current].path, left, top, sw, sh, ui.albumPrev and a or 1)
+        local cap = album[current].caption
+        centre.font = T.fontHeader
+        band[2], band[4] = top + sh, 52*s
+        T.label(ui, T.fit(cap, centre.font, sw), band, bottle, centre)
+
+        for i = 1, count do
+            local tx = left + (thumbW + gap) * (i - 1)
+            local ty = row - (i == current and 4*s or 0)
+            local b = 3*s
+            T.rect(ui, tx - b, ty - b, thumbW + 2*b, thumbH + 2*b, i == current and brass or dark)
+            printPhoto(ui, album[i].path, tx, ty, thumbW, thumbH, i == current and 1 or .73)
+            if i == current and animate then
+                T.rect(ui, tx, ty + thumbH + 10*s, thumbW * ui.albumStay / 7200, 3*s, brass)
+            end
+        end
+        T.unclip(ui)
+    end
+end
 
 return KnoxNewsBack

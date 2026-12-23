@@ -54,10 +54,20 @@ end
 --- `views` = all grid views to look in.
 function S.group(entity, view, views)
     if not S.isSelected(entity) then return {{entity = entity, view = view}} end
-    local out = {}
+    -- The same bag may be open in two views. Keep the clicked copy, and
+    -- never queue the same tile twice (audit, 2026-12-13).
+    local out, seen = {}, {}
     for _, v in ipairs(views) do
         for _, e in ipairs(S.entitiesIn(v.layout)) do
-            table.insert(out, {entity = e, view = v})
+            local entry = seen[e.item]
+            if not entry then
+                entry = {entity = e, view = v}
+                out[#out + 1] = entry
+                seen[e.item] = entry
+            elseif v == view then
+                -- A rebuild between mouse down and up can split a stack.
+                entry.entity, entry.view = e, v
+            end
         end
     end
     return out

@@ -163,19 +163,54 @@ function O.forgetLayout(view)
     end
 end
 
---- Entries of a layout that fit this grid.
+-- Old or incomplete modData: ignore just the damaged slot (audit, 2026-12-13).
+local function whole(v, min)
+    return type(v) == "number" and v >= min and v % 1 == 0
+end
+
+--- Entries that fit this grid, in the player's order. Reuse them only
+--- while filling this grid. A free grid may grow into more saved rows.
 local function entriesIn(L, tpl)
-    local out = {}
+    local rows = L.baseRows or L.rows
+    local prev = L.templateEntries
+    if prev and prev.tpl == tpl and prev.rows <= rows and rows < prev.nextRow then return prev end
+    local out = {tpl = tpl, rows = rows, nextRow = math.huge, single = true}
     if not tpl then return out end
     for _, en in ipairs(tpl.e) do
-        if type(en) == "table" and en.t and en.x and en.y and en.w and en.h then
+        if type(en) == "table" and type(en.t) == "string" and en.t ~= ""
+            and whole(en.x, 0) and whole(en.y, 0) and whole(en.w, 1) and whole(en.h, 1)
+            and (en.r == nil or en.r == 0 or en.r == 1)
+            and (en.tex == nil or type(en.tex) == "string") and (en.c == nil or type(en.c) == "string") then
             local w, h = KnoxGrid.dims(en, en.r)
-            if en.x >= 0 and en.y >= 0 and en.x + w <= L.cols and en.y + h <= (L.baseRows or L.rows) then
-                table.insert(out, en)
+            if en.x + w <= L.cols then
+                local bottom = en.y + h
+                if bottom <= rows then
+                    table.insert(out, en)
+                    if w ~= 1 or h ~= 1 then out.single = false end
+                elseif bottom < out.nextRow then out.nextRow = bottom end
             end
         end
     end
+    if L.placingMany then L.templateEntries = out end
     return out
+end
+
+-- Keep the original order within a type. Only build an index when
+-- multiple incoming tiles share the search.
+local none = {}
+local function placesFor(L, tpl, ft)
+    local list = entriesIn(L, tpl)
+    if not L.placingMany then return list end
+    if not list.byType then
+        local groups = {}
+        for _, en in ipairs(list) do
+            local group = groups[en.t]
+            if not group then group = {} groups[en.t] = group end
+            table.insert(group, en)
+        end
+        list.byType = groups
+    end
+    return list.byType[ft] or none
 end
 
 --- Is a layout's entry taken by its own thing (one of that type at that place)?
@@ -202,8 +237,14 @@ end
 
 --- Cells of the empty places of a layout: index -> true.
 local function avoidOf(L, tpl, fits)
+    local entries = entriesIn(L, tpl)
+    -- Once a one-cell slot stops being empty the cell itself is occupied.
+    -- It can safely stay in this pass's mask. A larger slot may leave
+    -- uncovered cells, so rebuild its mask as before.
+    local mask = fits and "fitMask" or "anyMask"
+    if entries[mask] then return entries[mask] end
     local avoid = {}
-    for _, en in ipairs(entriesIn(L, tpl)) do
+    for _, en in ipairs(entries) do
         local w, h = KnoxGrid.dims(en, en.r)
         if not filled(L, en) and (not fits or L:fits(en.x, en.y, w, h)) then
             for yy = en.y, en.y + h - 1 do
@@ -211,6 +252,7 @@ local function avoidOf(L, tpl, fits)
             end
         end
     end
+    if entries.single and L.placingMany then entries[mask] = avoid end
     return avoid
 end
 
@@ -218,17 +260,26 @@ end
 
 --- First free place for `e` from row `fromY` down (upright before turned),
 --- keeping off the `avoid` cells.
-local function findFrom(L, e, fromY, avoid)
+-- In one packing pass occupied cells can only be added, never removed.
+-- For each oriented size remember the already rejected prefix. A search
+-- starting below a gap must leave that prefix alone (audit, 2026-12-13).
+local function findFrom(L, e, fromY, avoid, prefix, keepR, grow)
     local rows = L.baseRows or L.rows
     -- (no limit: not through the full rows on top - KnoxGrid's Layout:findFree, which O.placeNew
     -- asks first, keeps where they end; a long grid's new things were looked for from row 0 twice)
     local y0 = math.max(0, fromY or 0)
     if L.free and L.top and L.top > y0 then y0 = L.top end
-    for _, r in ipairs({0, 1}) do
+    for r = keepR or 0, keepR or 1 do
         local w, h = KnoxGrid.dims(e, r)
-        if r == 0 or w ~= h then
-            for y = y0, rows - h do
-                for x = 0, L.cols - w do
+        if w <= L.cols and (keepR or r == 0 or w ~= h) then
+            local key = h * L.cols + w
+            local start = prefix and prefix[key] or 0
+            local advance = prefix and y0 * L.cols <= start
+            local y1 = advance and math.floor(start / L.cols) or y0
+            local x1 = advance and (start % L.cols) or 0
+            local last = (grow and L:scanRows(h) or rows) - h
+            for y = y1, last do
+                for x = x1, L.cols - w do
                     if L:fits(x, y, w, h) then
                         local clear = true
                         if avoid then
@@ -239,10 +290,15 @@ local function findFrom(L, e, fromY, avoid)
                                 if not clear then break end
                             end
                         end
-                        if clear then return x, y, r end
+                        if clear then
+                            if advance then prefix[key] = y * L.cols + x end
+                            return x, y, r
+                        end
                     end
                 end
+                x1 = 0
             end
+            if advance and last >= y1 then prefix[key] = (last + 1) * L.cols end
         end
     end
     return nil
@@ -272,8 +328,13 @@ end
 --- An empty place of the layout kept for a thing of the same category (the
 --- bat's place for an axe): x, y, r where `e` fits on it, or nil.
 local function emptyOfCat(L, tpl, e, cat, avoid)
-    for _, en in ipairs(entriesIn(L, tpl)) do
-        if en.c == cat and not filled(L, en) then
+    local entries = entriesIn(L, tpl)
+    local first = entries.firstOpen or 1
+    while first <= #entries and L:cellAt(entries[first].x, entries[first].y) do first = first + 1 end
+    entries.firstOpen = first
+    for i = first, #entries do
+        local en = entries[i]
+        if en.c == cat and not L:cellAt(en.x, en.y) then
             local own = cellsOf(L, en)
             -- (turned as the place is first, then the other way)
             for _, r in ipairs({en.r or 0, 1 - (en.r or 0)}) do
@@ -288,17 +349,42 @@ end
 --- The free place nearest to any of `anchors` (tiles or layout entries), or nil.
 local function nearOf(L, e, anchors, avoid)
     if #anchors == 0 then return nil end
-    local rows = L.baseRows or L.rows
+    local rows, first = L.baseRows or L.rows, L.top or 0
+    -- In a single placement pass cells are only filled, never freed.
+    -- Whole rows blocked by the template need looking over once (audit, 2026-12-13).
+    if avoid and L.placingMany then
+        first = math.max(first, avoid.firstRow or 0)
+        while first < rows do
+            local full = true
+            for x = 0, L.cols - 1 do
+                if not avoid[first * L.cols + x] and not L:cellAt(x, first) then full = false break end
+            end
+            if not full then break end
+            first = first + 1
+        end
+        avoid.firstRow = first
+    end
+    if first >= rows then return nil end
+    local lastY, bottom = 0, 0
+    for _, a in ipairs(anchors) do
+        local b = a.y + (a.r == 1 and a.w or a.h)
+        if b > bottom then bottom = b end
+        if a.y > lastY then lastY = a.y end
+    end
     local best, bx, by, br
-    for _, r in ipairs({0, 1}) do
+    for r = 0, 1 do
         local w, h = KnoxGrid.dims(e, r)
         if r == 0 or w ~= h then
-            for y = 0, rows - h do
+            for y = first, rows - h do
+                -- Below every anchor, the vertical part alone bounds the score
+                -- for the rest of this orientation. Ties keep the earlier cell.
+                if best and y >= lastY and math.max(0, y - bottom) * 100 + y - lastY >= best then break end
                 for x = 0, L.cols - w do
                     if L:fits(x, y, w, h) and clearOf(L, x, y, w, h, avoid) then
                         local d
                         for _, a in ipairs(anchors) do
-                            local aw, ah = KnoxGrid.dims(a, a.r)
+                            local aw, ah = a.w, a.h
+                            if a.r == 1 then aw, ah = ah, aw end
                             local gx = math.max(0, a.x - (x + w), x - (a.x + aw))
                             local gy = math.max(0, a.y - (y + h), y - (a.y + ah))
                             local s = math.max(gx, gy) * 100 + math.abs(x - a.x) + math.abs(y - a.y)
@@ -323,6 +409,25 @@ local function nearCat(L, e, tpl, cat, avoid)
     return nearOf(L, e, anchors, avoid)
 end
 
+-- Index only the prefix the original search used (up to eight per type).
+-- Layout:occupy appends during this pass. Drop the index with the pass.
+local function sameInBatch(L, ft)
+    local ix = L.sameThings
+    if not ix then ix = {n = 0, types = {}} L.sameThings = ix end
+    local placed = L.placed
+    for i = ix.n + 1, #placed do
+        local t = placed[i]
+        if not t.ghost and not t.overflow then
+            local typ = t.item:getFullType()
+            local group = ix.types[typ]
+            if not group then group = {} ix.types[typ] = group end
+            if #group < 8 then group[#group + 1] = t end
+        end
+    end
+    ix.n = #placed
+    return ix.types[ft]
+end
+
 --- The free place nearest to the things of the same type already in the grid
 --- (a second chocolate bar goes by the first one, wherever that lies - not to
 --- the top row of the food; the author's wish, 2026-10-15).
@@ -331,6 +436,13 @@ local function nearSame(L, e, avoid)
     -- looks at every free cell for every anchor - see the floor's speed, B6)
     if L.container and L.container:getType() == "floor" then return nil end
     local ft = e.item:getFullType()
+    if L.placingMany and #L.placed >= 8 then
+        local group = sameInBatch(L, ft)
+        if not group then return nil end
+        local own = false
+        for _, t in ipairs(group) do if t.item == e.item then own = true break end end
+        if not own then return nearOf(L, e, group, avoid) end
+    end
     local anchors = {}
     for _, t in ipairs(L.placed) do
         if not t.ghost and not t.overflow and t.item ~= e.item and t.item:getFullType() == ft then
@@ -351,7 +463,7 @@ function O.placeNew(L, e)
     local tpl = O.layoutOf(L.container)
     local ft = e.item:getFullType()
     if tpl and mode == "layout" then
-        for _, en in ipairs(entriesIn(L, tpl)) do
+        for _, en in ipairs(placesFor(L, tpl, ft)) do
             if en.t == ft and en.w == e.w and en.h == e.h then
                 local w, h = KnoxGrid.dims(e, en.r)
                 if L:fits(en.x, en.y, w, h) then return en.x, en.y, en.r end
@@ -413,13 +525,24 @@ local function freshLeft(item)
     return off - (item:getAge() or 0)
 end
 
+-- B42's table.sort chooses the first pivot: already ordered tiles and
+-- a floor of identical things took n*(n-1)/2 comparisons (audit, 2026-12-13).
+local function sortTiles(tiles, less)
+    for i = 2, #tiles do
+        if less(tiles[i], tiles[i - 1]) then
+            table.sort(tiles, less)
+            return
+        end
+    end
+end
+
 local function compare(rule)
     return function(a, b)
         if rule == "name" then
             local na, nb = a.item:getDisplayName() or "", b.item:getDisplayName() or ""
             if na ~= nb then return na < nb end
         elseif rule == "weight" then
-            local wa, wb = weightOf(a), weightOf(b)
+            local wa, wb = a.orderWeight, b.orderWeight
             if math.abs(wa - wb) > 0.001 then return wa > wb end
         end
         if rule == "zones" and a.rank ~= b.rank then return a.rank < b.rank end
@@ -527,15 +650,32 @@ local function pack(fresh, tiles, rule, tpl, how, order)
     end
     local avoid = tpl and avoidOf(fresh, tpl, true) or nil
     -- 2. the rest by the rule
-    for _, e in ipairs(left) do e.rank = O.rank(T.categoryOf(e.item), order) end
-    table.sort(left, compare(rule))
+    local mixedWeights = false
+    for _, e in ipairs(left) do
+        e.rank = O.rank(T.categoryOf(e.item), order)
+        if rule == "weight" then
+            e.orderWeight = weightOf(e)
+            if e.orderWeight ~= left[1].orderWeight then mixedWeights = true end
+        end
+    end
+    -- Weight comparisons use a tolerance. Two neighbouring pairs may tie
+    -- even when the first and last do not (audit, 2026-12-13).
+    if mixedWeights then table.sort(left, compare(rule))
+    else sortTiles(left, compare(rule)) end
     local failed = {}
     local tops = {}   -- category rank -> its first row so far
     local strict = how == "shelf"
+    local prefix = {}
     local function put(e, from)
-        local x, y, r = findFrom(fresh, e, from, avoid)
-        if not x and not strict then x, y, r = findFrom(fresh, e, 0, avoid) end
-        if not x and not strict then x, y, r = fresh:findFree(e) end
+        local x, y, r = findFrom(fresh, e, from, avoid, prefix)
+        if not x and not strict and from > 0 then x, y, r = findFrom(fresh, e, 0, avoid, prefix) end
+        if not x and not strict then
+            if fresh.free and not avoid then
+                x, y, r = findFrom(fresh, e, 0, nil, prefix, nil, true)
+            else
+                x, y, r = fresh:findFree(e)
+            end
+        end
         if not x then
             table.insert(failed, e)
             return nil
@@ -607,7 +747,9 @@ local function sortedLayout(L, rule, preview, order)
     local fresh, failed
     for _, how in ipairs(rule == "zones" and {"shelf", "flow", "big"} or {"flow"}) do
         fresh = fixed()
+        fresh.placingMany = tpl ~= nil
         failed = pack(fresh, merged, rule, tpl, how, order)
+        fresh.placingMany, fresh.templateEntries = nil, nil
         if #failed == 0 then break end
     end
     if #failed > 0 and (rule ~= "dense" or tpl) then
@@ -656,7 +798,7 @@ function O.compact(view)
         if KnoxSearch and KnoxSearch.isHidden(e.item) then return end
         if not e.ghost and not e.reserved and not e.overflow and not KnoxActions.isLocked(e) then table.insert(tiles, e) end
     end
-    table.sort(tiles, function(a, b)
+    sortTiles(tiles, function(a, b)
         if a.y ~= b.y then return a.y < b.y end
         return a.x < b.x
     end)
@@ -664,17 +806,10 @@ function O.compact(view)
     for _, e in ipairs(L.placed) do
         if e.ghost or e.reserved or KnoxActions.isLocked(e) then fresh:occupy(e, e.x, e.y, e.r) end
     end
-    local moved = {}
+    local moved, prefix = {}, {}
     for _, e in ipairs(tiles) do
         local x0, y0, r = e.x, e.y, e.r or 0
-        local w, h = KnoxGrid.dims(e, r)
-        local fx, fy = nil, nil
-        for y = 0, fresh:scanRows(h) - h do
-            for x = 0, fresh.cols - w do
-                if fresh:fits(x, y, w, h) then fx, fy = x, y break end
-            end
-            if fx then break end
-        end
+        local fx, fy = findFrom(fresh, e, 0, nil, prefix, r, true)
         fx, fy = fx or x0, fy or y0
         fresh:occupy(e, fx, fy, r)
         if fx ~= x0 or fy ~= y0 then table.insert(moved, e) end

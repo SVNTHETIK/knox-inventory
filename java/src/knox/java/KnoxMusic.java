@@ -37,6 +37,29 @@ public class KnoxMusic {
 
     private static String current;
 
+    // Author, 2026-12-21. Called once when the menu scripts are (re)loaded.
+    @LuaMethod(name = "knoxMusicMixer", global = true)
+    public static void knoxMusicMixer() {
+        KnoxSoundSystem.refresh();
+    }
+
+    static void forgetMixer() {
+        sound = channel = pSound = pChannel = fadeFrom = 0L;
+        current = null;
+        paused = pPaused = false;
+        muffle = pMuffle = -1f;
+        KnoxRadioFx.forgetMixer();
+        KnoxCarMuffle.MAIN.forgetMixer();
+        KnoxCarMuffle.PARKED.forgetMixer();
+        for (KnoxCarMuffle slot : KnoxCarMuffle.NET) slot.forgetMixer();
+        KnoxMusicNet.forgetMixer();
+        KnoxCamp.CUTS.clear();
+        KnoxCamp.CUT_VOL.clear();
+        KnoxCamp.LOOPS_ON.clear();
+        java.util.Arrays.fill(KnoxCamp.loopCh, 0L);
+        KnoxBarSound.forgetMixer();
+    }
+
     /** Zomboid/knox_music, made with a note in it the first time. */
     static File folder() {
         File dir = new File(ZomboidFileSystem.instance.getCacheDir(), "knox_music");
@@ -81,7 +104,10 @@ public class KnoxMusic {
     /** Open the folder in the system's file manager (a click on "My music" while it is empty). */
     @LuaMethod(name = "knoxMusicOpenFolder", global = true)
     public static boolean knoxMusicOpenFolder() {
-        File dir = folder();
+        return openFolder(folder());
+    }
+
+    private static boolean openFolder(File dir) {
         try {
             new ProcessBuilder("explorer.exe", dir.getAbsolutePath()).start();
             return true;
@@ -95,7 +121,7 @@ public class KnoxMusic {
         }
     }
 
-    private static boolean isMusic(File f) {
+    static boolean isMusic(File f) {
         if (!f.isFile()) return false;
         String n = f.getName().toLowerCase(Locale.ROOT);
         for (String k : KINDS) {
@@ -111,16 +137,21 @@ public class KnoxMusic {
      */
     @LuaMethod(name = "knoxMusicList", global = true)
     public static String knoxMusicList() {
-        File[] files = folder().listFiles();
+        return tracks(folder(), false);
+    }
+
+    static String tracks(File dir, boolean local) {
+        File[] files = dir.listFiles();
         ArrayList<String> root = new ArrayList<>();
         ArrayList<String> nested = new ArrayList<>();
         if (files != null) {
             for (File f : files) {
+                if (local && !MenuLibrary.child(dir, f)) continue;
                 if (f.isDirectory()) {
                     File[] inner = f.listFiles();
                     if (inner == null) continue;
                     for (File g : inner) {
-                        if (isMusic(g)) nested.add(f.getName() + "/" + g.getName());
+                        if (isMusic(g) && (!local || MenuLibrary.child(f, g))) nested.add(f.getName() + "/" + g.getName());
                     }
                 } else if (isMusic(f)) {
                     root.add(f.getName());
@@ -147,6 +178,33 @@ public class KnoxMusic {
         String[] parts = name.split("/");
         if (parts.length > 2) return null;
         return parts.length == 2 ? new File(new File(folder(), parts[0]), parts[1]) : new File(folder(), name);
+    }
+
+    // 23 Dec, author. Menu-only selection must not feed car/MP file lookup.
+    private static class Library {
+        static final MenuLibrary local = new MenuLibrary(folder());
+    }
+
+    @LuaMethod(name = "knoxMenuLibrary", global = true)
+    public static String knoxMenuLibrary(String action, String title) {
+        MenuLibrary lib = Library.local;
+        switch (action) {
+            case "pick": return lib.choose(title);
+            case "reset": return lib.reset();
+            case "state": return lib.state;
+            case "open": return openFolder(lib.root()) ? "ok" : "error";
+            case "path": return lib.root().getAbsolutePath();
+            case "list": return lib.list();
+            default: return "";
+        }
+    }
+
+    @LuaMethod(name = "knoxMenuTrack", global = true)
+    public static boolean knoxMenuTrack(String name, double volume) {
+        File f = Library.local.track(name);
+        if (f == null) return false;
+        knoxMusicStop();
+        return playFile(f, name, volume);
     }
 
     // ------------------------------------------------------------ the parked car's track

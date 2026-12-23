@@ -8,7 +8,7 @@
 -- Home shows and hides the panel (hidden, nothing of it is in the shot); its
 -- cross ends the mode. Only where Zomboid/Lua/knox_dev.txt is, or with -debug.
 -- The scenes are in 42/media/knox/studio_ru.txt (see its header); "filmed" marks
--- go to Zomboid/Lua/knox_studio.txt. Things it makes are the test bench's
+-- go to knox_studio.txt. Things it makes are the test bench's
 -- (KnoxTestBench: "Clean up" takes them away).
 
 if not KnoxStorage then require "Knox/KnoxStorage" end
@@ -251,7 +251,167 @@ S.ACTIONS = {
     SetGame = function() settingsPage("game") end,
     SetOrder = function() settingsPage("order") end,
     SetControls = function() settingsPage("controls") end,
+    -- the teaser's (2026-11-15): Bryan's death in the game's list, the pharmacy, the gun
+    Night = function() getGameTime():setTimeOfDay(23.0) end,
+    Junk = function(p)
+        local n = 0
+        for _, ft in ipairs(S.JUNK) do
+            if n >= 40 then break end
+            if exists(ft) then
+                tag(p:getInventory():AddItem(ft))
+                n = n + 1
+            end
+        end
+        dirty()
+    end,
+    NoBandages = function(p)
+        local function walk(inv, depth)
+            local items, gone = inv:getItems(), {}
+            for i = 0, items:size() - 1 do
+                local it = items:get(i)
+                local t = it:getType() or ""
+                if string.find(t, "Bandage") or string.find(t, "RippedSheets") then
+                    table.insert(gone, it)
+                elseif depth < 3 and it:IsInventoryContainer() then
+                    walk(it:getInventory(), depth + 1)
+                end
+            end
+            for _, it in ipairs(gone) do inv:Remove(it) end
+        end
+        walk(p:getInventory(), 0)
+        dirty()
+    end,
+    Bleed = function(p)
+        local bp = p:getBodyDamage():getBodyPart(BodyPartType.ForeArm_L)
+        if not bp then return end
+        pcall(function() bp:setBleeding(true) end)
+        pcall(function() bp:setBleedingTime(30) end)
+    end,
+    Zombies = function(p)
+        local x, y, z = math.floor(p:getX()) + 6, math.floor(p:getY()) + 2, math.floor(p:getZ())
+        if not pcall(function() addZombiesInOutfit(x, y, z, 3, nil, 50) end) then
+            pcall(function() addZombiesInOutfit(x, y, z, 3, nil, 50, false, false, false, false, false, false, 1) end)
+        end
+    end,
+    Courier = function(p)
+        local it = give(p, {"Base.FirstAidKit", "Base.FirstAidKit_New", "Base.Bag_MedicalBag"})
+        if it then p:setPrimaryHandItem(it) end
+        triggerEvent("OnClothingUpdated", p)
+        dirty()
+    end,
+    -- the nearest cupboard gets a bandage, a jacket, a hunting rifle and a scope, and
+    -- is as never looked into (the search shows them one by one)
+    Stock = function(p, n)
+        local cont = S.nearContainer(p)
+        if not cont then return end
+        for _, list in ipairs({{"Base.Bandage"}, {"Base.Jacket_Padded", "Base.Jacket_Black", "Base.JacketLong_Random"},
+                               {"Base.HuntingRifle"}, {"Base.x4Scope", "Base.x2Scope"}}) do
+            local ft = first(list)
+            if ft then tag(cont:AddItem(ft)) end
+        end
+        S.ACTIONS.Research(p, n)
+    end,
+    Pack = function(p)
+        local bag = give(p, {"Base.Bag_BigHikingBag", "Base.Bag_NormalHikingBag", "Base.Bag_ALICEpack"})
+        if bag and KnoxEquip then KnoxEquip.wearItem(p, bag, nil) end
+    end,
+    -- an assault rifle, a laser, a magazine with one round, a full one, two boxes
+    Guns = function(p)
+        give(p, "Base.AssaultRifle")
+        give(p, "Base.Laser")
+        local one = give(p, "Base.556Clip")
+        if one then
+            pcall(function() one:setCurrentAmmoCount(1) end)
+            if KnoxMagKnown then KnoxMagKnown.mark(one, p) end
+        end
+        local full = give(p, "Base.556Clip")
+        if full then
+            pcall(function() full:setCurrentAmmoCount(full:getMaxAmmo()) end)
+            if KnoxMagKnown then KnoxMagKnown.mark(full, p) end
+        end
+        give(p, "Base.556Box")
+        give(p, "Base.556Box")
+        dirty()
+    end,
+    Choco = function(p)
+        give(p, {"Base.Chocolate_Deux", "Base.Chocolate"})
+        dirty()
+    end,
+    -- the nearest car's trunk nearly full, so a generator won't go in
+    TrunkFull = function(p)
+        local cont = S.trunk(p)
+        if not cont then return end
+        local cap = cont:getCapacity()
+        for _ = 1, 40 do
+            if cont:getContentsWeight() >= cap * 0.95 then break end
+            local ft = first({"Base.Log", "Base.Plank", "Base.Bag_Schoolbag"})
+            if not ft then break end
+            tag(cont:AddItem(ft))
+        end
+        dirty()
+    end,
+    TrunkClear = function(p)
+        local cont = S.trunk(p)
+        if not cont then return end
+        local items, gone = cont:getItems(), {}
+        for i = 0, items:size() - 1 do
+            local it = items:get(i)
+            if it:hasModData() and it:getModData().knoxBench then table.insert(gone, it) end
+        end
+        for _, it in ipairs(gone) do cont:Remove(it) end
+        dirty()
+    end,
+    FreeOn = function()
+        T.settings["grid.free"] = "1"
+        T.saveSettings()
+        dirty()
+    end,
+    FreeOff = function()
+        T.settings["grid.free"] = "0"
+        T.saveSettings()
+        dirty()
+    end,
 }
+
+-- Things of different kinds for the game's own list (each kind is a line of its own).
+S.JUNK = {
+    "Base.Apple", "Base.Banana", "Base.Orange", "Base.Pencil", "Base.Pen", "Base.RedPen", "Base.Book",
+    "Base.Magazine", "Base.Newspaper", "Base.Notebook", "Base.Battery", "Base.Lighter", "Base.Matches",
+    "Base.Spoon", "Base.Fork", "Base.ButterKnife", "Base.Socks", "Base.Paperclip", "Base.Twine",
+    "Base.Thread", "Base.Needle", "Base.Scissors", "Base.Screwdriver", "Base.Nails", "Base.Screws",
+    "Base.DuctTape", "Base.Glue", "Base.Candle", "Base.Comb", "Base.Lipstick", "Base.Toothbrush",
+    "Base.Toothpaste", "Base.Soap2", "Base.Tissue", "Base.Wallet", "Base.Earbuds", "Base.Disc",
+    "Base.Cigarettes", "Base.Gum", "Base.Crisps", "Base.Crackers", "Base.TinnedBeans", "Base.Pop",
+    "Base.Peanuts", "Base.Rope", "Base.Hammer", "Base.Spatula", "Base.Whetstone", "Base.Sponge",
+    "Base.Padlock", "Base.Bell", "Base.Dice", "Base.Cube", "Base.Doll", "Base.Yoyo",
+}
+
+--- The nearest container (not the floor) within two squares of the character.
+function S.nearContainer(p)
+    local cell, px, py, pz = getCell(), math.floor(p:getX()), math.floor(p:getY()), math.floor(p:getZ())
+    local best, bestD = nil, 99
+    for dx = -2, 2 do
+        for dy = -2, 2 do
+            local sq = cell:getGridSquare(px + dx, py + dy, pz)
+            local objs = sq and sq:getObjects()
+            if objs then
+                for i = 0, objs:size() - 1 do
+                    local c = objs:get(i):getContainer()
+                    local d = math.abs(dx) + math.abs(dy)
+                    if c and d < bestD then best, bestD = c, d end
+                end
+            end
+        end
+    end
+    return best
+end
+
+--- The trunk of the car the character is in or next to.
+function S.trunk(p)
+    local v = p:getVehicle() or (p.getNearVehicle and p:getNearVehicle())
+    local part = v and (v:getPartById("TruckBed") or v:getPartById("TrunkDoor"))
+    return part and part:getItemContainer() or nil
+end
 
 -- the clean shot's tools, always in the toolbar
 S.TOOLS = {"Day", "Clear", "NoZombies", "God", "Vanilla", "Cleanup"}

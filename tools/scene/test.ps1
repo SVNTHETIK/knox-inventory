@@ -12,6 +12,6 @@ $files = 'KnoxMenuScene.lua', 'KnoxMenuPlace.lua', 'KnoxMenuSceneBar.lua' | ForE
 $names = ($files | ForEach-Object { [regex]::Matches([IO.File]::ReadAllText($_), '\bknox[A-Z]\w+') } | ForEach-Object { $_.Value } | Sort-Object -Unique) -join ' '
 Push-Location $game
 try {
-    & $java -cp "$game\projectzomboid.jar" $run (Join-Path $PSScriptRoot "stubs.lua") $files[0] $files[1] $files[2] `
-        (Join-Path $PSScriptRoot "test.lua") "KNOX_CALLS=$names"
+    & $java -cp "$game\projectzomboid.jar" $run (Join-Path $PSScriptRoot "stubs.lua") $files[0] $files[1] (Join-Path $knox "KnoxBarStories.lua") $files[2] `
+        (Join-Path $PSScriptRoot "stories.lua") (Join-Path $PSScriptRoot "test.lua") "KNOX_CALLS=$names" "MOD=$root"
 } finally { Pop-Location }

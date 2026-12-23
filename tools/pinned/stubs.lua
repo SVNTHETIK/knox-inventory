@@ -124,7 +124,10 @@ function UI:getAbsoluteY() return 0 end
 
 -- the reader (KnoxMenuNews): what its opening and closing touch
 MainScreen = {}
-local evt = function() return {Add = function() end, Remove = function() end} end
+local function evt()
+    local hooks = {}
+    return {Add = function(f) table.insert(hooks, f) end, Remove = function() end, hooks = hooks}
+end
 Events = setmetatable({}, {__index = function(t, k) local e = evt() rawset(t, k, e) return e end})
 function getCore() return {getScreenWidth = function() return 1920 end, getScreenHeight = function() return 1080 end} end
 function T.ensure() end

@@ -1,48 +1,58 @@
-/* The winter bar's furniture from another mod (the author, 2026-10-31: wanted of every player,
-   their files stay theirs and are read where they are installed - PZVoxelStudioViewpoint,
-   Workshop 3810302175; without it the menu stays in the camp. Its revisions' folders change with
-   its updates: the paths here are looked for in the model's newest one, KnoxBarLua.packFile). The round tables and the chairs of the mockup of the last ones
-   leaving; the table shoved over in the smashed window. */
-
 module KnoxMenuBarVp
 {
-    /* Current pack's light round table (2026-12-07): matches the height and leg axis of the bar's tables. */
-    model RoundTable
-    {
-        mesh = media/voxel-studio/5d20fcce-9947-48d0-9889-d7a8ca97a546/r1-1790600368674/model.obj,
-        texture = media/voxel-studio/5d20fcce-9947-48d0-9889-d7a8ca97a546/r1-1790600368674/model-rp-texture.png,
-        shader = knoxBar,
-        scale = 1.0,
-    }
-
     model ChairA
     {
-        mesh = media/voxel-studio/fd2ee5ca-869e-4efb-ab58-cdf0821134da/h-1d9782842a/i0-model.obj,
-        texture = media/voxel-studio/fd2ee5ca-869e-4efb-ab58-cdf0821134da/h-1d9782842a/i0-texture.png,
+        mesh = knoxmenu/bar_join_ChairA,
+        texture = knoxmenu/bar_joinery,
         shader = knoxBar,
         scale = 1.0,
     }
-
     model ChairB
     {
-        mesh = media/voxel-studio/85a85211-a176-4e72-a7dd-01e11601bf5f/h-9cea87734a/i0-model.obj,
-        texture = media/voxel-studio/85a85211-a176-4e72-a7dd-01e11601bf5f/h-9cea87734a/i0-texture.png,
+        mesh = knoxmenu/bar_join_ChairB,
+        texture = knoxmenu/bar_joinery,
         shader = knoxBar,
         scale = 1.0,
     }
-
     model ChairC
     {
-        mesh = media/voxel-studio/6181a97f-4e5d-44a2-adf3-2dc7009ee912/h-3c8a54e693/i0-model.obj,
-        texture = media/voxel-studio/6181a97f-4e5d-44a2-adf3-2dc7009ee912/h-3c8a54e693/i0-texture.png,
+        mesh = knoxmenu/bar_join_ChairC,
+        texture = knoxmenu/bar_joinery,
         shader = knoxBar,
         scale = 1.0,
     }
-
+    model ChairD
+    {
+        mesh = knoxmenu/bar_join_ChairD,
+        texture = knoxmenu/bar_joinery,
+        shader = knoxBar,
+        scale = 1.0,
+    }
+    model ChairDown
+    {
+        mesh = knoxmenu/bar_join_ChairDown,
+        texture = knoxmenu/bar_joinery,
+        shader = knoxBar,
+        scale = 1.0,
+    }
     model LongTable
     {
-        mesh = media/voxel-studio/f72a2934-319e-44db-81b7-9c203d8a4b9c/r1-1790446920895/model.obj,
-        texture = media/voxel-studio/f72a2934-319e-44db-81b7-9c203d8a4b9c/r1-1790446920895/model-rp-texture.png,
+        mesh = knoxmenu/bar_join_LongTable,
+        texture = knoxmenu/bar_joinery,
+        shader = knoxBar,
+        scale = 1.0,
+    }
+    model RoundTable
+    {
+        mesh = knoxmenu/bar_join_RoundTable,
+        texture = knoxmenu/bar_joinery,
+        shader = knoxBar,
+        scale = 1.0,
+    }
+    model MapTable
+    {
+        mesh = knoxmenu/bar_join_MapTable,
+        texture = knoxmenu/bar_joinery,
         shader = knoxBar,
         scale = 1.0,
     }

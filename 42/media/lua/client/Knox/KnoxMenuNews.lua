@@ -127,6 +127,14 @@ end
 
 local function menuAlpha(focused)
     local m = menuShow
+    local scene = KnoxMenuScene and KnoxMenuScene.instance
+    if scene and scene.restAlpha ~= nil then
+        if focused then scene.padActive = true end
+        -- Scene alpha already covers the rows, including their text.
+        if scene.restAlpha == 0 then m.inAt = nil
+        elseif not m.inAt then m.inAt = getTimestampMs() end
+        return 1
+    end
     local now = getTimestampMs()
     if settingsOpen() or (KnoxMenuNewsReader and KnoxMenuNewsReader.instance) then
         -- The menu stays as it was while a modal window is open.
@@ -159,6 +167,43 @@ local function menuAlpha(focused)
     return m.alpha
 end
 
+-- Mod Manager replaces only modsOption.prerender after MainScreen builds its rows.
+-- Keep its collection warning, tooltip and fade update, but paint the row once.
+local function skipModsDraw() end
+local function rememberCollectionPulse(label, x, y, w, h, a, r, g, b)
+    if r ~= g or g ~= b then
+        label.knoxPulseA, label.knoxPulseR, label.knoxPulseG, label.knoxPulseB = a, r, g, b
+    end
+end
+
+local function updateModsLabel(label)
+    local rect, text = rawget(label, "drawRect"), rawget(label, "drawText")
+    local centre, icon = rawget(label, "drawTextCentre"), rawget(label, "drawTextureScaled")
+    label.knoxPulseA = nil
+    label.drawRect, label.drawText = rememberCollectionPulse, skipModsDraw
+    label.drawTextCentre, label.drawTextureScaled = skipModsDraw, skipModsDraw
+    local ok, err = pcall(label.knoxModsRenderer, label)
+    label.drawRect, label.drawText = rect, text
+    label.drawTextCentre, label.drawTextureScaled = centre, icon
+    if not ok then
+        label.knoxModsRenderer = nil
+        print("[Knox] Mod Manager label: " .. tostring(err))
+    end
+end
+
+local function bindModsLabel(main)
+    local label = main and not main.inGame and main.modsOption
+    if not label or not label.fade or type(label.prerender) ~= "function" then return end
+    local fn = label.prerender
+    if fn == MainScreen.prerenderBottomPanelLabel or fn == label.knoxCheckedRenderer then return end
+    label.knoxCheckedRenderer = fn
+    local path = string.lower(string.gsub(getFilenameOfClosure(fn) or "", "\\", "/"))
+    if string.match(path, "modmanager/optionscreens/mainscreen%.lua$") then
+        label.knoxModsRenderer = fn
+        label.prerender = MainScreen.prerenderBottomPanelLabel
+    end
+end
+
 -- (assigned to every label of the menu when the main screen is built: this
 -- file is loaded before that)
 function MainScreen:prerenderBottomPanelLabel()
@@ -168,9 +213,10 @@ function MainScreen:prerenderBottomPanelLabel()
     if modal then opacity = KnoxSettings.menuBehindAlpha and KnoxSettings.menuBehindAlpha() or 0 end
     if not knoxMenu then
         if opacity <= 0 then return end
-        if opacity >= 1 then return vanillaLabel(self) end
+        local render = self.knoxModsRenderer or vanillaLabel
+        if opacity >= 1 then return render(self) end
         T.uiPartAlpha(opacity)
-        vanillaLabel(self)
+        render(self)
         T.uiPartAlpha(1)
         return
     end
@@ -179,7 +225,7 @@ function MainScreen:prerenderBottomPanelLabel()
     if self.pzoptVersion then
         self.knoxSubline, self.pzoptVersion = self.pzoptVersion, nil
     end
-    self.fade:update()
+    if self.knoxModsRenderer then updateModsLabel(self) else self.fade:update() end
     local ma = menuAlpha(not modal and self.joypadFocused) * opacity
     if ma <= 0 then return end
     T.ensure()
@@ -207,6 +253,10 @@ function MainScreen:prerenderBottomPanelLabel()
         dx = -math.floor(CASCADE_PX * (1 - k) + 0.5)
         ma = ma * k
         if ma <= 0 then return end
+    end
+    if self.knoxPulseA then
+        self:drawRect(-pad + dx, 3, w + pad * 2, math.min(h, line) - 6, self.knoxPulseA * ma,
+            self.knoxPulseR, self.knoxPulseG, self.knoxPulseB)
     end
     local off = (self.r or 1) < 0.9           -- the game greys an item out by its color
     local base = off and T.color.dim or (big and T.color.bright or T.color.dim)
@@ -274,7 +324,9 @@ local function prepare(post)
         local frame = string.match(s, "^@frame%s+#(%x%x%x%x%x%x)")
         -- @lead text: the card's second line when it is not the first paragraph (the pinned post)
         local leadLine = string.match(s, "^@lead%s+(.+)$")
-        if leadLine then
+        if string.match(s, "^@film%s+") then
+            post.inlineFilms = true
+        elseif leadLine then
             post.leadLine = trim(leadLine)
         elseif string.match(s, "^@pinstyle") then
             -- every post from now on (the author, 2026-11-05): the head of the pinned one, Boosty under it
@@ -297,6 +349,17 @@ local function prepare(post)
         elseif art and trim(art) == "thanks" then
             -- "@art thanks": the pinned post's coin and "thank you" in the frame (the author, 2026-11-05)
             post.artThanks = true
+        elseif art and string.match(art, "^postcards%s+") then
+            local album = {greeting = trim(string.sub(art, 10))}
+            local heading = post.title
+            for _, item in ipairs(post.body) do
+                heading = string.match(item, "^##%s+(.+)$") or heading
+                local shot = string.match(item, "^@%s+(.+%.png)$")
+                if shot then
+                    table.insert(album, {path = "media/knox/news/" .. trim(shot), caption = trim(heading)})
+                end
+            end
+            if #album > 0 then post.album = album end
         elseif art then
             post.artFile = trim(art)
         elseif not post.lead and s ~= "" and not MARK[string.sub(s, 1, 1)] and string.sub(s, 1, 1) ~= "#"
@@ -306,8 +369,8 @@ local function prepare(post)
     end
     post.lead = post.leadLine or post.lead or ""
     -- the pinned post (the roadmap and Boosty, 2026-10-25): gold, the camp on its card
-    if KnoxNews.isPinned(post) then
-        post.pinned = true
+    if KnoxNews.isPinned(post) or post.roadmap then
+        post.pinned = KnoxNews.isPinned(post)
         post.frameColor = post.frameColor or KnoxNews.PINNED_COLOR
     end
     -- a technical update: its kind's frame and pictures, unless it brings its own
@@ -325,7 +388,7 @@ local function posts()
 end
 
 --- A post's body as blocks for the reader: paragraphs, headings, list items, pictures.
-local function layout(post, width)
+local function layout(post, width, greeting)
     local blocks, para = {}, {}
     local dashes = 0
     local function flush()
@@ -335,7 +398,7 @@ local function layout(post, width)
         end
     end
     for _, line in ipairs(post.body) do
-        local s = trim(line)
+        local s = line == "@greeting" and greeting or trim(line)
         local mark = string.sub(s, 1, 1)
         if s == "" then
             flush()
@@ -351,10 +414,15 @@ local function layout(post, width)
             -- a technical update's steel blue, the author 2026-10-22)
             local color = (mark == "*" and post.frameColor) or T.color[MARK[mark]]
             table.insert(blocks, {kind = "item", color = color, indent = indent,
+                copy = post.greetings and trim(string.sub(s, 2)), notice = mark == "!",
                 lines = T.wrap(trim(string.sub(s, 2)), T.fontText, width - indent)})
         elseif mark == "@" then
             flush()
-            if string.match(s, "^@dash") then
+            local film = string.match(s, "^@film%s+([a-z]+)$")
+            if film then
+                local tex = KnoxNews.filmPoster(film)
+                if tex then table.insert(blocks, {kind = "image", tex = tex, film = film}) end
+            elseif string.match(s, "^@dash") then
                 -- the car's dashboard itself, live: "@dash sedan" / "@dash pickup hot"
                 -- (KnoxDashboard.newsDemo); a section opened by it, as by a picture
                 local body, hot = string.match(s, "^@dash%s*(%a*)%s*(%a*)")
@@ -399,6 +467,8 @@ local function layout(post, width)
             elseif string.match(s, "^@menu%s") then
                 -- a line that speaks of what only this reader has: the list in the game has no live blocks
                 table.insert(para, trim(string.sub(s, 6)))
+            elseif post.album and string.match(s, "^@%s+.+%.png$") then
+                -- Printed in the album beside this column.
             elseif not string.match(s, "^@banner") and not string.match(s, "^@art") and not string.match(s, "^@frame")
                     and not string.match(s, "^@pinstyle") and not string.match(s, "^@back") and not string.match(s, "^@lead") then
                 local tex = getTexture("media/knox/news/" .. trim(string.sub(s, 2)))
@@ -414,6 +484,7 @@ local function layout(post, width)
         end
     end
     flush()
+    if post.greetings then return KnoxNews.formatIssue(blocks, width) end
     return blocks
 end
 
@@ -444,7 +515,7 @@ local function drawCard(ui, post, x, y, w, h, hot)
     prepare(post)
     local pad = T.pad
     T.rect(ui, x, y, w, h, T.color.window)
-    local tex = post.pinned and KnoxPinned.banner() or newsTexture(post.bannerFile, "news_banner.png")
+    local tex = post.roadmap and KnoxPinned.banner() or newsTexture(post.bannerFile, "news_banner.png")
     if tex then
         -- fills the card keeping its shape; what does not fit is cut on the left, under the text
         local tw, th = tex:getWidth(), tex:getHeight()
@@ -452,6 +523,10 @@ local function drawCard(ui, post, x, y, w, h, hot)
         local dw, dh = tw * k, th * k
         ui:setStencilRect(x, y, w, h)
         ui:drawTextureScaled(tex, x + w - dw, y + (h - dh) / 2, dw, dh, hot and 1 or 0.88, 1, 1, 1)
+        if post.album then
+            -- Shade the card title without baking language-specific artwork.
+            ui:drawRect(x, y, w, h, .34, .018, .05, .047)
+        end
         ui:clearStencilRect()
     end
     -- sand all round, lighter under the mouse, as thick as the strip on its left
@@ -526,7 +601,7 @@ function R.open(post, back, fade)
     -- drawing; the author 2026-10-25); back from that post: the same state, scrolled as it was
     if back and back.post == post then
         o.pin, o.scroll, o.back = back.pin, back.scroll, nil
-    elseif KnoxNews.isPinned(post) then
+    elseif post.roadmap then
         local st = {}
         st.road = KnoxRoadmap.new(post)
         st.road.onOpen = function(row)
@@ -624,9 +699,10 @@ function R:prerender()
 
     -- the post's card on top
     local cw, ch = cardSize()
-    drawCard(self, post, math.floor((W - cw) / 2), pad * 2, cw, ch, false)
+    -- The film issue already has its title and date in the fixed masthead.
+    if not post.greetings then drawCard(self, post, math.floor((W - cw) / 2), pad * 2, cw, ch, false) end
 
-    local top = pad * 2 + ch + pad * 2
+    local top = post.greetings and pad * 3 or pad * 4 + ch
     local bottom = H - math.floor(cell * 1.5)
     local side = math.floor(W * 0.05)
     local gap = pad * 2
@@ -639,41 +715,49 @@ function R:prerender()
     -- top and bottom there (seen 2026-10-14 at 3440x1440). Pictures are drawn
     -- on the frame's own color, so the strips left over don't show.
     local ax, ay = side + textPanelW + gap, top
-    T.rect(self, ax, ay, artW, panelH, T.color.cell)
-    if post.back and KnoxNewsBack then KnoxNewsBack.grid(self, ax, ay, artW, panelH, backC, backLit, 1) end
-    local art = not self.pin and not post.artGen and not post.artVp and not post.artThanks and newsTexture(post.artFile, "news_art.png") or nil
-    if self.pin then
-        -- the pinned post: Knox's coin turning in the light, "thank you" under it
-        KnoxPinned.drawRight(self, ax, ay, artW, panelH)
-    elseif post.artThanks then
-        -- the same in the winter post's Ice (its own colours whatever skin the menu wears)
-        KnoxPinned.drawRight(self, ax, ay, artW, panelH, post.back == "blizzard" and KnoxPinned.ICE or nil)
-    elseif post.artGen and KnoxGeneratorWindow and KnoxGeneratorWindow.newsDemo then
-        -- the generator itself in the middle of the frame, standing (live: started, it
-        -- lights the post's backdrop up - the author, 2026-10-22)
-        local d = KnoxGeneratorWindow.newsDemo(self, "art", false, false)
-        local dw, dh = d:demoSize(artW - pad * 4)
-        self.artView = self.artView or {0, 0, 0, 0}
-        local v = self.artView
-        v[1], v[2], v[3], v[4] = ax, ay, artW, panelH
-        d:hostAt(self, ax + math.floor((artW - dw) / 2), ay + math.floor((panelH - dh) / 2), v)
-    elseif post.artVp and KnoxCrosshair and KnoxCrosshair.newsDemo then
-        -- the crosshair panel in the middle of the frame (live: the fridge and its freezer)
-        local d = KnoxCrosshair.newsDemo(self, "art", "fridge")
-        local dw, dh = d:demoSize(artW - pad * 4)
-        self.artView = self.artView or {0, 0, 0, 0}
-        local v = self.artView
-        v[1], v[2], v[3], v[4] = ax, ay, artW, panelH
-        d:hostAt(self, ax + math.floor((artW - dw) / 2), ay + math.floor((panelH - dh) / 2), v)
-    elseif art then
-        local tw, th = art:getWidth(), art:getHeight()
-        local k = math.min(artW / math.max(1, tw), panelH / math.max(1, th))
-        local dw, dh = tw * k, th * k
-        self:setStencilRect(ax, ay, artW, panelH)
-        self:drawTextureScaled(art, ax + (artW - dw) / 2, ay + (panelH - dh) / 2, dw, dh, 1, 1, 1, 1)
-        self:clearStencilRect()
+    if post.inlineFilms then
+        textPanelW = math.min(W - 2 * side, cell * 16 + pad * 8)
+        side = math.floor((W - textPanelW) / 2)
+    else
+        T.rect(self, ax, ay, artW, panelH, T.color.cell)
+        if post.back and KnoxNewsBack then KnoxNewsBack.grid(self, ax, ay, artW, panelH, backC, backLit, 1) end
+        local art = not self.pin and not post.album and not post.artGen and not post.artVp and not post.artThanks and newsTexture(post.artFile, "news_art.png") or nil
+        if self.pin then
+            -- the pinned post: Knox's coin turning in the light, "thank you" under it
+            KnoxPinned.drawRight(self, ax, ay, artW, panelH)
+        elseif post.album then
+            KnoxNewsBack.drawAlbum(self, post.album, ax, ay, artW, panelH, mx, my)
+        elseif post.artThanks then
+            -- the same in the winter post's Ice (its own colours whatever skin the menu wears)
+            KnoxPinned.drawRight(self, ax, ay, artW, panelH, post.back == "blizzard" and KnoxPinned.ICE or nil)
+        elseif post.artGen and KnoxGeneratorWindow and KnoxGeneratorWindow.newsDemo then
+            -- the generator itself in the middle of the frame, standing (live: started, it
+            -- lights the post's backdrop up - the author, 2026-10-22)
+            local d = KnoxGeneratorWindow.newsDemo(self, "art", false, false)
+            local dw, dh = d:demoSize(artW - pad * 4)
+            self.artView = self.artView or {0, 0, 0, 0}
+            local v = self.artView
+            v[1], v[2], v[3], v[4] = ax, ay, artW, panelH
+            d:hostAt(self, ax + math.floor((artW - dw) / 2), ay + math.floor((panelH - dh) / 2), v)
+        elseif post.artVp and KnoxCrosshair and KnoxCrosshair.newsDemo then
+            -- the crosshair panel in the middle of the frame (live: the fridge and its freezer)
+            local d = KnoxCrosshair.newsDemo(self, "art", "fridge")
+            local dw, dh = d:demoSize(artW - pad * 4)
+            self.artView = self.artView or {0, 0, 0, 0}
+            local v = self.artView
+            v[1], v[2], v[3], v[4] = ax, ay, artW, panelH
+            d:hostAt(self, ax + math.floor((artW - dw) / 2), ay + math.floor((panelH - dh) / 2), v)
+        elseif art then
+            local tw, th = art:getWidth(), art:getHeight()
+            local k = math.min(artW / math.max(1, tw), panelH / math.max(1, th))
+            local dw, dh = tw * k, th * k
+            self:setStencilRect(ax, ay, artW, panelH)
+            self:drawTextureScaled(art, ax + (artW - dw) / 2, ay + (panelH - dh) / 2, dw, dh, 1, 1, 1, 1)
+            self:clearStencilRect()
+        end
+        T.tileFrame(self, ax, ay, artW, panelH, T.color.tileFrame)
+
     end
-    T.tileFrame(self, ax, ay, artW, panelH, T.color.tileFrame)
 
     -- the text on the left
     local px, pw = side, textPanelW
@@ -688,6 +772,7 @@ function R:prerender()
         T.tileFrame(self, px, top, pw, panelH, T.color.tileFrame)
     else
         T.rect(self, px, top, pw, panelH, T.color.window, 0.97)
+        if post.greetings then KnoxNews.issueWash(self, px, top, pw, panelH, 1) end
         self.backGrid = nil
         if post.back and KnoxNewsBack then
             self:setStencilRect(px, top, pw, panelH)
@@ -697,12 +782,14 @@ function R:prerender()
         end
         T.tileFrame(self, px, top, pw, panelH, T.color.tileFrame)
         self.panel = {px, top, pw, panelH}
-        self.artRect = {ax, ay, artW, panelH}
+        self.artRect = not post.inlineFilms and {ax, ay, artW, panelH} or nil
         local centre = px + math.floor(pw / 2)
         local textW = math.min(pw - pad * 8, cell * 20)
         local titleFont = T.javaFonts and T.makeFont("title", math.min(44, cell * 0.72)) or UIFont.Large
-        if self.blocksW ~= textW then
-            self.blocks = layout(post, textW)
+        local greeting = KnoxNews.greeting(post)
+        if self.blocksW ~= textW or greeting ~= self.greeting then
+            self.greeting = greeting
+            self.blocks = layout(post, textW, greeting)
             self.blocksW = textW
             self.titleLines = T.wrap(T.upper(post.title), titleFont, pw - pad * 6)
         end
@@ -722,7 +809,7 @@ function R:prerender()
             -- the pinned post's head in this post's colour (KnoxPinned.drawHead)
             self.headTitle = self.headTitle or T.upper(post.title)
             self.headMeta = self.headMeta or T.upper(meta)
-            KnoxPinned.drawHead(self, self.headTitle, self.headMeta, pc, px + 2, top + 2, pw - 4, getTimestampMs() / 1000)
+            KnoxPinned.drawHead(self, self.headTitle, self.headMeta, pc, px + 2, top + 2, pw - 4, getTimestampMs() / 1000, post.greetings and KnoxNews.issueHeader or nil)
             y = top + 2 + math.floor(144 * cell / 48)
         else
             local headH = pad * 2 + #self.titleLines * T.fontH(titleFont) + math.floor(pad / 2) + T.fontH(T.fontTab) + pad + math.floor(pad / 2)
@@ -750,7 +837,9 @@ function R:prerender()
         y = viewTop - self.scroll + pad
         local first = true
         for _, b in ipairs(self.blocks) do
-            if b.kind == "text" then
+            if b.issue then
+                y = KnoxNews.drawIssueBlock(self, b, colX, y, viewTop, viewTop+viewH, pc)
+            elseif b.kind == "text" then
                 for _, l in ipairs(b.lines) do
                     if y > viewTop - lh and y < viewTop + viewH then
                         T.textCentre(self, l, centre, y, first and T.color.bright or T.color.text, T.fontText)
@@ -792,7 +881,10 @@ function R:prerender()
                 local h = math.floor(th * w / math.max(1, tw))
                 local ix = centre - math.floor(w / 2)
                 y = y + math.floor(lh * 0.4)
-                if b.tex:isReady() then self:drawTextureScaled(b.tex, ix, y, w, h, 1, 1, 1, 1) end
+                if y + h > viewTop and y < viewTop + viewH and b.tex:isReady() then
+                    if b.film and knoxNewsFilm and T.animOn() then knoxNewsFilm(b.film, b.tex) end
+                    self:drawTextureScaled(b.tex, ix, y, w, h, 1, 1, 1, 1)
+                end
                 T.tileFrame(self, ix - 2, y - 2, w + 4, h + 4, pc)
                 y = y + h + pad + math.floor(lh * 0.4)
             elseif b.kind == "dash" and KnoxDashboard and KnoxDashboard.newsDemo then
@@ -828,14 +920,14 @@ function R:prerender()
                 local st = self.support
                 if not st then
                     st = {color = pc, hotColor = T.mix(pc, T.color.bright, 0.35), shine = T.mix(pc, T.color.bright, 0.7),
-                          logo = post.back == "blizzard" and "logo_clean_128_winter" or nil}
+                          logo = (post.back == "blizzard" or post.back == "christmas" or post.album) and "logo_clean_128_winter" or nil}
                     self.support = st
                 end
                 st.clip = self.view
                 st.inView = self:isMouseOver() and T.inRect(mx, my, self.view)
-                local colW = math.min(720 * s, pw - 4 - 40 * s)
+                local colW = post.greetings and textW or math.min(720 * s, pw - 4 - 40 * s)
                 y = y + 6 * s
-                y = y + KnoxPinned.drawSupport(self, st, math.floor(px + (pw - colW) / 2), y, colW, s, mx, my, getTimestampMs()) + 20 * s
+                y = y + KnoxPinned.drawSupport(self, st, post.greetings and colX or math.floor(px + (pw - colW) / 2), y, colW, s, mx, my, getTimestampMs()) + 20 * s
             elseif b.kind == "inv" and KnoxNewsLive and not KnoxNewsLive.broken then
                 -- the live inventory: the real grid on real things, in the view only
                 local w, h = KnoxNewsLive.gridSize()
@@ -861,6 +953,7 @@ function R:prerender()
             end
         end
         T.unclip(self)
+        if post.greetings then KnoxNews.playIssue(self) end
         contentH = y + self.scroll - viewTop + pad
     end
     self.scrollMax = math.max(0, contentH - viewH)
@@ -877,7 +970,7 @@ function R:prerender()
         end
         if drag then
             local f = (my - drag.grab - viewTop) / math.max(1, viewH - barH)
-            self.scroll = math.max(0, math.min(self.scrollMax, f * self.scrollMax))
+            self.scroll = KnoxNews.issueScroll(self, self.scroll, math.max(0, math.min(self.scrollMax, f * self.scrollMax)))
         end
         local barY = viewTop + math.floor(self.scroll / self.scrollMax * (viewH - barH))
         -- (a wider strip than the thin line takes the mouse)
@@ -950,8 +1043,14 @@ function R:drawFades()
     -- (inside the panel's frame: its 2 px stay)
     local x, w = pnl[1] + 2, pnl[3] - 4
     local band = math.min(math.floor(T.cell * 1.3), math.floor(v[4] / 3))
-    local c = T.color.window
     local bg = self.backGrid
+    local c = T.color.window
+    -- Avoid replaying the snow, grid and full-panel gradient for every
+    -- three-pixel stencil strip. The Christmas article has no live child UI.
+    if bg and bg[3] == "christmas" and KnoxRoadmap then
+        KnoxNews.issueEdges(self, x, w, v, band)
+        return
+    end
     local sh = 3   -- (3 px strips: smooth enough, and each paints the backdrop again)
     local function strip(y, am)
         if am <= 0.003 then return end
@@ -1042,7 +1141,7 @@ function R:onMouseWheel(del)
         local x, y = self:getMouseX(), self:getMouseY()
         if self.view and T.inRect(x, y, self.view) and KnoxRoadmap.onMouseWheel(pin.road, x, y, del) then return true end
     end
-    self.scroll = math.max(0, math.min(self.scrollMax or 0, self.scroll + del * T.cell))
+    self.scroll = KnoxNews.issueScroll(self, self.scroll, math.max(0, math.min(self.scrollMax or 0, self.scroll + del * T.cell)))
     return true
 end
 
@@ -1053,7 +1152,18 @@ local C = KnoxMenuNewsCards
 local PER_PAGE = 2
 
 function C.knoxHotReload()
+    -- Reload the article copy and posters even when the issue was already open.
+    local reader = KnoxMenuNewsReader.instance
+    if KnoxNews.posts or reader then
+        for _, entry in ipairs(KnoxNews.load()) do
+            if reader and reader.post and reader.post.id == entry.id then
+                prepare(entry)
+                reader.post, reader.blocksW = entry, nil
+            end
+        end
+    end
     if C.instance then C.instance.arrangedAt = nil end
+    bindModsLabel(MainScreen.instance)
     -- MainScreen assigns this callback directly to each label when it is built.
     local main = MainScreen.instance
     if not main or not main.bottomPanel then return end
@@ -1200,6 +1310,7 @@ function C:onMouseDown(x, y)
 end
 
 function C:onMouseWheel(del)
+    if KnoxMenuScene and KnoxMenuScene.instance then KnoxMenuScene.instance.idleSeconds = 0 end
     if settingsOpen() then return false end
     if (self.pages or 1) <= 1 then return false end
     self.page = self.page + (del > 0 and 1 or -1)
@@ -1232,9 +1343,10 @@ end
 
 --- Shown with the menu's own items only: not over its sub-screens, not while a hero walks off.
 local function showOrHide()
+    local main = MainScreen.instance
+    bindModsLabel(main)
     local o = C.instance
     if not o then return end
-    local main = MainScreen.instance
     local scene = KnoxMenuScene and KnoxMenuScene.instance
     local show = T.choice("menu.knews") ~= "hide" and main ~= nil and not main.inGame and main.bottomPanel ~= nil and main:getIsVisible()
         and main.bottomPanel:getIsVisible() and R.instance == nil and (scene == nil or scene.mode == "idle")
@@ -1263,8 +1375,7 @@ local function openNewOnce()
     if autoTried or settingsOpen() then return end
     -- (the news cards switched off: the new update's post still opens once - the author 16.11: "даже если новости
     -- выключены, то новая всё равно всегда отобразится"; with the cards hidden it waits for the menu's own items)
-    local o = C.instance
-    if not o or R.instance then return end
+    if R.instance then return end
     -- (the first run's window first: the post after it - KnoxFirstRun, 2026-11-17)
     if KnoxFirstRun and KnoxFirstRun.waits and KnoxFirstRun.waits() then return end
     if KnoxSettingsTab and KnoxSettingsTab.returnHint then return end
@@ -1273,17 +1384,22 @@ local function openNewOnce()
         and main.bottomPanel:getIsVisible() and (not KnoxMenuScene or not KnoxMenuScene.instance
         or KnoxMenuScene.instance.mode == "idle")) then return end
     if fontsPending(T.fontHeader, T.fontTile) then return end
-    autoTried = true
-    -- the newest update first, as always; with it read, the pinned post when its roadmap has
-    -- a new line (the author, 2026-10-25: "opens full screen like every new post")
     local list = posts()
-    local pinned = KnoxNews.isPinned(list[1]) and list[1] or nil
-    local newest = pinned and list[2] or list[1]
-    if newest and not KnoxNews.isSeen(newest) then
-        R.open(newest)
-    elseif pinned and not KnoxNews.isSeen(pinned) then
-        R.open(pinned)
+    local first = list[1]
+    if not first then return end
+    -- The Christmas issue has its own read key even for readers of the draft.
+    -- Hidden cards and a disabled Knox menu must not suppress this one opening.
+    if first.greetings and KnoxNews.isPinned(first) then
+        if not KnoxNews.isSeen(first) then R.open(first) end
+    elseif C.instance then
+        local newest = KnoxNews.isPinned(first) and list[2] or first
+        if newest and not KnoxNews.isSeen(newest) then
+            R.open(newest)
+        elseif KnoxNews.isPinned(first) and not KnoxNews.isSeen(first) then
+            R.open(first)
+        end
     end
+    autoTried = true
 end
 
 Events.OnPreUIDraw.Add(showOrHide)
@@ -1312,7 +1428,7 @@ function C.picturePost(list, index)
     return post
 end
 function C.bannerOf(post)
-    return post.pinned and KnoxPinned.banner() or newsTexture(post.bannerFile, "news_banner.png")
+    return post.roadmap and KnoxPinned.banner() or newsTexture(post.bannerFile, "news_banner.png")
 end
 function C.tagOf(post)
     return tagText(post.tag), post.frameColor or tagColor(post.tag)

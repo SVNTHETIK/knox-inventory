@@ -66,11 +66,13 @@ public class KnoxDeviceText {
      */
     @LuaMethod(name = "knoxDeviceText", global = true)
     public static String knoxDeviceText(Object device, double since) {
-        StringBuilder out = new StringBuilder();
-        long now = System.currentTimeMillis();
+        StringBuilder out;
         synchronized (lines) {
             ArrayDeque<Line> q = lines.get(device);
-            if (q == null) return "";
+            // Both windows poll each frame. The newest sequence is always at the tail.
+            if (q == null || q.isEmpty() || q.getLast().seq <= since) return "";
+            out = new StringBuilder();
+            long now = System.currentTimeMillis();
             for (Line l : q) {
                 if (l.seq <= since) continue;
                 out.append(l.seq).append('\t').append(now - l.ms).append('\t')
@@ -92,8 +94,9 @@ public class KnoxDeviceText {
 
     // Hiding the open device's lines in the world -----------------------------------
 
-    /** The device whose window is open: its lines are in that window, not in the world. */
+    /** TV and radio can both be open. Each owns only its own overlay (audit, 2026-12-13). */
     public static volatile Object hidden;
+    public static volatile Object hiddenTV;
     /** Set while the hidden carried radio adds a line: the character doesn't "say" it. */
     public static boolean suppress;
 
@@ -102,12 +105,17 @@ public class KnoxDeviceText {
         hidden = device;
     }
 
+    @LuaMethod(name = "knoxHideTVText", global = true)
+    public static void knoxHideTVText(Object device) {
+        hiddenTV = device;
+    }
+
     /** A device in the world draws its lines over itself here (nothing else). */
     @Patch(className = "zombie.iso.objects.IsoWaveSignal", methodName = "renderlast")
     public static class WorldText {
         @Patch.OnEnter(skipOn = true)
         public static boolean enter(@Patch.This IsoWaveSignal self) {
-            return self == KnoxDeviceText.hidden;
+            return self == KnoxDeviceText.hidden || self == KnoxDeviceText.hiddenTV;
         }
     }
 

@@ -117,10 +117,14 @@ function E.isHiddenItem(item)
 end
 
 --- Worn items sorted into slots, outermost first: {slotId = {items...}}.
-function E.collect(player)
-    local out = {}
+function E.collect(player, reuse)
+    -- Same panel, same slot arrays. Refresh the actual worn items even when
+    -- their number stayed the same (audit, 2026-12-13).
+    local out = reuse or {}
     local orders = {}
-    for id in pairs(E.SLOTS) do out[id] = {} end
+    for id in pairs(E.SLOTS) do
+        if out[id] then table.wipe(out[id]) else out[id] = {} end
+    end
     local worn = player:getWornItems()
     for i = 0, worn:size() - 1 do
         local w = worn:get(i)
@@ -137,8 +141,10 @@ function E.collect(player)
             end
         end
     end
+    local function outerFirst(a, b) return orders[a] < orders[b] end
     for id in pairs(E.SLOTS) do
-        table.sort(out[id], function(a, b) return orders[a] < orders[b] end)
+        local slot = out[id]
+        if #slot > 1 then table.sort(slot, outerFirst) end
     end
     return out
 end
@@ -432,6 +438,8 @@ function KnoxEquipSlot:new(panel, kind, arg, label)
     o.press = nil
     o.lastClickMs = 0
     o.layer = 1   -- which worn layer shows (1 = outermost)
+    o.stillHere = {}
+    if kind ~= "wear" then o.handItems = {} end
     return o
 end
 
@@ -439,18 +447,21 @@ function KnoxEquipSlot:player()
     return self.panel:player()
 end
 
+local NO_ITEMS = {}
 function KnoxEquipSlot:items()
     local p = self.panel
-    if self.kind == "wear" then return p.worn[self.arg] or {} end
+    if self.kind == "wear" then return p.worn[self.arg] or NO_ITEMS end
     local player = self:player()
     local item
     if self.kind == "both" then
         item = player:getPrimaryHandItem()
         if item ~= player:getSecondaryHandItem() then item = nil end
-        return item and {item} or {}
-    end
-    if self.arg then item = player:getPrimaryHandItem() else item = player:getSecondaryHandItem() end
-    return item and {item} or {}
+    elseif self.arg then item = player:getPrimaryHandItem()
+    else item = player:getSecondaryHandItem() end
+    local items = self.handItems
+    if not items then items = {} self.handItems = items end   -- existing DEV slot
+    items[1] = item
+    return items
 end
 
 --- Is this thing held in both hands? Only the shared slot shows it.
@@ -574,9 +585,19 @@ end
 --- What the slot holds: real items (those in a move are left out), and the
 --- faded copy of an item leaving this slot with its progress.
 function KnoxEquipSlot:contents()
-    local real = {}
-    for _, it in ipairs(self:items()) do
-        if not KnoxGrid.pendingOf(it) then table.insert(real, it) end
+    -- With no move the slot's own array is already the answer. Only filter
+    -- while a layer is leaving, without removing it from the worn set.
+    local all = self:items()
+    local real = self.stillHere
+    if not real then real = {} self.stillHere = real end   -- existing DEV slot
+    if real[1] then table.wipe(real) end
+    if #all == 0 or (#all == 1 and not KnoxGrid.pendingOf(all[1])) then
+        real = all
+    elseif #all > 1 then
+        for i = 1, #all do
+            local it = all[i]
+            if not KnoxGrid.pendingOf(it) then real[#real + 1] = it end
+        end
     end
     local leaving, progress = KnoxGrid.leavingSlot(self.panel.pendingNow, self:targetId())
     return real, leaving, progress
@@ -1133,7 +1154,7 @@ local panelLists = {}
 
 function KnoxEquipmentPanel:prerender()
     local player = self:player()
-    self.worn = E.collect(player)
+    self.worn = E.collect(player, self.worn)
     self.pendingNow = KnoxGrid.pendingList()   -- read by the slots while they draw
 
     self:updateModel(player)

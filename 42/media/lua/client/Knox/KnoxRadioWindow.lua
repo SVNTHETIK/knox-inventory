@@ -338,10 +338,11 @@ function KnoxRadioWindow:volume()
 end
 
 --- Is the set still there, and in reach? (as the game's window)
-function KnoxRadioWindow:validate()
+function KnoxRadioWindow:inReach()
     local d, p = self.device, self.player
-    if p:isDead() or not d:getDeviceData() then self:close() return false end
-    self.data = d:getDeviceData()
+    local data = d and d:getDeviceData()
+    if p:isDead() or not data then return false end
+    self.data = data
     if self.kind == "InventoryItem" then
         -- a carried radio: in a hand or on the back, else it is switched off (as the game)
         if p:getPrimaryHandItem() ~= d and p:getSecondaryHandItem() ~= d and p:getClothingItem_Back() ~= d then
@@ -349,24 +350,27 @@ function KnoxRadioWindow:validate()
                 self.data:setIsTurnedOn(false)
                 d:setActivated(false)
             end
-            self:close()
             return false
         end
     elseif self.kind == "IsoObject" then
         if not d:getSquare() or d:getObjectIndex() < 0
             or math.abs(p:getX() - d:getX()) > WALK_DIST or math.abs(p:getY() - d:getY()) > WALK_DIST then
-            self:close()
             return false
         end
     elseif self.kind == "VehiclePart" then
         local it = d:getItemType()
         if (it and not it:isEmpty() and not d:getInventoryItem()) or not d:getVehicle()
             or math.abs(p:getX() - d:getX()) > WALK_DIST or math.abs(p:getY() - d:getY()) > WALK_DIST then
-            self:close()
             return false
         end
     end
     return true
+end
+
+function KnoxRadioWindow:validate()
+    if self:inReach() then return true end
+    self:close(true)
+    return false
 end
 
 --- New lines from the Java part (also the ones from while the window was closed).
@@ -1103,12 +1107,21 @@ function KnoxRadioWindow:onKeyRelease(key)
     if key == Keyboard.KEY_ESCAPE then self:close() end
 end
 
-function KnoxRadioWindow:close()
+function KnoxRadioWindow:close(unavailable)
+    if self.foldMs then return end
     W.lastX, W.lastY = self:getX(), self:getY()
     if KnoxSlotPicker.instance and KnoxSlotPicker.instance.host == self then KnoxSlotPicker.close() end
-    if self.pendingVol then self.pendingVolMs = 0 end
-    if self.pendingFreq then self.pendingFreqMs = 0 self.draggingDial = false end
-    if self.pendingVol or self.pendingFreq then self:flush() end
+    -- A manual close still commits knob changes. Losing the set must not
+    -- queue a new walk or change a disconnected device (audit, 2026-12-13).
+    if self.pendingVol or self.pendingFreq then
+        if not unavailable and self:inReach() then
+            if self.pendingVol then self.pendingVolMs = 0 end
+            if self.pendingFreq then self.pendingFreqMs = 0 self.draggingDial = false end
+            self:flush()
+        else
+            self.pendingVol, self.pendingFreq = nil, nil
+        end
+    end
     T.fold(self, function(w)
         w:setVisible(false)
         w:removeFromUIManager()

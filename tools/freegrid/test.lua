@@ -291,4 +291,148 @@ do
     check("pockets: whole rows", limit == nil and rows == math.ceil(10 / cols), tostring(limit))
 end
 
+-- Deterministic mixed containers (audit 2026-12-13). Check actual item identities,
+-- not just the total or area: a duplicate can otherwise mask a loss.
+local function verify(L, c)
+    local seen = {}
+    local ok, why = sound(L)
+    if not ok then return false, why end
+    for _, e in ipairs(L.placed) do
+        if not e.ghost and not e.reserved then
+            local w, h = G.dims(e, e.r)
+            if L:cellAt(e.x, e.y) ~= e or L:cellAt(e.x+w-1, e.y+h-1) ~= e then return false, "cell index" end
+            if #e.items > KnoxFootprint.stack(e.item) then return false, "stack overflow" end
+            for _, it in ipairs(e.items) do
+                if seen[it] or it:getContainer() ~= c then return false, "duplicate or wrong container" end
+                seen[it] = true
+            end
+        end
+    end
+    for _, it in ipairs(c.items) do
+        if not seen[it] then return false, "lost " .. it:getFullType() end
+    end
+    return true
+end
+
+do
+    SIZES["T.Pin"] = {1, 1, 7}
+    local kinds = {"T.Pin", "T.Box", "T.Can", "T.Bottle", "T.Book", "T.Pin", "T.Can", "T.Pin"}
+    local rules = {"dense", "weight", "zones", "name"}
+    local seed = 627
+    local function rand(n)
+        seed = (seed * 48271) % 2147483647
+        return seed % n
+    end
+    local oldLock = KnoxActions.isLocked
+    KnoxActions.isLocked = function(e) return e.item.locked end
+    for round = 1, 40 do
+        free(round % 3 ~= 0)
+        local c = round % 2 == 0 and bagOf("Base.Bag_Schoolbag", 15).inv or container(50, "floor")
+        local key = G.containerKey(c, naked)
+        for i = 1, 25 + rand(25) do
+            local it = c:add(thing(kinds[1 + rand(#kinds)], (1 + rand(18)) / 10))
+            it.o.cat = ({"info", "mat", "misc", "food"})[1 + rand(4)]
+            it.md.knox = {k = key, x = rand(6), y = rand(30), r = rand(2)}
+            if it.ft == "T.Pin" then it.md.knoxS = "g" .. rand(3) end
+            it.locked = rand(6) == 1
+        end
+        local L = G.build(c, naked)
+        local function validate(label)
+            local ok, why = verify(L, c)
+            check("mixed " .. round .. label, ok, why)
+        end
+        validate(" build")
+        local function view() return {layout = L, container = c, markDirty = function() end} end
+        if L.free then
+            O.compact(view())
+            L = G.build(c, naked)
+            validate(" compact")
+        end
+        O.sort(view(), rules[1 + round % 4])
+        L = G.build(c, naked)
+        validate(" sorted")
+        free(not L.free)
+        L = G.build(c, naked)
+        validate(" switched")
+        free(not L.free)
+        L = G.build(c, naked)
+        validate(" restored")
+    end
+    KnoxActions.isLocked = oldLock
+end
+
+-- First opening a big, unsorted bag: count actual cell probes and item type
+-- lookups. The signature includes every tile's position and orientation in
+-- original item order (before this audit, 2026-12-13).
+do
+    free(true)
+    local function fill(n, different, rows, template, expected)
+        local bag = bagOf("Base.AuditBag",60)
+        local inv = bag.inv
+        G.freeSize[inv] = {cols = 10, rows = rows}
+        local entries, sig, probes, names = {}, 0, 0, 0
+        local mt = getmetatable(G.build(inv,naked,true))
+        local fits = mt.fits
+        mt.fits = function(self, ...) probes = probes + 1 return fits(self, ...) end
+        local function fullType(it) names = names + 1 return it.ft end
+        for i = 1, n do
+            local ft = "T." .. tostring(i % different)
+            SIZES[ft] = {1,1}
+            local it = inv:add(thing(ft))
+            it.getFullType = fullType
+            if template then
+                entries[i] = {x = (n-i)%10, y = math.floor((n-i)/10), t = "T.Orig" .. tostring(i % different),
+                              c = "misc", w = 1, h = 1, r = 0}
+            end
+        end
+        if template then bag.md.knoxT = {main = {cols = 10, e = entries}} end
+        local L = G.build(inv, naked)
+        mt.fits = fits
+        for _, it in ipairs(inv.items) do
+            local p = it.md.knox
+            sig = (sig * 131 + p.x * 2 + p.y * 23 + p.r) % 1000000007
+        end
+        check("new bag: items and positions", sig == expected and verify(L, inv), sig)
+        check("new bag: no full rescan", probes < n * 23 and names < n * 6, probes .. ", " .. names)
+        check("new bag: no residual index", not L.sameThings and not L.templateEntries and not L.placingMany)
+    end
+    fill(400, 1, 40, false, 555565173)
+    fill(300, 300, 6, false, 447074251)
+    fill(300, 25, 30, true, 571765830)
+end
+
+-- An operation count, not a time threshold: 1,500 identical tiles used to
+-- examine 1,125,750 cells each on Compact and Sort.
+do
+    free(true)
+    local floor = container(50, "floor")
+    local key = G.containerKey(floor, naked)
+    for i = 1, 1500 do
+        local it = floor:add(thing("T.Can"))
+        it.md.knox = {k = key, x = 1, y = 2*i, r = 0}
+    end
+    local L = G.build(floor, naked)
+    local mt, probes = getmetatable(L), 0
+    local fits = mt.fits
+    mt.fits = function(self, ...) probes = probes + 1 return fits(self, ...) end
+    local function view() return {layout = L, container = floor, markDirty = function() end} end
+    O.compact(view())
+    check("large compact: linear probes", probes < 4500, probes)
+    L = G.build(floor, naked)
+    check("large compact: identities", verify(L, floor))
+    check("large compact: exact bottom", bottomOf(L) == math.ceil(1500 / L.cols))
+    probes = 0
+    O.sort(view(), "dense")
+    check("large sort: linear probes", probes < 4500, probes)
+    mt.fits = fits
+    L = G.build(floor, naked)
+    check("large sort: identities", verify(L, floor))
+    local same = true
+    for i, it in ipairs(floor.items) do
+        local p = it.md.knox
+        if p.x ~= (i-1) % L.cols or p.y ~= math.floor((i-1)/L.cols) then same = false break end
+    end
+    check("large sort: every position", same)
+end
+
 print(string.format("DONE pass=%d fail=%d", pass, fail))

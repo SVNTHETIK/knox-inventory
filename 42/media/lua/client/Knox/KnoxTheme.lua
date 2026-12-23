@@ -19,7 +19,7 @@ T.MOD_ID = KnoxModId or "KnoxInventory"
 -- the game is replaced - the player gets the game's own UI and a message.
 -- (raised with every change of the jar: Lua of one release with the jar of
 -- another, both "22", failed on calls the older jar lacked - 0.9.5, 14.10.2026)
-T.JAVA_NEEDED = 190
+T.JAVA_NEEDED = 227
 T.javaVersion = knoxJavaVersion and tonumber(knoxJavaVersion()) or nil
 T.active = T.javaVersion ~= nil and T.javaVersion >= T.JAVA_NEEDED
 
@@ -37,6 +37,9 @@ do
             line = r:readLine()
         end
         r:close()
+        if T.active and getModStorage and knoxWinterLegacy then
+            knoxWinterLegacy(T.MOD_ID, T.settings)
+        end
     end
 end
 
@@ -1279,11 +1282,24 @@ end
 -- back the same three times running (KnoxDrawList counts the sprites), and while
 -- T.listsOff is set (the bench's auto measure: the old way and the new one, side by side).
 T.listEpoch = T.listEpoch or 0
-local listCount = 0
+-- Reusing a number after a DEV reload overwrote another panel's list.
+-- Keep numbers across reloads, but never retain a closed screen through
+-- the owner or its keys (inventory audit, 2026-12-13).
+T.listCount = T.listCount or 0
+T.liveLists = T.liveLists or {}
 
 function T.newList()
-    listCount = listCount + 1
-    return {id = listCount, fails = 0}
+    T.listCount = T.listCount + 1
+    return {id = T.listCount, fails = 0}
+end
+
+function T.releaseLists()
+    for L in pairs(T.liveLists) do
+        L.ok, L.writing, L.ui, L.owner = false, false, nil, nil
+        L.k1, L.k2, L.k3, L.k4, L.k5, L.k6, L.k7, L.k8 = nil, nil, nil, nil, nil, nil, nil, nil
+    end
+    T.liveLists = {}
+    if knoxListClear then knoxListClear() end
 end
 
 --- Are the ready lists drawn now? (the jar has them, the settings window is shut,
@@ -1312,6 +1328,7 @@ function T.listDraw(ui, L, k1, k2, k3, k4, k5, k6, k7, k8)
         end
     end
     L.ok = false
+    T.liveLists[L] = true
     L.ui, L.epoch, L.k1, L.k2, L.k3, L.k4, L.k5 = ui, T.listEpoch, k1, k2, k3, k4, k5
     L.k6, L.k7, L.k8 = k6, k7, k8
     knoxListBegin(jo, L.id)
@@ -1566,7 +1583,7 @@ function T.quad(ui, tex, x1, y1, x2, y2, x3, y3, x4, y4, c, a)
 end
 
 --- The settings gear freezes at its current angle when the pointer leaves.
-function T.drawSettingsGear(ui, tex, x, y, side, c, spin)
+function T.drawSettingsGear(ui, tex, x, y, side, c, spin, opacity)
     if T.animOn() then
         if spin then
             local now = getTimestampMs()
@@ -1581,15 +1598,21 @@ function T.drawSettingsGear(ui, tex, x, y, side, c, spin)
             local angle = ui.gearSpin * (2 * math.pi / 3000)
             local ca, sa = math.cos(angle) * half, math.sin(angle) * half
             local cx, cy = x + half, y + half
+            -- Rotated UI quads bypass the ordinary sprite opacity patch.
+            local scene = ui.toolSize and KnoxMenuScene and KnoxMenuScene.instance
+            if scene and scene.restAlpha then
+                local a = math.min(scene.restAlpha, scene.menuK or 1)
+                opacity = (opacity or 1) * a * a * (3 - 2 * a)
+            end
             T.quad(ui, tex,
                 cx - ca + sa, cy - sa - ca, cx + ca + sa, cy + sa - ca,
-                cx + ca - sa, cy + sa + ca, cx - ca - sa, cy - sa + ca, c, 1)
+                cx + ca - sa, cy + sa + ca, cx - ca - sa, cy - sa + ca, c, opacity or 1)
             return
         end
     else
         ui.gearSpin, ui.gearSpinAt = nil, nil
     end
-    ui:drawTextureScaledAspect(tex, x, y, side, side, 1, c.r, c.g, c.b)
+    ui:drawTextureScaledAspect(tex, x, y, side, side, opacity or 1, c.r, c.g, c.b)
 end
 
 --- A picture only once the game has read it, else nil. (getTexture reads in the background,

@@ -8,7 +8,7 @@
 -- (ISRadioWindow.activate); the game's actions do the work (ISRadioAction,
 -- ISDeviceMediaAction). The lines come from the Java part (knoxDeviceText):
 -- the game shows them only over the set in the world, and while the window
--- is open it doesn't (knoxHideDeviceText).
+-- is open it doesn't (knoxHideTVText).
 
 require "ISUI/ISPanel"
 require "Knox/KnoxTheme"
@@ -308,17 +308,22 @@ function KnoxTVWindow:volume()
 end
 
 --- Is the set still there, and the character near it? (as the game's window)
-function KnoxTVWindow:validate()
+function KnoxTVWindow:inReach()
     local d = self.device
     local sq = d and d:getSquare()
-    if not sq or d:getObjectIndex() < 0 or not d:getDeviceData() then self:close() return false end
+    if not sq or d:getObjectIndex() < 0 then return false end
     local p = self.player
     if p:isDead() or math.abs(p:getX() - d:getX()) > WALK_DIST or math.abs(p:getY() - d:getY()) > WALK_DIST then
-        self:close()
         return false
     end
     self.data = d:getDeviceData()
-    return true
+    return self.data ~= nil
+end
+
+function KnoxTVWindow:validate()
+    if self:inReach() then return true end
+    self:close(true)
+    return false
 end
 
 --- New lines from the Java part.
@@ -891,18 +896,27 @@ function KnoxTVWindow:onKeyRelease(key)
     if key == Keyboard.KEY_ESCAPE then self:close() end
 end
 
-function KnoxTVWindow:close()
+function KnoxTVWindow:close(unavailable)
+    if self.foldMs then return end
     W.lastX, W.lastY = self:getX(), self:getY()
     if KnoxSlotPicker.instance and KnoxSlotPicker.instance.host == self then KnoxSlotPicker.close() end
-    if self.pendingVol then self.pendingVolMs = 0 self:flushVolume() end
-    self:flushChannel(true)
+    -- A manual close still commits knob changes. Losing the set must not
+    -- queue a new walk or change a disconnected device (audit, 2026-12-13).
+    if self.pendingVol or self.pendingChan then
+        if not unavailable and self:inReach() then
+            if self.pendingVol then self.pendingVolMs = 0 self:flushVolume() end
+            self:flushChannel(true)
+        else
+            self.pendingVol, self.pendingChan = nil, nil
+        end
+    end
     T.fold(self, function(w)
         w:setVisible(false)
         w:removeFromUIManager()
     end)
     if W.instance == self then
         W.instance = nil
-        if knoxHideDeviceText then knoxHideDeviceText(nil) end   -- its lines over it in the world again
+        if knoxHideTVText then knoxHideTVText(nil) end   -- its lines over it in the world again
     end
 end
 
@@ -954,7 +968,7 @@ function W.open(player, device)
     w:addToUIManager()
     W.instance = w
     -- its lines are on the window's screen now, not over the set in the world
-    if knoxHideDeviceText then knoxHideDeviceText(device) end
+    if knoxHideTVText then knoxHideTVText(device) end
     return w
 end
 

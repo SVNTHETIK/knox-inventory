@@ -19,6 +19,7 @@ end
 Texture = {getWhite = function() return {path = "white"} end}
 UIFont = {Small = "Small", Medium = "Medium"}
 
+-- Skip snapshot-only path matches and argument tables unless recording (audit 2026-12-13).
 -- what is drawn: counted, and checked for numbers that are not numbers; while
 -- `rec` is a table, each draw is written down in it (tools/dash/snap.ps1 paints them)
 draws, bad = 0, {}
@@ -32,13 +33,8 @@ function record(kind, name, nums, c, a, extra)
     if extra then table.insert(parts, extra) end
     table.insert(rec, table.concat(parts, "|"))
 end
-local function num(...)
-    for i = 1, select("#", ...) do
-        local v = select(i, ...)
-        if type(v) == "number" and (v ~= v or v == math.huge or v == -math.huge) then return false end
-    end
-    return true
-end
+local num = finiteArgs
+assert(num(1, nil, "x", -2.5) and not num(1, 0/0) and not num(math.huge) and not num(-math.huge))
 function badDraw(what, ...)
     if not num(...) then table.insert(bad, what) end
     draws = draws + 1
@@ -46,7 +42,7 @@ end
 
 local javaObject = {DrawTexture = function(self, t, x1, y1, x2, y2, x3, y3, x4, y4, r, g, b, a)
     badDraw("DrawTexture", x1, y1, x2, y2, x3, y3, x4, y4, r, g, b, a)
-    record("Q", t and string.match(t.path, "([%w_]+)%.png$") or "white", {x1, y1, x2, y2, x3, y3, x4, y4}, {r = r, g = g, b = b}, a)
+    if rec then record("Q", t and string.match(t.path, "([%w_]+)%.png$") or "white", {x1, y1, x2, y2, x3, y3, x4, y4}, {r = r, g = g, b = b}, a) end
 end}
 mouse = nil   -- {x, y} on the panel, or nil
 ISPanel = {}
@@ -91,11 +87,11 @@ function ISPanel:getMouseY() return mouse and mouse[2] or -1 end
 function ISPanel:drawTextureScaled(t, x, y, w, h, a, r, g, b)
     if not t then table.insert(bad, "drawTextureScaled without a picture") end
     badDraw("drawTextureScaled", x, y, w, h, a, r, g, b)
-    record("P", t and string.match(t.path, "([%w_]+)%.png$") or "?", {self.x + x, self.y + y, w, h}, {r = r, g = g, b = b}, a)
+    if rec then record("P", t and string.match(t.path, "([%w_]+)%.png$") or "?", {self.x + x, self.y + y, w, h}, {r = r, g = g, b = b}, a) end
 end
 function ISPanel:drawRect(x, y, w, h, a, r, g, b)
     badDraw("drawRect", x, y, w, h, a, r, g, b)
-    record("R", nil, {self.x + x, self.y + y, w, h}, {r = r, g = g, b = b}, a)
+    if rec then record("R", nil, {self.x + x, self.y + y, w, h}, {r = r, g = g, b = b}, a) end
 end
 function ISPanel:drawRectBorder(x, y, w, h, a, r, g, b) badDraw("drawRectBorder", x, y, w, h, a, r, g, b) end
 ISUIHandler = {allUIVisible = true}
@@ -134,7 +130,7 @@ function T.label(ui, s, r, c, o)
     badDraw("T.label", r[1], r[2], r[3], r[4], o.a)
     table.insert(labels, {s = s, x = r[1], y = r[2], w = r[3], h = r[4], tip = inTip})
     local size = type(o.font) == "table" and o.font.size or 12
-    record("L", s, {ui.x + r[1], ui.y + r[2], r[3], r[4], size}, c, o.a, (o.align or "left") .. "|" .. (type(o.font) == "table" and o.font.style or "body"))
+    if rec then record("L", s, {ui.x + r[1], ui.y + r[2], r[3], r[4], size}, c, o.a, (o.align or "left") .. "|" .. (type(o.font) == "table" and o.font.style or "body")) end
     return T.measure(o.font, s)
 end
 -- (as KnoxTheme draws them: through the element's drawRect)
@@ -155,22 +151,22 @@ function T.rollNumber(ui, st, s, x, y, w, h, r, g, b, a, font)
     if type(st) ~= "table" or type(s) ~= "string" then table.insert(bad, "T.rollNumber " .. tostring(s)) end
     st.text = s
     badDraw("T.rollNumber", x, y, w, h, r, g, b, a)
-    record("L", s, {ui.x + x, ui.y + y, w, h, type(font) == "table" and font.size or 12}, {r = r, g = g, b = b}, a, "centre|title")
+    if rec then record("L", s, {ui.x + x, ui.y + y, w, h, type(font) == "table" and font.size or 12}, {r = r, g = g, b = b}, a, "centre|title") end
 end
 function T.inkLeft(ui, s, x, y, h, c, font, a)
     badDraw("T.inkLeft", x, y, h, a)
-    record("L", s, {ui.x + x, ui.y + y, 400, h, type(font) == "table" and font.size or 14}, c, a, "left|title")
+    if rec then record("L", s, {ui.x + x, ui.y + y, 400, h, type(font) == "table" and font.size or 14}, c, a, "left|title") end
     return 10
 end
 function T.text(ui, s, x, y, c, font, a)
     badDraw("T.text", x, y, a)
     local size = type(font) == "table" and font.size or 14
-    record("L", s, {ui.x + x, ui.y + y, 400, size * 1.25, size}, c, a, "left|" .. (type(font) == "table" and font.style or "body"))
+    if rec then record("L", s, {ui.x + x, ui.y + y, 400, size * 1.25, size}, c, a, "left|" .. (type(font) == "table" and font.style or "body")) end
 end
 function T.textRight(ui, s, x, y, c, font, a)
     badDraw("T.textRight", x, y, a)
     local size = type(font) == "table" and font.size or 14
-    record("L", s, {ui.x + x - 400, ui.y + y, 400, size * 1.25, size}, c, a, "right|" .. (type(font) == "table" and font.style or "body"))
+    if rec then record("L", s, {ui.x + x - 400, ui.y + y, 400, size * 1.25, size}, c, a, "right|" .. (type(font) == "table" and font.style or "body")) end
 end
 
 -- the player's music and the car's radio (KnoxMenuMusic, KnoxCarRadio)

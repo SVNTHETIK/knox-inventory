@@ -14,5 +14,5 @@ try {
         (Join-Path $knox 'KnoxTheme.lua') (Join-Path $knox 'KnoxWindowDrag.lua') `
         (Join-Path $shared 'KnoxFootprintData.lua') (Join-Path $shared 'KnoxBagShapes.lua') (Join-Path $shared 'KnoxFootprint.lua') `
         (Join-Path $shared 'KnoxGrid.lua') (Join-Path $shared 'KnoxPresets.lua') `
-        (Join-Path $knox 'KnoxEditorData.lua') (Join-Path $knox 'KnoxEditor.lua') (Join-Path $knox 'KnoxSettings.lua') (Join-Path $here 'test.lua')
+        (Join-Path $knox 'KnoxEditorData.lua') (Join-Path $knox 'KnoxEditor.lua') (Join-Path $knox 'KnoxWinterPanel.lua') (Join-Path $knox 'KnoxSettings.lua') (Join-Path $here 'test.lua')
 } finally { Pop-Location }

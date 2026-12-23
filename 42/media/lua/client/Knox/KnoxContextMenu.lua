@@ -1314,6 +1314,7 @@ local vanillaClear = ISContextMenu.clear
 --- A menu made anew: it fades in, and the first one after K.setTarget is about those items.
 function ISContextMenu:clear()
     vanillaClear(self)
+    if K.hover and K.hover.menu == self then K.hover = nil end
     self.knoxOpenMs = getTimestampMs()
     self.knoxTarget = nil
     self.knoxOrderMenu = nil
@@ -1637,6 +1638,19 @@ local function drawRight(menu, r, y, w, hover, mx, a)
     return x
 end
 
+-- When a third menu opens to the left, its parent may already be at
+-- the edge. keepOnScreen would put the child over that parent (Foxel,
+-- audit 2026-12-13). Prefer the same side as before whenever it fits.
+function K.subMenuX(menu, width, subWidth, screenWidth)
+    local left, right = menu.x - subWidth - 1, menu.x + width + 1
+    local fitsRight = right + subWidth <= screenWidth
+    if left >= 0 and ((menu.parent and menu.x < menu.parent.x) or not fitsRight) then return left end
+    if fitsRight then return right end
+    -- Neither side fits. Cover as little of the active menu as possible.
+    if menu.x > screenWidth - menu.x - width then return 0 end
+    return math.max(0, screenWidth - subWidth)
+end
+
 local function renderMenu(self, visH, plateA, rowsA)
     local L = layoutOf(self)
 
@@ -1704,7 +1718,7 @@ local function renderMenu(self, visH, plateA, rowsA)
     self.knoxFoldRect = nil
 
     self.currentOptionRect = {x = self.x, y = self.y + top + ys, width = 100, height = ih}
-    local sizeMap = {}
+    local openSub
     local offTop, offBottom = false, false
     local showTooltip = false
     local highlightedOption = nil
@@ -1835,7 +1849,9 @@ local function renderMenu(self, visH, plateA, rowsA)
                 if JoypadState.players[self.player + 1] and not self.joyfocus then isMouseOut = true end
                 if not isMouseOut then
                     highlightedOption = k
-                    K.hover = {option = k, menu = self, ms = getTimestampMs()}
+                    local hit = K.hover
+                    if not hit then hit = {} K.hover = hit end
+                    hit.option, hit.menu, hit.ms = k, self, getTimestampMs()
                 end
                 -- (an item's menu shows no option tooltips: what they said - why it
                 -- can't, what a recipe takes - is under the option's name; "Replace:
@@ -1855,7 +1871,7 @@ local function renderMenu(self, visH, plateA, rowsA)
                     -- next to the option, its first row level with it
                     local sdy = (self.subMenu:getScrollHeight() > self.subMenu:getScrollAreaHeight()) and self.scrollIndicatorHgt or 0
                     self.subMenu:setY(y - self.subMenu.padTopBottom + self.y + ys - sdy)
-                    table.insert(sizeMap, self.subMenu)
+                    openSub = self.subMenu
                 end
                 self.currentOptionRect = {x = self.x, y = self.y + y + ys, width = 100, height = r.h}
             end
@@ -1886,16 +1902,8 @@ local function renderMenu(self, visH, plateA, rowsA)
     self:setWidth(ww)
     self.currentOptionRect.width = ww
 
-    -- sub menus next to this one, on the left when there is no room on the right
-    for _, subMenu in ipairs(sizeMap) do
-        local subW = subMenu:calcWidth()
-        if self.parent ~= nil and self.x < self.parent.x then
-            subMenu:setX(self.x - subW - 1)
-        elseif self.x + ww + 1 + subW > getCore():getScreenWidth() then
-            subMenu:setX(self.x - subW - 1)
-        else
-            subMenu:setX(self.x + ww + 1)
-        end
+    if openSub then
+        openSub:setX(K.subMenuX(self, ww, openSub:calcWidth(), getCore():getScreenWidth()))
     end
 
     if not self.knoxPreview then

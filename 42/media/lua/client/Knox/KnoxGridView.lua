@@ -1437,6 +1437,7 @@ local function gridList(self, field)
         -- (more grids on the screen than lists: this one is drawn by Lua)
         if not best then return nil end
     end
+    T.liveLists[best] = true   -- even an empty view may borrow a list without recording
     best.owner, best.used = self, f
     self[field] = best
     return best
@@ -2102,7 +2103,11 @@ function KnoxDragLayer:drawReason(settled, x, y, w, h)
     local a = st.a
     T.rect(self, bx + 4, by + 6, bw, bh, SHADOW, 0.45 * a)
     T.rect(self, bx, by, bw, bh, T.color.window, 0.97 * a)
-    T.border(self, bx, by, bw, bh, T.color.bad, a)
+    if st.why == "IGUI_Knox_NoRoom" then
+        T.tileFrame(self, bx, by, bw, bh, T.color.bad, a, 3)
+    else
+        T.border(self, bx, by, bw, bh, T.color.bad, a)
+    end
     local tx = bx + pad
     if m then
         local base, mark = reasonTex(name, size)

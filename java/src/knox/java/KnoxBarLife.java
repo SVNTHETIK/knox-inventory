@@ -22,6 +22,7 @@ final class KnoxBarLife {
     // apart); past half shut a tenth of the time; shut 3% of it.
     static final float SHUT = 70f, WIDE = -16f;
     private static final float SWING = 2.4f, SETTLE = 0.3f, PUSH = 85f;
+    BarWind windVI;
     private float door, doorSpeed;
     private volatile int bangs;
     private volatile float bangPower;
@@ -97,7 +98,7 @@ final class KnoxBarLife {
             int people = people(ember, mouths);
             if (people > warmed) {
                 warmed = people;
-                float gust = KnoxBarFrame.gustAt(time);
+                float gust = windVI!=null?windVI.source:KnoxBarFrame.gustAt(time);
                 for (int i = 0; i < 150; i++) {
                     clock += 1 / 30f;
                     smokeAndBreath(1 / 30f, ember, mouths);
@@ -129,9 +130,10 @@ final class KnoxBarLife {
 
     private void advance(float dt, float time, float[] ember, float[] mouths) {
         clock += dt;
-        float gust = KnoxBarFrame.gustAt(time);
+        float gust = windVI!=null?windVI.source:KnoxBarFrame.gustAt(time);
         stepDoor(dt, time, gust);
 
+        if(windVI==null){
         // the snow: more in a gust; through the door as far as it stands open
         float rate = 38f * (0.2f + 1.4f * gust * gust);
         float open = doorLetsIn(time, gust);
@@ -152,6 +154,7 @@ final class KnoxBarLife {
             flake(BOARDED_X0, g[0], BOARDED_X1, g[1], gust, 0.45f);
         }
 
+        }
         smokeAndBreath(dt, ember, mouths);
         drift(dt, time, gust, true);
     }
@@ -249,6 +252,9 @@ final class KnoxBarLife {
     private void stepDoor(float dt, float time, float gust) {
         float target = PUSH * gust * gust * gust * (0.82f + 0.22f * (float) Math.sin(time * 0.117f + 2f))
             + 1.2f * (float) Math.sin(time * 0.9f);
+        if(windVI!=null){
+            target=19+16*gust+5*(float)Math.sin(time*.49)-95*windVI.jerk-32*windVI.pulse;
+        }
         // (in steps of 1/120 s at most: a long frame doesn't fling it)
         int steps = Math.max(1, (int) Math.ceil(dt * 120f));
         float h = dt / steps;
@@ -297,12 +303,18 @@ final class KnoxBarLife {
             float t = age[i] / life[i];
             float drift = 0.3f * (0.4f + 1.2f * gust) * (float) Math.exp(-(pz - WALL) / 2.5f);
             float whirl = 0.05f + 0.12f * t;
+            if(windVI!=null){
+                float air=windVI.at(pz);
+                drift=.49f*air*(1-(pz+8)*.055f)+.24f*windVI.surge(pz);
+                whirl*=.49f+.96f*air;
+            }
             // (the cigarette's: one ribbon, all of it bent by the same air; the rest each its own)
             if (ribbon[i]) s = 0f;
             float rise = kind[i] == SMOKE ? 0.34f * (1f - 0.7f * t) : 0.07f * (1f - t);
             ax = 0.3f * drift + whirl * (float) Math.sin(2.3f * py + 1.1f * time + s);
             ay = rise + 0.6f * whirl * (float) Math.sin(1.9f * px - 0.8f * time + s * 1.3f);
             az = drift + whirl * (float) Math.sin(2.1f * py - 0.9f * time + s * 0.7f);
+            if(windVI!=null)ax+=(windVI.side(pz)-.3f)*drift;
             k = kind[i] == SMOKE ? 1.4f : 2.0f;
         }
         float pull = Math.min(1f, dt * k);

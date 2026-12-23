@@ -166,23 +166,46 @@ local function takes(v, e, player)
     return e.item:getContainer() ~= v.layout.container and KnoxDrag.allowedIn(e.item, v.layout.container, player)
 end
 
+-- During a single batch new tiles are reservations, never stack targets.
+-- Index only the original tiles in their original order. Capacity, state,
+-- search and locks are still checked for each move (audit, 2026-12-13).
+local NO_STACKS = {}
+local function targetsFor(batch, L, e)
+    if not batch then return L.placed end
+    local stacks = batch[L]
+    if not stacks then
+        stacks = {}
+        batch[L] = stacks
+        for _, t in ipairs(L.placed) do
+            if not t.ghost and not t.reserved and not t.overflow and KnoxGrid.isStackable(t.item) then
+                local ft = t.item:getFullType()
+                local a = stacks[ft]
+                if not a then a = {} stacks[ft] = a end
+                a[#a + 1] = t
+            end
+        end
+    end
+    return stacks[e.item:getFullType()] or NO_STACKS
+end
+
 --- Some of tile `e` into stacks of its kind that have room for some but not
 --- all of it, in any of `views`: those moves are made here. Returns what is
 --- left of `e` (a tile of its own, or `e` itself when nothing went).
 --- Asked for by the author (2026-10-15): a quick move tops up the stack the
 --- character has - in the pockets or any bag - before it takes a new place.
-local function topUp(views, e, player, source)
-    if not KnoxGrid.isStackable(e.item) then return e end
+local function topUp(views, e, player, source, batch)
+    if #e.items <= 1 or not KnoxGrid.isStackable(e.item) then return e end
     for _, v in ipairs(views) do
         if takes(v, e, player) then
             local L = v.layout
-            for _, t in ipairs(L.placed) do
+            for _, t in ipairs(targetsFor(batch, L, e)) do
                 local room = 0
                 if not t.overflow and not A.isLocked(t) and not (KnoxSearch and KnoxSearch.unseen(t.item)) then
                     room = KnoxGrid.mergeRoom(e, t)
                 end
-                local part, rest = {}, {}
+                local part, rest
                 if room > 0 and room < #e.items then
+                    part, rest = {}, {}
                     for i, it in ipairs(e.items) do
                         if i <= room then table.insert(part, it) else table.insert(rest, it) end
                     end
@@ -190,10 +213,10 @@ local function topUp(views, e, player, source)
                     if not KnoxDrag.weightRoom(L, {items = part}, player) then room = 0 end
                 end
                 if room > 0 and room < #e.items then
-                    KnoxGrid.setStackId(part, t.item:getModData().knoxS)
+                    local tile = {item = part[1], items = part, w = e.w, h = e.h, fromBody = e.fromBody}
+                    KnoxGrid.setStackId(part, t.item:getModData().knoxS, tile)
                     t.joinN = (t.joinN or 0) + #part
-                    KnoxDrag.moveTo(player, {item = part[1], items = part, w = e.w, h = e.h, fromBody = e.fromBody},
-                        source, L, t.x, t.y, t.r)
+                    KnoxDrag.moveTo(player, tile, source, L, t.x, t.y, t.r)
                     e = {item = rest[1], items = rest, w = e.w, h = e.h, r = e.r, fromBody = e.fromBody, slotId = e.slotId}
                 end
             end
@@ -205,12 +228,14 @@ end
 --- Find a place for a tile and hold it there so the next tile of the same
 --- batch goes elsewhere: a stack of its kind with room for all of it, in any
 --- of `views` first; else the first of `views` that has a free place for it.
-local function placeIn(views, e, player)
+local function placeIn(views, e, player, batch)
+    local stackable = KnoxGrid.isStackable(e.item)
     for _, v in ipairs(views) do
-        if takes(v, e, player) then
-            local t = KnoxDrag.weightRoom(v.layout, e, player) and KnoxDrag.joinTarget(v.layout, e)
+        if stackable and takes(v, e, player) then
+            local t = KnoxDrag.weightRoom(v.layout, e, player)
+                and KnoxDrag.joinTarget(v.layout, e, targetsFor(batch, v.layout, e))
             if t then
-                KnoxGrid.setStackId(e.items, t.item:getModData().knoxS)
+                KnoxGrid.setStackId(e.items, t.item:getModData().knoxS, e)
                 t.joinN = (t.joinN or 0) + #e.items
                 return v, t.x, t.y, t.r
             end
@@ -219,8 +244,8 @@ local function placeIn(views, e, player)
     for _, v in ipairs(views) do
         local L = v.layout
         if e.item:getContainer() ~= L.container and KnoxDrag.allowedIn(e.item, L.container, player) then
-            -- onto a same-type stack with room (it joins it), else a free place
-            local x, y, r, joined = KnoxDrag.settle(L, e, player)
+            -- Already checked every stack above.
+            local x, y, r, joined = KnoxDrag.settle(L, e, player, NO_STACKS)
             if x then
                 if not joined then
                     local w, h = KnoxGrid.dims(e, r)
@@ -334,12 +359,12 @@ end
 --- Move tile `e` into `views` as a quick move does: stacks of its kind are
 --- topped up first, the rest goes onto a stack with room for it or a free
 --- place. @return boolean all of it went
-local function moveInto(views, e, player, source, toPlayer)
+local function moveInto(views, e, player, source, toPlayer, batch)
     if toPlayer and #e.items == 1 and A.mustCarry(e.item) and not KnoxGrid.isEquippedNow(e.item, player) then
         return A.carryInHands(player, e.item)
     end
-    local rest = topUp(views, e, player, source)
-    local tv, x, y, r = placeIn(views, rest, player)
+    local rest = topUp(views, e, player, source, batch)
+    local tv, x, y, r = placeIn(views, rest, player, batch)
     if not tv then
         if toPlayer and A.unlimited(player) then return carryAnyway(player, rest) end
         if toPlayer and A.carryIfTooBig(player, rest) then return true end
@@ -364,7 +389,7 @@ end
 function A.toggleLock(entity)
     local on = not A.isLocked(entity)
     -- a tile of its own: other items of its kind must not slip into a locked stack
-    if on then KnoxDrag.ownTile(entity) end
+    if on then KnoxDrag.ownTile(entity, true) end
     local net = KnoxNet and KnoxNet.mp()
     for _, it in ipairs(entity.items) do
         if net then KnoxNet.setLocked(it, on) else it:getModData().knoxLock = on or nil end
@@ -424,14 +449,17 @@ end
 function A.quickTransfer(entity, view, player)
     local group = KnoxSelect.group(entity, view, A.allViews())
     local moved, failed = 0, 0
+    local batch = #group > 1 and {}
+    local bags, loot
     for _, g in ipairs(group) do
         local toPlayer = not isPlayerView(g.view)
-        local targets = toPlayer and A.playerViews() or A.lootViews()
+        if toPlayer then bags = bags or A.playerViews() else loot = loot or A.lootViews() end
+        local targets = toPlayer and bags or loot
         if A.isLocked(g.entity) then
             -- (a locked tile stays, and is no failure)
         elseif toKeyRing(g.entity, g.view, player) then
             moved = moved + 1
-        elseif moveInto(targets, g.entity, player, KnoxDrag.sourceOf(g.entity, g.view), toPlayer) then
+        elseif moveInto(targets, g.entity, player, KnoxDrag.sourceOf(g.entity, g.view), toPlayer, batch) then
             moved = moved + 1
         else
             failed = failed + 1
@@ -445,10 +473,11 @@ end
 --- Everything in the open surroundings container into the pockets and bags.
 function A.takeAll(view, player)
     local failed = 0
+    local views, batch = A.playerViews(), #view.layout.placed > 1 and {}
     for _, e in ipairs(view.layout.placed) do
         -- (a container being searched: only what has been found)
         if not e.ghost and not e.reserved and not A.isLocked(e) and not (KnoxSearch and KnoxSearch.isHidden(e.item)) then
-            if not moveInto(A.playerViews(), e, player, KnoxDrag.sourceOf(e, view), true) then failed = failed + 1 end
+            if not moveInto(views, e, player, KnoxDrag.sourceOf(e, view), true, batch) then failed = failed + 1 end
         end
     end
     if failed > 0 then say(player, "IGUI_Knox_NoRoom") end
@@ -460,9 +489,9 @@ end
 --- A tile's source is not drawn as a faded copy (no grid of it may be shown).
 --- @return number failed
 function A.moveTiles(tiles, views, player)
-    local failed = 0
+    local failed, batch = 0, #tiles > 1 and {}
     for _, e in ipairs(tiles) do
-        if not A.isLocked(e) and not moveInto(views, e, player, nil) then failed = failed + 1 end
+        if not A.isLocked(e) and not moveInto(views, e, player, nil, nil, batch) then failed = failed + 1 end
     end
     if failed > 0 then say(player, "IGUI_Knox_NoRoom") end
     for _, v in ipairs(A.allViews()) do v:markDirty() end
@@ -528,13 +557,13 @@ function A.grab(player, items, walk)
         return 0
     end
     if not walk(seen[1]) then return 0 end
-    local views = ownViews(player)
+    local views, batch = ownViews(player), #seen > 1 and {}
     local taken, failed = 0, 0
     for _, item in ipairs(seen) do
         -- (a key onto a key ring the character carries, as Shift+click puts it - a body
         -- searched from Viewpoint's panel put it into the backpack; the author 2026-11-08)
         local e = tileOf(item)
-        if toKeyRing(e, nil, player) or moveInto(views, e, player, nil, true) then taken = taken + 1 else failed = failed + 1 end
+        if toKeyRing(e, nil, player) or moveInto(views, e, player, nil, true, batch) then taken = taken + 1 else failed = failed + 1 end
     end
     if failed > 0 then say(player, "IGUI_Knox_NoRoom") end
     for _, v in ipairs(A.allViews()) do v:markDirty() end

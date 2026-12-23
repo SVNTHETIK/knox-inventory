@@ -24,6 +24,7 @@ say = realPrint
 
 Keyboard = setmetatable({}, {__index = function(t, k) return k end})
 function isKeyDown(k) return KEYS[k] == true end
+FOCUSED = true
 function isMouseButtonDown(b) return BUTTONS[b] == true end
 function getMouseX() return MX end
 function getMouseY() return MY end
@@ -38,7 +39,7 @@ function getSaveInfo(rel) return SAVEINFO[rel] end
 function getFullSaveDirectoryTable() return SAVES end
 function getTexture(p) return {path = p} end
 SOUND_SLIDER = 10
-function getCore() return {getScreenWidth = function() return 1920 end, getScreenHeight = function() return 1080 end,
+function getCore() return {getScreenWidth = function() return SCREEN_W or 1920 end, getScreenHeight = function() return SCREEN_H or 1080 end,
     getOptionSoundVolume = function() return SOUND_SLIDER end} end
 -- (the game's own, as it answers: KnoxMenuSceneBar wraps it)
 function getAllItemsForBodyLocation() return {"Base.Jacket_Black", "KnoxBite.JacketRolled", "Base.Vest"} end
@@ -77,7 +78,7 @@ local function event(name)
     Events[name] = e
 end
 for _, n in ipairs({"OnPreUIDraw", "OnPostUIDraw", "OnMainMenuEnter", "OnGameStart", "OnResolutionChange", "OnTick", "OnTickEvenPaused",
-    "EveryTenMinutes", "OnSave", "OnClothingUpdated", "OnPlayerDeath"}) do event(n) end
+    "OnKeyStartPressed", "EveryTenMinutes", "OnSave", "OnClothingUpdated", "OnPlayerDeath"}) do event(n) end
 function fire(name, ...)
     local e, copy = Events[name], {}
     for i, f in ipairs(e.list) do copy[i] = f end
@@ -199,7 +200,7 @@ ActiveMods = {getById = function() return {copyFrom = noop} end}
 
 -- the theme
 local function colorAny() return setmetatable({}, {__index = function() return {r = 1, g = 1, b = 1} end}) end
-KnoxTheme = {color = colorAny(), pad = 6, cell = 40, active = true, offInGame = function() end,
+KnoxTheme = {settings = {}, color = colorAny(), pad = 6, cell = 40, active = true, offInGame = function() end,
     on = function(n) return n == "menu" end, animOn = function() return ANIM_ON end, switch = function() return true end,
     choice = function() return "show" end,
     menuItemVisible = function() return true end,
@@ -208,6 +209,7 @@ KnoxTheme = {color = colorAny(), pad = 6, cell = 40, active = true, offInGame = 
     anim = function(t) if not ANIM_ON then return 1 end return t end,
     barLook = function(on) SKIN = on and "ice" or nil end, campLook = function() SKIN = "sand" end,
     measure = function() return 10 end, fontH = function() return 10 end, upper = function(s) return s end,
+    label = noop, wrap = function(s) return {s} end,
     text = noop, rect = noop, border = noop, tileFrame = noop, textCentre = noop, plate = noop, plateW = function() return 10 end}
 
 -- Knox's Java: what is not listed below answers nil
@@ -219,6 +221,12 @@ function knoxMenuCameraOff(j) CAMS[j] = nil end
 function knoxMenuInit() return true end
 function knoxMenuInfo(rel) return SNAPS[rel] end
 function knoxMenuDress(j, id, rel) return SNAPS[rel] ~= nil end
+function knoxMenuSantaReady() return true end
+function knoxMenuSanta(j, id, rel, green)
+    CALLS.santa = CALLS.santa or {}
+    CALLS.santa[id] = {rel = rel, green = green}
+    return SNAPS[rel] ~= nil
+end
 function knoxMenuDressUI(j, rel) return SNAPS[rel] ~= nil end
 function knoxMenuAnim() return true end
 function knoxMenuClothesReady() return true end
@@ -236,6 +244,8 @@ function knoxBarLoad() return BAR_LOADS end
 function knoxBarFailed() return BAR_FAILED end
 function knoxBarClothesLoaded() return true end
 function knoxBarDead() return true end
+function knoxWinterWatch() return -1 end
+function knoxWinterFocused() return FOCUSED end
 function knoxBarBegin() CALLS.begin = CALLS.begin + 1 end
 function knoxBarEnd() CALLS.finish = CALLS.finish + 1 end
 function knoxBarRest() CALLS.rest = CALLS.rest + 1 end

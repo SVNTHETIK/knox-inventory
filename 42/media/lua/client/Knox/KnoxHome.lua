@@ -33,12 +33,12 @@ local H = KnoxHome
 local T = KnoxTheme
 
 H.homes = H.homes or {}   -- item -> true: things with a place in a bag to go back to (knoxH)
-H.notOn = setmetatable({}, {__mode = "k"})   -- item -> the key of a bag found not on the character
+H.notOn = {}   -- item -> the key of a bag found not on the character
 H.CHECK_MS = 150          -- after an action, a hand or clothes: the game's own state settles first
 H.BUSY_MS = 250           -- the queue still busy: looked at again so often
 -- item -> true: put away out of both hands by a hotbar key (KnoxHotbarSwap) - it goes back
 -- to its bag at once, no transfer time (the author 2026-11-14)
-H.fast = H.fast or setmetatable({}, {__mode = "k"})
+H.fast = H.fast or {}
 
 local function on()
     return T.on("inventory") and T.switch("home")
@@ -50,7 +50,7 @@ end
 function H.trace(item, what)
     if not (KnoxTestBench and KnoxTestBench.devOn and KnoxTestBench.devOn()) then return end
     local md = item and item:getModData() or {}
-    local function pl(p) return p and (tostring(p.k) .. " " .. tostring(p.x) .. "," .. tostring(p.y)) or "-" end
+    local function pl(p) return type(p) == "table" and (tostring(p.k) .. " " .. tostring(p.x) .. "," .. tostring(p.y)) or "-" end
     print("[Knox] home: " .. tostring(item and item:getFullType()) .. " " .. what .. " | knox " .. pl(md.knox)
         .. " | knoxP " .. pl(md.knoxP) .. " | knoxH " .. pl(md.knoxH))
 end
@@ -70,7 +70,7 @@ end
 
 local function forget(item)
     if item:getModData().knoxH then H.trace(item, "forgotten") end
-    H.homes[item] = nil
+    H.homes[item], H.fast[item], H.notOn[item] = nil, nil, nil
     local md = item:getModData()
     if md.knoxH then
         md.knoxH = nil
@@ -81,7 +81,7 @@ local function forget(item)
     -- a place of its own.)
     local p = md.knox
     local c = item:getContainer()
-    if p and p.k ~= "p" and c and pockets(c) then
+    if p and (not KnoxGrid.validPlace(p) or p.k ~= "p") and c and pockets(c) then
         md.knox = nil
         tell(item, "knox")
     end
@@ -144,6 +144,8 @@ local tick   -- (below: it removes itself)
 --- Look at the things to go back within `ms`.
 function H.poke(ms)
     if not on() then
+        for it in pairs(H.fast) do H.fast[it] = nil end
+        for it in pairs(H.notOn) do H.notOn[it] = nil end
         -- switched off: no place is kept, nothing goes back later by surprise
         for it in pairs(H.homes) do forget(it) end
         return
@@ -164,9 +166,10 @@ end
 function H.note(item, player)
     local md = item:getModData()
     local p = md.knox
-    if not p or md.knoxP or md.knoxH or type(p.k) ~= "string" or string.sub(p.k, 1, 1) ~= "i" then
+    if not KnoxGrid.validPlace(p) then return end
+    if md.knoxP or md.knoxH or string.sub(p.k, 1, 1) ~= "i" then
         -- (only a thing from a bag kept back by a wanted place: the pockets' own are asked often)
-        if not md.knoxH and md.knoxP and p and type(p.k) == "string" and string.sub(p.k, 1, 1) == "i" then
+        if not md.knoxH and md.knoxP and string.sub(p.k, 1, 1) == "i" then
             H.trace(item, "not noted, a wanted place")
         end
         return
@@ -193,6 +196,7 @@ local function scan(player)
     for i = 0, items:size() - 1 do
         local it = items:get(i)
         local md = it:getModData()
+        if md.knoxH and not KnoxGrid.validPlace(md.knoxH) then forget(it) end
         if md.knoxH then
             H.homes[it] = true
         elseif md.knox and not md.knoxP then
@@ -218,7 +222,7 @@ function H.heldIn(L, player)
             local md = it:getModData()
             local p = md.knox
             -- (not one going back to a bag: its place waits there, not here)
-            if p and p.k == "p" and not md.knoxH and inHand(it, player) and not wearable(it) then
+            if KnoxGrid.validPlace(p) and p.k == "p" and not md.knoxH and inHand(it, player) and not wearable(it) then
                 local w, h = KnoxFootprint.get(it)
                 out = out or {}
                 table.insert(out, {item = it, x = p.x, y = p.y, r = p.r == 1 and 1 or 0, w = w, h = h})
@@ -234,7 +238,7 @@ function H.heldIn(L, player)
     end
     for it in pairs(H.homes) do
         local hp = it:getModData().knoxH
-        if hp and hp.k == L.key and it:getContainer() == inv and not wornOrHung(it, player) and not wearable(it) then
+        if KnoxGrid.validPlace(hp) and hp.k == L.key and it:getContainer() == inv and not wornOrHung(it, player) and not wearable(it) then
             local w, h = KnoxFootprint.get(it)
             out = out or {}
             table.insert(out, {item = it, x = hp.x, y = hp.y, r = hp.r == 1 and 1 or 0, w = w, h = h})
@@ -332,23 +336,34 @@ local function check(player)
         end
         return false
     end
+    -- Kahlua does not collect weak keys. Only keep misses while the
+    -- item is still in these pockets, and speed hints until this action
+    -- chain is over. Consumed items may never have had a home (2026-12-13).
+    for it in pairs(H.notOn) do
+        if it:getContainer() ~= inv then H.notOn[it] = nil end
+    end
     scan(player)
+    for it in pairs(H.fast) do
+        if not H.homes[it] then H.fast[it] = nil end
+    end
     local groups, order = nil, nil
     for it in pairs(H.homes) do
         local hp = it:getModData().knoxH
         local c = it:getContainer()
         local bag = c and c ~= inv and c:getContainingItem() or nil
-        if hp and bag and "i" .. tostring(bag:getID()) == hp.k then
+        if not KnoxGrid.validPlace(hp) then
+            forget(it)
+        elseif bag and "i" .. tostring(bag:getID()) == hp.k then
             -- put back into its bag by the game itself (after eating or drinking part of it):
             -- the bag's grid puts it home, or as near as it can (KnoxGrid.build - readPlace)
             H.trace(it, "back by the game")
             KnoxGrid.build(c, player)
             H.homes[it] = nil
             markViews()
-        elseif not hp or c ~= inv then
+        elseif c ~= inv then
             -- put elsewhere, used up, dropped: nothing to go back
             forget(it)
-        elseif not wornOrHung(it, player) and not inHand(it, player) and not KnoxGrid.pending[it] then
+        elseif not wornOrHung(it, player) and not inHand(it, player) and not KnoxGrid.pendingOf(it) then
             groups = groups or {}
             order = order or {}
             local gk = hp.k .. "|" .. tostring(hp.x) .. "|" .. tostring(hp.y) .. "|" .. it:getFullType()
@@ -426,7 +441,7 @@ T.offInGame(Events.OnClothingUpdated, onEquip, "inventory")
 -- (a new game or a load: the pockets are looked at anew)
 Events.OnGameStart.Add(function()
     H.homes = {}
-    H.notOn = setmetatable({}, {__mode = "k"})
+    H.notOn, H.fast = {}, {}
     scanned = {}
     H.poke(1000)
 end)

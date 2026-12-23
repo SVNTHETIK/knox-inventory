@@ -5,7 +5,7 @@
 // of it but what the three openings show. Its place from its number: no buffers.
 
 out float vAlpha;
-out vec2 vAt;
+centroid out vec2 vAt;
 out float vPale;
 
 uniform mat4 uViewProj;
@@ -44,6 +44,8 @@ void main()
 	float px = (0.009 + 0.016 * h.x) * U * uProjY * uScreen.y * 0.5 / max(b.w, 0.01);
 	float width = max(px, 1.1 * uPixel);
 	vAlpha = uAlpha * min(1.0, px / (1.1 * uPixel) + 0.35) * exp((p.z + 8.0) / 6.0);
+	// 13 Dec, author. At the threshold the eye can be inside the first row.
+	vAlpha *= smoothstep(0.34, 1.20, min(a.w, b.w));
 	vec2 sa = a.xy / a.w * uScreen * 0.5, sb = b.xy / b.w * uScreen * 0.5;
 	vec2 d = sb - sa;
 	float len = length(d);

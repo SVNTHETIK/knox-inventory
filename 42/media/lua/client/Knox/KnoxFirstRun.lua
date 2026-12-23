@@ -975,6 +975,7 @@ function F.close(finished)
     F.instance = nil
     if o then
         o:removeFromUIManager()
+        P.releaseWindow(o)
         if T.on("menu") and KnoxMenuScene and (not finished or not KnoxFirstRunBye or not KnoxFirstRunBye.instance) then
             -- (closed some other way: the menu's items back now; the skin the place's)
             KnoxMenuScene.uiHidden = false
@@ -1105,6 +1106,7 @@ end)
 function F.knoxHotReload()
     if F.instance then
         F.instance:removeFromUIManager()
+        P.releaseWindow(F.instance)
         F.instance = nil
         show()
     end

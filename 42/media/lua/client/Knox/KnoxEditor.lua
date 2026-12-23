@@ -23,7 +23,7 @@ require "Knox/KnoxTheme"
 require "Knox/KnoxWindowDrag"
 require "Knox/KnoxEditorData"
 
-KnoxEditor = ISPanel:derive("KnoxEditor")
+KnoxEditor = KnoxEditor or ISPanel:derive("KnoxEditor")
 local E = KnoxEditor
 local T = KnoxTheme
 local D = KnoxEditorData
@@ -1759,8 +1759,8 @@ function E:build()
     rect(0, 0, W, L.headerH, T.color.header)
     rect(0, L.headerH, W, 1, T.color.border)
     label(T.fit(T.upper(tx("Title")), T.fontCaps, W - L.headerH - pad * 2), pad * 2, 0, 0, L.headerH, T.color.bright, T.fontCaps)
-    if self.profileError then
-        local msg = tx("ProfileFailed")
+    if self.profileError or (self.devOn and (self.defaultsError or E.pendingDefaults or E.draftConflict)) then
+        local msg = self.profileError and tx("ProfileFailed") or tx((self.defaultsError or E.draftConflict) and "DefaultsFailed" or "DefaultsPending")
         local left = pad * 4 + textW(T.fontCaps, T.upper(tx("Title")))
         label(T.fit(msg, T.fontText, W - left - L.headerH - pad), left, 0, 0, L.headerH, T.color.warn, T.fontText)
     end
@@ -2170,8 +2170,14 @@ end
 function E:save()
     -- (a name being typed is the preset's)
     if self.renaming then self:commitRename() end
-    if self.layer == "mod" or (self.defaultsP and self.savedDefaults and itemsDiff(self.defaultsP.items, self.savedDefaults) > 0) then
-        self:saveDefaults()
+    if self.defaultsP and self.savedDefaults and itemsDiff(self.defaultsP.items, self.savedDefaults) > 0 then
+        local ok, saved = pcall(self.saveDefaults, self)
+        if not ok or not saved then
+            self.defaultsError = true
+            self:build()
+            return
+        end
+        self.defaultsError = nil
     end
     if self.server then
         local files = {}
@@ -2196,21 +2202,93 @@ function E:save()
     self:build()
 end
 
---- The mod's own defaults (dev mode): media/knox/item_defaults.txt in the mod's folder.
-function E:saveDefaults()
-    local p = self.defaultsP
+-- B42.23 dropped getModFileWriter. Until the running DEV session loads
+-- Java 188, keep a verified draft together with its original base. Never
+-- replay a stale draft over a different release (author, 2026-12-14).
+local DRAFT = "knox_dev_item_defaults.txt"
+local function defaultText(items)
     local lines = {"# Knox Inventory: the mod's own item defaults (written by the item editor in dev mode).",
                    "# The lowest layer: presets and knox_overrides.txt go over them."}
-    for _, ft in ipairs(P.sortedKeys(p.items)) do
-        local rest = P.restOf(p.items[ft])
+    for _, ft in ipairs(P.sortedKeys(items)) do
+        local rest = P.restOf(items[ft])
         if rest ~= "" then lines[#lines + 1] = ft .. " = " .. rest end
     end
-    local w = getModFileWriter and getModFileWriter(T.MOD_ID, F.DEFAULTS_FILE, true, false)
-    if w then
+    return lines
+end
+
+local function writeDefaults(lines, items)
+    if knoxWriteItemDefaults then
+        if not knoxWriteItemDefaults(table.concat(lines, "\r\n") .. "\r\n") then return false end
+    elseif getModFileWriter then
+        local w = getModFileWriter(T.MOD_ID, F.DEFAULTS_FILE, true, false)
+        if not w then return false end
         for _, l in ipairs(lines) do w:write(l .. "\r\n") end
         w:close()
+    else
+        return false
     end
+    local before, old = F.baseOverrides, F.defaultLines
     F.loadDefaults()
+    if itemsDiff(items, F.baseOverrides) ~= 0 then
+        F.baseOverrides, F.defaultLines = before, old
+        return false
+    end
+    return true
+end
+
+function E:saveDefaults()
+    local items = self.defaultsP.items
+    local lines = defaultText(items)
+    if E.draftConflict then return false end
+    if knoxWriteItemDefaults or getModFileWriter then
+        if not writeDefaults(lines, items) then return false end
+        if E.pendingDefaults then P.writeLines(DRAFT, {}) end
+        E.pendingDefaults = nil
+    else
+        local original = E.pendingDefaults or defaultText(F.baseOverrides)
+        local file = {"# Knox DEV defaults v1"}
+        for _, l in ipairs(original) do file[#file + 1] = l end
+        file[#file + 1] = "# EDITED"
+        for _, l in ipairs(lines) do file[#file + 1] = l end
+        file[#file + 1] = "# END"
+        if not P.writeLines(DRAFT, file) or table.concat(P.readLines(DRAFT) or {}, "\n") ~= table.concat(file, "\n") then
+            return false
+        end
+        E.pendingDefaults = original
+        F.baseOverrides, F.defaultLines = copyItems(items), lines
+    end
+    D.forgetAll()
+    if self.server then P.apply() end
+    return true
+end
+
+local function restoreDefaults()
+    if T.MOD_ID ~= "KnoxInventory" or not KnoxStorage.available() or not P.readLines("knox_dev.txt") then return end
+    local file = P.readLines(DRAFT)
+    if not file or file[1] ~= "# Knox DEV defaults v1" or file[#file] ~= "# END" then return end
+    local base, edited = {}, {}
+    local dest = base
+    for i = 2, #file - 1 do
+        if file[i] == "# EDITED" then dest = edited else dest[#dest + 1] = file[i] end
+    end
+    if #edited < 2 or #base < 2 then return end
+    local p = P.parse(edited)
+    if #p.bad > 0 then return end
+    if itemsDiff(F.baseOverrides, p.items) == 0 then
+        P.writeLines(DRAFT, {})
+        return
+    end
+    if table.concat(defaultText(F.baseOverrides), "\n") ~= table.concat(base, "\n") then
+        E.draftConflict = true
+        print("[Knox] Defaults changed on disk. DEV draft kept in " .. DRAFT)
+        return
+    end
+    if writeDefaults(defaultText(p.items), p.items) then
+        P.writeLines(DRAFT, {})
+    else
+        E.pendingDefaults = base
+        F.baseOverrides, F.defaultLines = p.items, edited
+    end
     D.forgetAll()
     P.apply()
 end
@@ -2345,7 +2423,31 @@ if KnoxNet then KnoxNet.onPresets = E.onServerPresets end
 -- The grids on the screen follow presets put in effect
 P.onApplied = function()
     if KnoxScreen and KnoxScreen.instance and KnoxScreen.instance.markAllDirty then KnoxScreen.instance:markAllDirty() end
+    if KnoxActions and KnoxActions.windowViews then
+        for _, v in ipairs(KnoxActions.windowViews()) do v:markDirty() end
+    end
 end
+
+-- Keep the open editor and any edits that the old writer reported as saved.
+function E.knoxHotReload()
+    local previous = F.baseOverrides
+    if not E.pendingDefaults then F.loadDefaults() end
+    D.forgetAll()
+    P.apply()
+    local w = E.instance
+    if w then
+        if w.defaultsP then
+            local current = w.defaultsP.items
+            for ft, value in pairs(F.baseOverrides) do
+                if not current[ft] and not previous[ft] then current[ft] = value end
+            end
+            D.count(w.defaultsP)
+            w.savedDefaults = copyItems(F.baseOverrides)
+        end
+        w:build()
+    end
+end
+if not E.pendingDefaults then restoreDefaults() end
 
 -- "Item editor" on an item's menu
 local function onFillMenu(playerNum, context, items)

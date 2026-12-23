@@ -304,6 +304,8 @@ end
 
 --- Set it as the game's dialog does, and close.
 function KnoxAlarmWindow:apply()
+    -- A key release may come after the item was removed (audit, 2026-12-13).
+    if self.foldMs or not self:validate() then return end
     local a = self.alarm
     a:setAlarmSet(self.on)
     a:setHour(self.hour)
@@ -354,9 +356,13 @@ if P and P.onSetAlarm and not P.knoxAlarmHooked then
             return original(alarm, player)
         end
         local playerObj = getSpecificPlayer(player)
-        -- (carried off somewhere: into the main inventory first, as the game does)
-        if not alarm:getWorldItem() and (alarm:getContainer() ~= playerObj:getInventory()) then
-            local action = ISInventoryTransferUtil.newInventoryTransferAction(playerObj, alarm, alarm:getContainer(), playerObj:getInventory())
+        -- A queued callback can outlive the alarm or its owner (audit, 2026-12-13).
+        if not playerObj or playerObj:isDead() or not alarm then return end
+        local source = alarm:getContainer()
+        if not alarm:getWorldItem() and source ~= playerObj:getInventory() then
+            if not source then return end
+            local action = ISInventoryTransferUtil.newInventoryTransferAction(playerObj, alarm, source, playerObj:getInventory())
+            if not action then return end
             action:setOnComplete(P.onSetAlarm, alarm, player)
             ISTimedActionQueue.add(action)
             return

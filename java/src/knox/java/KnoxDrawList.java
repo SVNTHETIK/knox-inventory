@@ -209,6 +209,26 @@ public class KnoxDrawList {
 
     // Lua -------------------------------------------------------------------------------
 
+    /** Lists outlive a screen. Drop even the tail of an earlier, longer recording
+     * and any unfinished recording on the error path. Reuse the buffers on reopen
+     * (inventory audit, 2026-12-13). */
+    @LuaMethod(name = "knoxListClear", global = true)
+    public static void knoxListClear() {
+        rec = null;
+        counting = false;
+        skip = 0;
+        for (KnoxDrawList l : LISTS) {
+            if (l == null) continue;
+            l.owner = null;
+            l.parent = null;
+            l.ready = false;
+            l.n = 0;
+            java.util.Arrays.fill(l.ui, null);
+            java.util.Arrays.fill(l.obj, null);
+            java.util.Arrays.fill(l.obj2, null);
+        }
+    }
+
     /** Start writing list `id` of window `owner` (what is drawn now is written down). */
     @LuaMethod(name = "knoxListBegin", global = true)
     public static void knoxListBegin(UIElement owner, double id) {

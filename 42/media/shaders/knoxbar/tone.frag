@@ -31,13 +31,15 @@ void main()
 {
 	ivec2 at = ivec2(gl_FragCoord.xy);
 	vec3 sum = vec3(0.0);
+	float ao = texture(uAo, vUv).r;
 	for (int i = 0; i < uSamples; i++)
 	{
 		vec4 h = texelFetch(uHdr, at, i);
 		// (the heroes in their picture colours as they came; in the room's air all the same - stage 4)
 		vec3 c = h.a > 0.5 ? h.rgb : picture(h.rgb);
 		float d = texelFetch(uDepth, at, i).r;
-		if (d < 1.0)
+		bool yard = h.a >= 0.125 && h.a <= 0.5;
+		if (d < 1.0 && !yard)
 		{
 			float z = 2.0 * uNear * uFar / (uFar + uNear - (d * 2.0 - 1.0) * (uFar - uNear));
 			// (the dead out beyond the wall, the game's models: a little lost in the white of the
@@ -54,10 +56,10 @@ void main()
 			if (outside > 11.0) c = mix(c, vec3(0.75, 0.80, 0.82), 1.0 - 0.9 * exp(-(outside - 12.2) / 14.0));
 			else c = mix(c, vec3(0.051, 0.090, 0.110), 1.0 - exp(-0.002025 * z * z));
 		}
-		sum += c;
+		// Dark crevices belong under the porch, not between distant trees in whiteout.
+		sum += c * (d >= 1.0 ? 1.0 : yard ? mix(ao, 1.0, smoothstep(0.95, 0.989, d)) : ao);
 	}
 	vec3 col = sum / float(uSamples);
-	col *= texture(uAo, vUv).r;
 	// (over the pale sky the air only lifts it, never burns it out)
 	vec3 air = texture(uAir, vUv).rgb;
 	col += air * (1.0 - clamp(col, 0.0, 1.0));

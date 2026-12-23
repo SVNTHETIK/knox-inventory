@@ -92,7 +92,7 @@ local PROPS = {
     -- itself: {x, z, size along it, size across, its yaw}
     {shadows = {{0.0, -2.78, 2.3, 0.8, 5}, {-2.48, -0.72, 1.9, 0.75, 68}, {2.48, -0.67, 1.9, 0.75, -64},
         {-0.94, -0.88, 0.75, 0.7, 0}, {0.99, 0.21, 0.6, 0.55, 0}, {-3.7, -3.25, 2.0, 1.5, 0},
-        {0.57, 1.34, 0.85, 0.6, 25}, {-0.75, -5.72, 0.9, 0.85, 0}}},
+        {0.57, 1.34, 0.85, 0.6, 25}, {-0.75, -5.72, 0.9, 0.85, 0}, {-0.54, -1.84, 0.39, 0.39, 0}}},
     -- (far things are lit by the night and the moon only; `shade` sets how dark they are as a whole)
     {id = "km_tower", model = "KnoxMenu.Tower", x = -3.7, z = -18.0, yaw = 24, s = 0.63, shade = 1.3},
     {trees = true},
@@ -172,16 +172,14 @@ local PROPS = {
     {id = "km_bottle1", item = "WaterBottleFull", x = -2.05, z = 0.5, yaw = 80, lit = 0.4, near = 0.3},
     {id = "km_bottle2", item = "WaterBottleFull", x = 2.15, z = 0.6, yaw = 300, lit = 0.4, near = 0.3},
     {id = "km_firewood", item = "FirewoodBundle", x = 0.55, z = 1.3, yaw = 25, lit = 0.4, near = 0.4},
+    -- Leave the radio dial clear and the battery visible beside the plush.
+    {id = "km_raccoon", model = "KnoxMenu.Raccoon", x = -1.13, y = 0.006, z = -0.64, yaw = -6, s = 0.82, lit = 0.42, shade = 1.2},
     -- a radio on the ground: the menu's music can come from it (KnoxMenuMusic, its dial lit: drawFx)
     -- (by the fire where the pot stood, its front to the camera - the author, 2026-10-15;
     -- at first on the ground at the front, turned aside: yaw 160 left of it looked
     -- turned a little, the camera is almost straight ahead of this place)
     {id = "km_radio", item = "RadioRed_Ground", x = -0.9, z = -0.85, yaw = 180, lit = 0.42, near = 0.35},
-    -- by the radio, as if it was just mended: a screwdriver in front of it, a
-    -- spare battery at its side (the author asked for the screwdriver and one
-    -- more thing that belongs there, 2026-10-16)
-    {id = "km_screwdriver", item = "Screwdriver_Red", weapon = true, x = -0.78, z = -0.55, yaw = 75, lit = 0.4, near = 0.3},
-    {id = "km_battery", model = "KnoxMenu.Battery", world = true, x = -1.26, z = -0.98, yaw = 35, lit = 0.4, near = 0.3},
+    {id = "km_battery", model = "KnoxMenu.Battery", world = true, x = -1.36, z = -0.98, yaw = 35, lit = 0.4, near = 0.3},
 }
 -- where the radio is (its dial glows, its card comes up), in the scene's own units
 local RADIO_DIAL = {x = -0.9, y = 0.1, z = -0.85}
@@ -406,6 +404,23 @@ function M:yawOf(face)
     return self.cfg.yawOffset + self.cfg.yawSign * face
 end
 
+-- 23 Dec, author. The saved wardrobe still supplies the portrait and bag.
+-- Reuse the same colour when a late XML load requires dressing a second time.
+local function clothesReady(c)
+    local ready = knoxMenuClothesReady(c.save.rel)
+    if c.santaGreen ~= nil and knoxMenuSantaReady then
+        return knoxMenuSantaReady(c.santaGreen) and ready
+    end
+    return ready
+end
+
+local function dressHero(j, c)
+    if c.santaGreen ~= nil and knoxMenuSanta then
+        return knoxMenuSanta(j, c.id, c.save.rel, c.santaGreen)
+    end
+    return knoxMenuDress(j, c.id, c.save.rel, c.zombie == true)
+end
+
 function M:addCharacter(c)
     local j = self.scene.javaObject
     local ok = pcall(function()
@@ -419,8 +434,8 @@ function M:addCharacter(c)
     if c.hand and knoxBarHand then knoxBarHand(j, c.id, c.hand) end
     -- (were the hero's clothes loaded before the hero was dressed? If not, it is
     -- dressed anew once they are: see M:watchPose)
-    if knoxMenuClothesReady and knoxMenuClothesReady(c.save.rel) then c.clothesOk = true else c.clothesLate = true end
-    c.dressed = knoxMenuDress(j, c.id, c.save.rel, c.zombie == true)
+    if knoxMenuClothesReady and clothesReady(c) then c.clothesOk = true else c.clothesLate = true end
+    c.dressed = dressHero(j, c)
     c.yaw = self:yawOf(c.face)
     self:place(c)
     c.dist = math.sqrt(c.x * c.x + c.z * c.z)
@@ -933,7 +948,7 @@ function M:watchPose(o, t)
     -- character (and the portrait) built anew, and only then look at the pose.
     if o.dressed and not o.clothesOk and knoxMenuClothesReady then
         o.clothesAsked = o.clothesAsked or t
-        if not knoxMenuClothesReady(o.save.rel) then
+        if not clothesReady(o) then
             if t - o.clothesAsked < CLOTHES_GIVE_UP then
                 o.clothesLate = true
                 return
@@ -943,7 +958,7 @@ function M:watchPose(o, t)
             if not o.swapped and knoxMenuClothesSubstitute and knoxMenuClothesSubstitute(o.save.rel) > 0 then
                 o.swapped = true
                 knoxMenuAnim(j, o.id, o.anim)
-                knoxMenuDress(j, o.id, o.save.rel, o.zombie == true)
+                dressHero(j, o)
                 if o.portrait then knoxMenuDressUI(o.portrait.javaObject, o.save.rel, o.zombie == true) end
                 o.clothesAsked = t
                 o.clothesLate = true
@@ -953,6 +968,7 @@ function M:watchPose(o, t)
         o.clothesOk = true
         o.clothesAt = t
         if o.clothesLate then
+            if o.santaGreen ~= nil then dressHero(j, o) end
             knoxMenuRefreshClothes(j, o.id)
             if o.portrait then knoxMenuRefreshClothesUI(o.portrait.javaObject) end
             o.posedAt = nil
@@ -1413,7 +1429,7 @@ function M:updateCamera(t, dt)
     -- comes back to the view the mouse has, nothing left to catch up as the mouse is given back - the
     -- author, 2026-11-03: it came back a little to the left, then moved on; stopped where it was,
     -- half way to the mouse, it went on after)
-    if self.lookHeld and not still then
+    if (self.lookHeld or self.watching) and not still then
         if not self.heldLook then self.heldLook, self.heldX, self.heldY = true, wantX, wantY end
         wantX, wantY = self.heldX, self.heldY
     else
@@ -1498,13 +1514,31 @@ function M:stopSounds()
 end
 -- Screen ----------------------------------------------------------------------
 
---- The radio on the screen: {x, y, w, h} (a little bigger than the set itself:
---- easy to find with the mouse).
+--- Keep the original bounds for the card and glow. Only the case and the
+--- antenna open the card in camp (author, 2026-12-13).
 function M:radioRect()
+    local r = self.campRadioBox
+    if not r then
+        r = {body = {}, antenna = {}}
+        self.campRadioBox = r
+    end
     local bx, by = self:toScreen(RADIO_DIAL.x, 0, RADIO_DIAL.z)
     local _, ty = self:toScreen(RADIO_DIAL.x, 0.3, RADIO_DIAL.z)
     local ppu = math.abs(by - ty) / 0.3
-    return {bx - 0.3 * ppu, by - 0.36 * ppu, 0.6 * ppu, 0.44 * ppu}
+    r[1], r[2], r[3], r[4] = bx - 0.3 * ppu, by - 0.36 * ppu, 0.6 * ppu, 0.44 * ppu
+    -- RadioRed_Ground: 0.264 wide, 0.173 tall, plus the visible depth of the lid.
+    local body, antenna = r.body, r.antenna
+    body[1], body[2] = bx - 0.137 * ppu, by - 0.184 * ppu
+    body[3], body[4] = 0.274 * ppu, 0.195 * ppu
+    local half = math.max(3, 0.01 * ppu)
+    antenna[1], antenna[2] = bx + 0.101 * ppu - half, by - 0.296 * ppu
+    antenna[3], antenna[4] = 2 * half, 0.116 * ppu
+    return r
+end
+
+local function radioHit(r, mx, my)
+    if not r.body then return T.inRect(mx, my, r) end   -- the bar has its own rectangle
+    return T.inRect(mx, my, r.body) or T.inRect(mx, my, r.antenna)
 end
 
 function M:toScreen(x, y, z)
@@ -2105,6 +2139,45 @@ end
 --- walks off (the author's wish, 2026-10-15), and comes back if he comes back.
 --- H puts it away the same way, quicker (see menuElements), and so does the narrator's look at his
 --- arm while it lasts (uiAway; the author, 2026-11-04).
+-- 23 Dec, author. Independent of per-item display preferences and H.
+-- Leave UI visibility and capture alone, so movement can wake even the gear.
+local function wakeMenu(key)
+    -- G controls the garland without disturbing the current idle fade.
+    if Keyboard.KEY_G and key == Keyboard.KEY_G then return end
+    local scene = KnoxMenuScene.instance
+    if scene then scene.idleSeconds = 0 end
+end
+Events.OnKeyStartPressed.Add(wakeMenu)
+T.offInGame(Events.OnKeyStartPressed, wakeMenu)
+
+local function idleOpacity(self, dt)
+    local main = MainScreen.instance
+    local x, y = getMouseX(), getMouseY()
+    local still = self.idleX == x and self.idleY == y
+    self.idleX, self.idleY = x, y
+    if not still or self.mode ~= "idle" or self.switchK or self.uiAway or self.uiOff
+        or KnoxMenuScene.uiHidden or self.ctxMenu or self.tuning or self.walking
+        or not main or main.inGame or not main.bottomPanel or not main:getIsVisible()
+        or not main.bottomPanel:getIsVisible() or main.joyfocus or self.padActive
+        or (KnoxFirstRun and KnoxFirstRun.busy and KnoxFirstRun.busy())
+        or (KnoxMenuNewsReader and KnoxMenuNewsReader.instance)
+        or (KnoxSettings and KnoxSettings.instance) or (KnoxEditor and KnoxEditor.instance)
+        or (KnoxTestBench and KnoxTestBench.instance) or (KnoxMenuKeep and KnoxMenuKeep.drag)
+        or isMouseButtonDown(0) or isMouseButtonDown(1) then
+        self.idleSeconds = 0
+    else
+        self.idleSeconds = (self.idleSeconds or 0) + dt
+    end
+    self.padActive = nil
+    local a = self.restAlpha or 1
+    if self.uiOff or self.uiAway or KnoxMenuScene.uiHidden or (KnoxMenuNewsReader and KnoxMenuNewsReader.instance)
+        or (KnoxSettings and KnoxSettings.instance) then a = 1 end
+    if self.idleSeconds >= 5 then a = math.max(0, a - dt / 1.2)
+    else a = math.min(1, a + dt / 0.25) end
+    self.restAlpha = a
+    return a
+end
+
 function M:updateMenuFade(dt)
     if not knoxMenuUiAlpha then return end
     local going = self.mode == "leaving" or self.mode == "launched"
@@ -2117,6 +2190,7 @@ function M:updateMenuFade(dt)
     elseif k > want then k = math.max(want, k - dt / (fast and not going and UI_HIDE_FADE or 1.5))
     elseif k < want then k = math.min(want, k + dt / (fast and UI_HIDE_FADE or 0.6)) end
     self.menuK = k
+    local rest = idleOpacity(self, dt)
     -- (gone dark: hidden for real, and the cards over the scene drawn as they are; back, or a
     -- hero leaving: shown again, still dark, to fade in or to go with the save)
     if hide and k <= 0 and not self.uiOff then self:menuElements(false) end
@@ -2138,6 +2212,7 @@ function M:updateMenuFade(dt)
             self.wmHover = nil
             if not self.uiOff and mode == "show" then opacity = 1 end
         end
+        opacity = opacity * rest * rest * (3 - 2 * rest)
         if opacity ~= self.wmOpacity then
             self.wmOpacity = opacity
             knoxMenuWatermarkOpacity(opacity)
@@ -2154,6 +2229,7 @@ function M:updateMenuFade(dt)
         self.menuFaded = false
         return
     end
+    k = math.min(k, rest)
     if k < 1 or self.menuFaded then
         knoxMenuUiAlpha(k * k * (3 - 2 * k))   -- (eased)
         self.menuFaded = k < 1
@@ -2257,7 +2333,7 @@ function M:updateSwitch(dt)
         end
         return
     end
-    if not press or not KnoxMenuPlace or not KnoxMenuBar or KnoxMenuScene.barFailed
+    if self.watching or self.inspecting or not press or not KnoxMenuPlace or not KnoxMenuBar or KnoxMenuScene.barFailed
         or self.mode ~= "idle" or self.ctxMenu or self.tuning or self.walking then return end
     -- (Alt+Tab leaves the game; Shift+Tab, Ctrl+Tab are not this key)
     if isKeyDown(Keyboard.KEY_LMENU) or isKeyDown(Keyboard.KEY_RMENU) or isKeyDown(Keyboard.KEY_LSHIFT)
@@ -2425,9 +2501,9 @@ function M:frame()
         local idle = not logo and self.mode == "idle" and self.frames > 3 and not self.tuning and not self.uiAway and self:campShown()
         -- (a keepsake being carried: the radio keeps quiet, it must not get in the way)
         local carrying = KnoxMenuKeep ~= nil and KnoxMenuKeep.drag ~= nil
-        if idle and not carrying then
+        if idle and not carrying and not self.plushHover then
             local r = self:radioRect()
-            self.radioHover = not hover and self:menuIdle() and T.inRect(getMouseX(), getMouseY(), r)
+            self.radioHover = not hover and self:menuIdle() and radioHit(r, getMouseX(), getMouseY())
             KnoxRadioCard.track(r, self.radioHover, self.width)
         else
             KnoxRadioCard.hide()
@@ -2502,7 +2578,7 @@ function M:frame()
         clicked, rclicked = false, false
     end
     -- (the bar's garland: B:pressSwitch)
-    if self.pressSwitch and self:pressSwitch(clicked) then clicked = false end
+    if self.pressSwitch and self:pressSwitch(clicked, rclicked) then clicked, rclicked = false, false end
     if self.ctxMenu then
         -- a hero's menu is open (right click): the clicks are its own
         if self.mode ~= "idle" or self.newsHold or not self:menuIdle() then
@@ -3082,7 +3158,7 @@ end
 -- The scene is laid out blind; this moves things in the running game.
 -- F9 on/off, [ ] pick an object, arrows = X and Z, PageUp/PageDown = Y,
 -- Q E = turn, - = scale, Shift = faster, F10 = write everything to
--- Zomboid/Lua/knox_menu_layout.txt.
+-- knox_menu_layout.txt.
 
 local function held(key)
     return key ~= nil and isKeyDown(key) == true
@@ -3268,7 +3344,8 @@ function M:retire()
     if self.fader then self.fader:removeFromUIManager() end
     if self.scene and self.scene.javaObject then knoxMenuCameraOff(self.scene.javaObject) end
     if self.frameLoaded ~= nil then
-        if knoxBarStop then knoxBarStop() end
+        if knoxWinterTab then knoxWinterTab()
+        elseif knoxBarStop then knoxBarStop() end
         -- (and the narrator's look: the Java part kept him and the hook on - overhaul, 2026-11-04)
         if self.eyes and knoxBiteStop then knoxBiteStop() end
     else
@@ -3330,7 +3407,21 @@ function KnoxMenuScene.destroy(intoGame)
     self:removeFromUIManager()
 end
 
+-- Author, 2026-12-21. Apply can restore ZombieBuddy's own alpha without
+-- changing menu.zb. Have the next menu frame write even an unchanged value.
+local function watchOptions()
+    if not MainOptions or not MainOptions.apply or MainOptions.knoxWatchWatermark then return end
+    local apply = MainOptions.apply
+    function MainOptions:apply(...)
+        local scene = KnoxMenuScene.instance
+        if scene then scene.wmOpacity, scene.wmOff = nil, nil end
+        return apply(self, ...)
+    end
+    MainOptions.knoxWatchWatermark = true
+end
+
 function KnoxMenuScene.create()
+    watchOptions()
     KnoxMenuScene.destroy()
     -- (the menu's elements H hid under the scene before, if any: kept hidden under the next one,
     -- or shown if none comes)
@@ -3436,7 +3527,10 @@ function KnoxMenuScene.createScene(hid)
     end
 end
 
-Events.OnMainMenuEnter.Add(KnoxMenuScene.create)
+Events.OnMainMenuEnter.Add(function()
+    KnoxMenuScene.barColours = nil
+    KnoxMenuScene.create()
+end)
 Events.OnGameStart.Add(function() KnoxMenuScene.destroy(true) end)
 -- (and before the menu is entered at all: the game starts its menu ambience
 -- with the menu music, while its logos are still on)
@@ -3444,7 +3538,10 @@ if T.on("menu") and knoxMenuMuteAmbience and not (MainScreen.instance and MainSc
     pcall(knoxMenuMuteAmbience, true)
 end
 Events.OnResolutionChange.Add(function()
-    if KnoxMenuScene.instance and KnoxMenuScene.instance.mode == "idle" then KnoxMenuScene.create() end
+    local scene = KnoxMenuScene.instance
+    if not scene or scene.mode ~= "idle" then return end
+    if scene.resizeBar and not KnoxMenuScene.swipe and scene:resizeBar() then return end
+    KnoxMenuScene.create()
 end)
 
 -- A save deleted in the game's Load screen: its hero leaves the fire at once (D,
@@ -3560,7 +3657,26 @@ end
 -- last one written alive (knoxMenuSnapshot). Into the game too: a new character gets its clothes
 -- and starting bag around the start (a player's report, 2026-10-16).
 Events.OnGameStart.Add(snapshot)
-Events.OnSave.Add(snapshot)
+-- 18 Dec, author. Keep the last solo world's time separate from settings
+-- presets and from the more frequent wardrobe snapshots.
+local function saveSnapshot()
+    local player = getSpecificPlayer(0)
+    snapshotOf(player)
+    if T.active and player and not isClient() then
+        local clock = getGameTime()
+        if clock then
+            local minute = clock:getHour() * 60 + clock:getMinutes()
+            if minute >= 0 and minute < 1440 then
+                local w = KnoxStorage.writer("knox_watch.txt")
+                if w then
+                    w:write(tostring(math.floor(minute)))
+                    w:close()
+                end
+            end
+        end
+    end
+end
+Events.OnSave.Add(saveSnapshot)
 -- (the one a moment later is on the game's tick only while it waits; once for a burst of changes)
 local writeAt = nil
 local function writeTick()

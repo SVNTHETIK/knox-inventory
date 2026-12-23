@@ -17,6 +17,8 @@ import zombie.vehicles.UI3DScene;
  */
 public final class KnoxBarWalkLua {
     private static final int KEY_W = 17, KEY_A = 30, KEY_S = 31, KEY_D = 32, KEY_LSHIFT = 42, KEY_RSHIFT = 54;
+    private static final int KEY_LCTRL = 29, KEY_RCTRL = 157;
+    private static final WinterLens LENS = new WinterLens();
     private static final long GIVE_BACK_NS = 500_000_000L;
     private static final float U = KnoxBarWalk.U;
 
@@ -32,7 +34,7 @@ public final class KnoxBarWalkLua {
 
     // the render thread's own
     private static boolean taken, hasLast;
-    private static int modeBefore;
+    private static int modeBefore, rawBefore;
     private static double lastX, lastY;
     private static final double[] AT_X = new double[1], AT_Y = new double[1];
 
@@ -41,7 +43,10 @@ public final class KnoxBarWalkLua {
 
     /** Every time the game has polled the window (render thread; public: patch body). */
     public static void messages() {
-        if (!want && !taken) return;
+        // Inspection still reads absolute mouse coordinates, so hide without grabbing.
+        // A negative saved mode belongs to this temporary hide, not raw walk input.
+        boolean inspecting = watchLook || (KnoxPlushInspection.button == 2 && KnoxPlushInspection.held);
+        if (!want && !taken && !inspecting && modeBefore >= 0) return;
         boolean keep;
         synchronized (MOUSE) {
             keep = want && System.nanoTime() - askedNs < GIVE_BACK_NS;
@@ -49,15 +54,32 @@ public final class KnoxBarWalkLua {
         try {
             long window = org.lwjglx.opengl.Display.getWindow();
             if (window == 0L) return;
+            boolean hidePointer = !keep && inspecting
+                && GLFW.glfwGetWindowAttrib(window, GLFW.GLFW_FOCUSED) == GLFW.GLFW_TRUE
+                && GLFW.glfwGetMouseButton(window, GLFW.GLFW_MOUSE_BUTTON_MIDDLE) == GLFW.GLFW_PRESS;
+            if (hidePointer) {
+                if (taken) giveBack(window);
+                int mode = GLFW.glfwGetInputMode(window, GLFW.GLFW_CURSOR);
+                if (modeBefore >= 0) modeBefore = ~mode;
+                if (mode != GLFW.GLFW_CURSOR_HIDDEN)
+                    GLFW.glfwSetInputMode(window, GLFW.GLFW_CURSOR, GLFW.GLFW_CURSOR_HIDDEN);
+                return;
+            }
+            if (modeBefore < 0) {
+                int restore = ~modeBefore;
+                GLFW.glfwSetInputMode(window, GLFW.GLFW_CURSOR, restore);
+                modeBefore = 0;
+            }
             if (!keep) {
                 if (taken) giveBack(window);
                 return;
             }
-            take(window);
             if (GLFW.glfwGetWindowAttrib(window, GLFW.GLFW_FOCUSED) != GLFW.GLFW_TRUE) {
+                if (taken) giveBack(window);
                 hasLast = false;
                 return;
             }
+            take(window);
             GLFW.glfwGetCursorPos(window, AT_X, AT_Y);
             if (hasLast) {
                 synchronized (MOUSE) {
@@ -82,7 +104,10 @@ public final class KnoxBarWalkLua {
             hasLast = false;
             modeBefore = GLFW.glfwGetInputMode(window, GLFW.GLFW_CURSOR);
             if (modeBefore == GLFW.GLFW_CURSOR_DISABLED) modeBefore = GLFW.GLFW_CURSOR_NORMAL;
-            if (GLFW.glfwRawMouseMotionSupported()) GLFW.glfwSetInputMode(window, GLFW.GLFW_RAW_MOUSE_MOTION, GLFW.GLFW_TRUE);
+            if (GLFW.glfwRawMouseMotionSupported()) {
+                rawBefore = GLFW.glfwGetInputMode(window, GLFW.GLFW_RAW_MOUSE_MOTION);
+                GLFW.glfwSetInputMode(window, GLFW.GLFW_RAW_MOUSE_MOTION, GLFW.GLFW_TRUE);
+            }
         }
         // (the game or Viewpoint may set theirs when the cursor changes: ours stays on top)
         if (GLFW.glfwGetInputMode(window, GLFW.GLFW_CURSOR) != GLFW.GLFW_CURSOR_DISABLED) {
@@ -93,7 +118,7 @@ public final class KnoxBarWalkLua {
 
     private static void giveBack(long window) {
         taken = false;
-        if (GLFW.glfwRawMouseMotionSupported()) GLFW.glfwSetInputMode(window, GLFW.GLFW_RAW_MOUSE_MOTION, GLFW.GLFW_FALSE);
+        if (GLFW.glfwRawMouseMotionSupported()) GLFW.glfwSetInputMode(window, GLFW.GLFW_RAW_MOUSE_MOTION, rawBefore);
         GLFW.glfwSetInputMode(window, GLFW.GLFW_CURSOR, modeBefore);
     }
 
@@ -103,6 +128,23 @@ public final class KnoxBarWalkLua {
         public static void exit() {
             KnoxBarWalkLua.messages();
         }
+    }
+
+    // 18 Dec, author. Let the pointer reach the LCD during a walk.
+    private static boolean waitRightUp;
+    private static volatile boolean watchLook;
+
+    // Hide the native pointer and the UI cursor without taking raw walk input.
+    static void watchInspect(boolean held) {
+        boolean wasLooking = watchLook;
+        watchLook = held;
+        if (held || wasLooking) KnoxCursor.hide(held || want);
+    }
+
+    static void watchCursor(boolean visible) {
+        if (!on) return;
+        if (visible && zombie.input.Mouse.isButtonDown(1)) waitRightUp = true;
+        if (want == visible) mouseOn(!visible);
     }
 
     private static void mouseOn(boolean take) {
@@ -119,6 +161,8 @@ public final class KnoxBarWalkLua {
     public static void knoxBarWalkStart(double ex, double ey, double ez, double tx, double ty, double tz) {
         WALK.begin((float) ex / U, (float) ey / U, (float) ez / U, (float) tx / U, (float) ty / U, (float) tz / U);
         lastNs = System.nanoTime();
+        LENS.reset(GameKeyboard.isKeyDown(KEY_LCTRL), GameKeyboard.isKeyDown(KEY_RCTRL));
+        waitRightUp = false;
         on = true;
         mouseOn(true);
     }
@@ -148,7 +192,7 @@ public final class KnoxBarWalkLua {
      * knoxBarWalkView; its up goes straight to the camera. False: over, the menu's camera is back.
      */
     @LuaMethod(name = "knoxBarWalkStep", global = true)
-    public static boolean knoxBarWalkStep(UI3DScene scene, double fov, double ex, double ey, double ez, double tx, double ty, double tz, boolean still) {
+    public static boolean knoxBarWalkStep(UI3DScene scene, double fov, double ex, double ey, double ez, double tx, double ty, double tz, boolean still, boolean talking) {
         if (!on) return false;
         long ns = System.nanoTime();
         double dt = (ns - lastNs) / 1e9;
@@ -160,7 +204,12 @@ public final class KnoxBarWalkLua {
             sumX = sumY = 0.0;
             askedNs = ns;
         }
-        boolean active = org.lwjglx.opengl.Display.isActive();
+        // Keep polling and discarding mouse deltas during subtitles. A held key
+        // can't walk past the speaker and the eye won't jump when the page closes.
+        boolean active = !talking && org.lwjglx.opengl.Display.isActive();
+        if (talking) dt = 0;
+        dt = Math.min(.1, Math.max(0, dt));
+        LENS.input(active, WALK.leaving(), GameKeyboard.isKeyDown(KEY_LCTRL), GameKeyboard.isKeyDown(KEY_RCTRL));
         if (active && !WALK.leaving()) WALK.mouse((float) dx, (float) dy);
         float ahead = 0f, side = 0f;
         if (active) {
@@ -169,13 +218,16 @@ public final class KnoxBarWalkLua {
             if (GameKeyboard.isKeyDown(KEY_D)) side += 1f;
             if (GameKeyboard.isKeyDown(KEY_A)) side -= 1f;
         }
-        WALK.keys(ahead, side, active && (GameKeyboard.isKeyDown(KEY_LSHIFT) || GameKeyboard.isKeyDown(KEY_RSHIFT)));
+        WALK.keys(ahead, side, active && !LENS.low && (GameKeyboard.isKeyDown(KEY_LSHIFT) || GameKeyboard.isKeyDown(KEY_RSHIFT)));
         WALK.still = still;
         WALK.frame(dt, (float) ex / U, (float) ey / U, (float) ez / U, (float) tx / U, (float) ty / U, (float) tz / U, (float) fov);
         if (WALK.over()) {
             knoxBarWalkStop(scene);
             return false;
         }
+        boolean rightDown = zombie.input.Mouse.isButtonDown(1);
+        if (!rightDown) waitRightUp = false;
+        LENS.apply(WALK.view, dt, active && !WALK.leaving() && rightDown && !waitRightUp);
         float[] c = scene == null ? null : KnoxMenu.CAMERAS.get(scene);
         if (c != null) {
             c[8] = WALK.view[6];

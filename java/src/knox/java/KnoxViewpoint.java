@@ -513,7 +513,8 @@ public class KnoxViewpoint {
     // actions and reads its keys - the player's own, from its settings; Knox
     // draws the panel and keeps its rows and the choice (KnoxCrosshair.lua):
     //   LootPanel.render  not drawn: Knox's panel is drawn instead
-    //   LootRows.move     the wheel (and a pad's up / down) moves Knox's choice
+    //   LootMenu.mouse    collect wheel input before the action refresh can discard it
+    //   LootRows.move     pad input and fallback for older versions
     //   LootMenu.asks     the take key is the panel's, whatever Viewpoint's own rows hold
     //   LootMenu.take     take and take all go to Knox; the open-window key stays Viewpoint's
     //   InteractActions.update  anything the character finished counts as a run: the actions gathered anew
@@ -533,6 +534,7 @@ public class KnoxViewpoint {
     private static final int USE = 8;     // LootMenu's: what its use key asks for (0.1.7-rc3)
 
     private static boolean panelLooked;
+    private static Field lmScroll;
     private static Field lmShown, lmLoot, lmPending, lmTarget, lmHeld;   // LootMenu's
     private static Field tKind, tSquare, tObject, tLocked, tContainers;   // LootTargets$Target's
     private static Field shoulderF;                                       // View.shoulder: <0 the camera over the left
@@ -582,6 +584,13 @@ public class KnoxViewpoint {
                 lmShown = declared(lm, "shown");
                 lmLoot = declared(lm, "loot");
                 lmPending = declared(lm, "pending");
+                lmScroll = null;
+                try {
+                    Field scroll = declared(lm, "scroll");
+                    if (scroll.getType() == int.class) lmScroll = scroll;
+                } catch (ReflectiveOperationException | RuntimeException ignored) {
+                    // Older builds still deliver input through LootRows.move.
+                }
                 lmHeld = declared(lm, "held");
                 tKind = declared(tg, "kind");
                 tSquare = declared(tg, "square");
@@ -989,6 +998,22 @@ public class KnoxViewpoint {
         }
     }
 
+    // LootMenu.show clears scroll while InteractActions is not ready, before
+    // LootRows.move. Take only the input accepted by Viewpoint, leaving UI,
+    // radial menus and camera zoom to their normal handlers.
+    public static void collectPanelScroll() {
+        if (!panelOwned || lmScroll == null) return;
+        try {
+            if (!lmShown.getBoolean(null)) return;
+            int delta = lmScroll.getInt(null);
+            if (delta == 0) return;
+            lmScroll.setInt(null, 0); // move must not deliver the same step again
+            wheelAcc += delta;
+        } catch (IllegalAccessException | RuntimeException ignored) {
+            lmScroll = null;
+        }
+    }
+
     /** LootRows.move: while Knox draws the panel the wheel moves Knox's choice (true: skip). */
     public static boolean wheel(int n) {
         if (!panelOwned) return false;
@@ -1173,6 +1198,14 @@ public class KnoxViewpoint {
         @Patch.OnEnter(skipOn = true)
         public static boolean enter() {
             return KnoxViewpoint.panelOwned;
+        }
+    }
+
+    @Patch(className = "viewpoint.interact.LootMenu", methodName = "mouse", strictMatch = false)
+    public static class PanelMouse {
+        @Patch.OnExit
+        public static void exit() {
+            KnoxViewpoint.collectPanelScroll();
         }
     }
 

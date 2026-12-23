@@ -1,7 +1,7 @@
 -- Isolated profiles. StorageTest.java checks the game's real lookup rules.
 local function noop() end
 function getText(key) return key end
-function knoxJavaVersion() return "190" end
+function knoxJavaVersion() return "189" end
 function instanceof() return false end
 function knoxMeasureModel() return "-" end
 Events.OnTick = {Add = function(fn) saveTick = fn end, Remove = noop}

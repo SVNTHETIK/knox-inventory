@@ -5,6 +5,7 @@
 /FEEDBACK.md
 /STEAM_REVIEW_*.md
 /ULTRA_REPORT.md
+/AUDIT_1.0.md
 /BUGFIX_REPORT.md
 /PROMO_LOG.md
 /DTF_*.md
@@ -38,6 +39,7 @@
 /tools/art/**/*.jpg
 /tools/art/**/*.webp
 /tools/step_samples/
+/tools/radtools/
 /tools/*.png
 /java/tools/**/*.png
 

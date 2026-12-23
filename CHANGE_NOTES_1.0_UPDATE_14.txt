@@ -1,0 +1,31 @@
+[h1]Knox Inventory 1.0 BETA - Update 14: Christmas in Knox County[/h1]
+
+Nobody admits to fetching a Christmas tree in the middle of a blizzard. The only trail of snowy footprints leads straight to a stuffed raccoon.
+
+[b]The Java part has changed. If ZombieBuddy asks about KnoxInventoryJava.jar, choose Allow to use this update.[/b]
+
+[h2]Christmas in Knox[/h2]
+[list]
+[*]Press Tab at the campfire to visit the bar. Somebody put up a tree and handed out Santa suits. Their colours get shuffled whenever you enter the menu.
+[*]Find the switch by the right window. Left-click to cycle through multicolour, red, amber, green, blue, violet, warm white and off. Right-click to switch off or back on without losing your favourite colour.
+[*]Click the raccoon by the radio to inspect him. Check his paws.
+[/list]
+
+[h2]Stay for sunrise[/h2]
+[list]
+[*]Watch daylight travel across the floorboards, see the coloured lights reflected around the bar, and look through the windows at the new winter forest. The wind drives snow indoors, frost creeps over the frames and flakes collect on the floor and counter.
+[*]Press T to check the time. Your watch can show local time, run a faster day and night cycle or use the time from your last save when available. The clock by the door follows your watch.
+[*]I rebuilt the deer skull, fixed the chairs and cleared some clutter. Press H to hide the interface and get a good look.
+[*]Hover over the gear in the bar menu to switch to Legacy lighting or, with modern lighting and high quality enabled, choose anti-aliasing and Knox FG ×2. The bar no longer needs ViewPoint.
+[*]On Windows with a compatible GeForce RTX, hover over the gear and choose [b]Install DLSS[/b], then [b]Download[/b] to install the files for DLSS and DLAA. Knox FG works independently.
+[/list]
+
+[h2]Back at the campfire[/h2]
+[list]
+[*]Look for the raccoon beside the radio. Click the plus next to the music folder to add your own tracks alongside the default Knox library.
+[*]I also changed how Knox handles scrolling through Viewpoint actions on containers, windows and doors.
+[/list]
+
+Thank you for sharing your survivors and helping me find bugs. Here's to good company, a full tank and at least one quiet night. Merry Christmas!
+
+Join us on [url=https://discord.gg/HKpREqdDqD]Discord[/url].

@@ -23,6 +23,7 @@ require "Knox/KnoxWindowDrag"
 require "Knox/KnoxControls"
 require "Knox/KnoxOrder"
 require "Knox/KnoxSettingsCards"
+require "Knox/KnoxWinterPanel"
 require "Knox/KnoxSettingsModules"
 
 KnoxSettings = KnoxSettings or ISPanel:derive("KnoxSettings")
@@ -1025,7 +1026,8 @@ function KnoxSettings:prerender()
     -- (a card page: as tall as its cards are now - its pictures grow with their sliders)
     P.frame()
     local pg = L.pages[self.page]
-    if pg.cards then pg.h = S.height(self.page, L.z, now / 1000, self) end
+    local measured
+    if pg.cards then pg.h, measured = S.measurePage(self.page, L.z, now / 1000, self) end
     -- the scroll: the thumb dragged, or gliding to where the wheel sent it
     local maxS = self:maxScroll()
     if self.thumbDrag then
@@ -1046,7 +1048,7 @@ function KnoxSettings:prerender()
     local holeN, coverage = 0, 0
     if pg.cards then
         holeN, coverage = S.holes(self, self.page, math.floor((1 + SIDE_W + 1) * L.z + 0.5), self:pageTop(), L.z,
-            L.viewY, L.viewY + L.viewH, HOLES, now / 1000)
+            L.viewY, L.viewY + L.viewH, HOLES, now / 1000, measured)
     end
     self.holeN = holeN
     if self.modal then
@@ -1063,7 +1065,7 @@ function KnoxSettings:prerender()
     local hot = not cap and not self.closing and self:inView(mx, my)
     T.clipBound(self, L.sideW + 1, L.viewY, L.pageR - L.sideW - 1, L.viewH)
     if pg.cards then
-        S.draw(self, self.page, math.floor((1 + SIDE_W + 1) * L.z + 0.5), oy, L.z, L.viewY, L.viewY + L.viewH, mx, my, now / 1000, dt / 1000, hot)
+        S.draw(self, self.page, math.floor((1 + SIDE_W + 1) * L.z + 0.5), oy, L.z, L.viewY, L.viewY + L.viewH, mx, my, now / 1000, dt / 1000, hot, measured)
     end
     if pg.controlCards then self:drawControlCards(pg, oy, mx, my, hot, now) end
     local items = pg.controlCards and EMPTY or pg.items
@@ -1191,6 +1193,9 @@ function KnoxSettings:drawFrame(mx, my, t, dt, cap)
     if modal then
         -- Draw the dimmer after the window has placed this frame's transparent previews.
         local x, y = -self:getX(), -self:getY()
+        if knoxWinterModal and T.active and not getPlayer() then
+            knoxWinterModal(modal.dimAlpha, -x, -y, self:getWidth(), self:getHeight())
+        end
         aroundHoles(self, self.holeN, x, y, x + modal:getWidth(), y + modal:getHeight(), modalPiece)
         if modal.scopedAlpha then
             T.settingsWindowAlpha = modal.windowOpacity
@@ -1613,6 +1618,7 @@ function SettingsBackdrop:prerender()
             if fluid then fluid:releasePreview() end
             if knoxSettingsArtClose then knoxSettingsArtClose() end
             win:syncInventoryBackdrop(1)
+            S.releaseWindow(win)
             KnoxSettings.instance = nil
         end
         self:setVisible(false)
@@ -1727,7 +1733,8 @@ function KnoxSettingsTab:place()
             end
         end
         self.pressed = nil
-        self:setWidth(x - gap)
+        self.coreW = x - gap
+        self:setWidth(self.coreW)
         self:setHeight(size)
     end
     local core = getCore()
@@ -1735,12 +1742,14 @@ function KnoxSettingsTab:place()
     if KnoxMenuNewsCards and KnoxMenuNewsCards.toolbarAnchor then right, top = KnoxMenuNewsCards.toolbarAnchor() end
     right = right or core:getScreenWidth() - math.floor(40 * core:getScreenWidth() / 1920)
     top = top or core:getScreenHeight() - math.floor(125 * core:getScreenHeight() / 1080)
-    local x, y = right - self:getWidth(), math.max(T.pad, top - size - gap)
+    local x, y = KnoxWinterPanel.place(self, right, math.max(T.pad, top - size - gap))
     if self:getX() ~= x then self:setX(x) end
     if self:getY() ~= y then self:setY(y) end
 end
 
 function KnoxSettingsTab:toolAt(x, y)
+    local option = KnoxWinterPanel.at(self, x, y)
+    if option then return option end
     for i, entry in ipairs(self.tools or EMPTY) do
         if (i == 1 or (self.revealAlpha or 0) > 0) and inRect(x, y, entry.rect) then return entry end
     end
@@ -1779,17 +1788,18 @@ function KnoxSettingsTab:prerender()
     local side = math.floor(size * 0.58)
     local inset = math.floor((size - side) / 2)
     local alpha = self.revealAlpha or 1
+    KnoxWinterPanel.draw(self, hovered, alpha)
     for i, entry in ipairs(self.tools) do
         local opacity = i == 1 and KnoxSettingsTab.returnHint and 1 or alpha
         if opacity > 0 then
             if opacity < 1 then T.uiPartAlpha(opacity) end
-            self:drawTool(entry, hovered == entry, inset, side)
+            self:drawTool(entry, hovered == entry, inset, side, opacity)
             if opacity < 1 then T.uiPartAlpha(1) end
         end
     end
 end
 
-function KnoxSettingsTab:drawTool(entry, hot, inset, side)
+function KnoxSettingsTab:drawTool(entry, hot, inset, side, opacity)
     local tool, r = entry.tool, entry.rect
     local active = tool.active()
     menuToolOpts.fill = T.color.buttonBg
@@ -1802,7 +1812,9 @@ function KnoxSettingsTab:drawTool(entry, hot, inset, side)
     if not tool.icon then return end
     local x, y = r[1] + inset, r[2] + inset
     if tool == menuTools[1] then
-        T.drawSettingsGear(self, tool.icon, x, y, side, c, hot or KnoxSettingsTab.returnHint)
+        -- Rotated quads bypass the sprite fade. Apply it once in either pose.
+        if opacity < 1 then T.uiPartAlpha(1) end
+        T.drawSettingsGear(self, tool.icon, x, y, side, c, hot or KnoxSettingsTab.returnHint, opacity)
     else
         self:drawTextureScaledAspect(tool.icon, x, y, side, side, 1, c.r, c.g, c.b)
     end
@@ -1909,7 +1921,7 @@ function KnoxSettingsTab:onMouseUp(x, y)
     self.pressed = nil
     if entry and not KnoxSettings.instance and entry == self:toolAt(x, y) then
         closeReturnHint()
-        entry.tool.open()
+        if entry.winter then KnoxWinterPanel.press(self, entry) else entry.tool.open() end
     end
     return entry ~= nil
 end

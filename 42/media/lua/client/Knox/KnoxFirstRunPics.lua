@@ -20,6 +20,11 @@ local T = KnoxTheme
 -- The drawing: the picture's own pixels (the mockup's) to the screen - x * K + OX ------------------------------------
 local UI, OX, OY, K = nil, 0, 0, 1
 
+-- The last destination can be a whole closed settings window (audit, 2026-12-13).
+function P.releaseWindow(win)
+    if UI == win then UI = nil end
+end
+
 local function at(ui, ox, oy, k) UI, OX, OY, K = ui, ox, oy, k end
 local function sx(x) return math.floor(OX + x * K + 0.5) end
 local function sy(y) return math.floor(OY + y * K + 0.5) end

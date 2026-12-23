@@ -20,7 +20,7 @@
 ;   @art thanks                         - Knox's coin and "thank you" from the pinned post on the right instead of a picture (with @back blizzard - in the Ice colours)
 ;   @back aim                           - a drawn backdrop of the post: a grid and a crosshair that brighten while a panel of the post is busy
 ;   @open settings                      - an "Open Knox's settings" button in the post's text
-;   # | date | pinned | title           - the pinned post (the roadmap and Boosty): always the first card. "New" on it only when an @road line is added.
+;   # | date | pinned | title           - Pinned articles come first. The @road lines select the roadmap layout independently.
 ;   @lead text                           - the card's second line (when it is not the first paragraph)
 ;   @boosty                              - the support block with the Boosty and Discord buttons
 ;   @pinstyle                            - the pinned post's head and Boosty (from 05.11 every post); @boosty right under the head
@@ -38,6 +38,102 @@
 ;   plain text                          - a paragraph; an empty line starts a new one
 ;   ; ...                               - a comment, not shown in game
 ; A post counts as read by its version, date and title: change them and it shows as new again.
+
+# | 23.12.2026 | pinned | Christmas in Knox County
+@frame #e6b76b
+@back christmas
+@pinstyle
+@banner u14_bar.png
+@lead Press Tab and drop by the bar.
+@boosty
+
+@christmas Christmas is almost here, folks!|Well, folks, Merry Christmas!|Hope you had a wonderful Christmas, folks!
+
+This year I wanted to shake up the usual zombie apocalypse routine and give your survivors at least one normal holiday. As normal as it gets in their situation, anyway.
+
+So if you’re still sitting by the campfire, press Tab and drop by the bar.
+
+## A little Christmas spirit
+
+We’ve put up a Christmas tree, decorations and strings of lights. And of course your characters have festive outfits. They get a random colour each time you visit the menu.
+
+@film holiday
+
+The lights even have a working switch. You’ll find it by the window on the right.
+
+- Left click — change the colour.
+- Right click — turn the lights on or off.
+
+There are seven options, including the classic multicoloured lights.
+
+@film lights
+
+Yes, I really did spend time building a Christmas light switch for the main menu of a game.
+
+## What time is it?
+
+The Christmas update brings a full day and night cycle to the bar.
+
+Press T to check your wristwatch and choose one of three modes.
+
+- REAL — your local time.
+- CYCLE — a full day and night in 12 real minutes.
+- SAVE — the time in your most recent save, if available.
+
+@film watch
+
+The wall clock by the front door keeps the same time.
+
+@film clock
+
+## Still winter out there
+
+I’ve completely reworked the lighting in the bar. It changes throughout the day, and the colours of the Christmas lights gradually fade as morning breaks.
+
+@film day
+
+Outside the windows there’s a snow-covered forest. Gusts of wind blow snow through the broken window. Frost forms on the frame and snow slowly collects on the floor and the bar counter.
+
+@film storm
+@film snow
+
+Your survivors used to be cold. Now at least they have a view.
+
+## A few more things
+
+A plush raccoon has moved in next to the radio. Pick him up and take a closer look. He’s here in honour of the person who’s done the most to support Knox development. A small thank-you for an enormous amount of help.
+
+@film plush
+
+I also replaced the deer skull above the jukebox and several other models to bring them in line with the new Knox style and retire our use of 6282 3D models for Viewpoint [sour_kisel].
+
+@film antlers
+
+A special thank-you to the author of that mod. Their work served me well in the early days and helped give the bar the look you’ve come to know.
+
+I also straightened out the chairs, cleared some clutter off the tables and made a few more visual tweaks.
+
+Press H to hide the interface for a screenshot.
+
+## Technical notes
+
+- Hover over the gear to open the bar settings. You can switch back to the original lighting system (Legacy) there.
+- The High setting for the new lighting supports anti-aliasing and Knox FG ×2 frame generation.
+- DLAA and DLSS require the separate Knox DLSS package for Windows and a compatible GeForce RTX GPU. Knox FG works independently.
+
+! Important! This update also changes the Java part of the mod. If ZombieBuddy asks for permission to use KnoxInventoryJava.jar, choose “Allow” for the update to work.
+
+## One last thing
+
+When I started making an inventory mod, I certainly didn’t expect to spend an evening figuring out how snow should pile up on a bar counter.
+
+But here we are.
+
+Thank you to everyone who plays with Knox, leaves feedback, sends screenshots, reports bugs and supports development. It means a lot to see something I spend so much time on become part of your stories.
+
+Look after yourselves and your loved ones. Spend the holidays in good company and try to forget your worries for a few days.
+
+Merry Christmas, survivors!
 
 # | 15.11.2026 | tech | No Limit
 @back gear
@@ -187,7 +283,7 @@ A technical update of the beta: fixes from your Steam reports, an open inventory
 * Trash bins and dumpsters take twice as long to search.
 * Pour on Ground has an icon.
 
-# | 25.10.2026 | pinned | The Road of Knox Inventory
+# | 25.10.2026 | plans | The Road of Knox Inventory
 @lead What's out, what's next - and how to support the mod
 Knox Inventory is made in the evenings, for free and with open source code. If you like the mod and want health, skills and the rest of the interface to come to Knox sooner - you can support it on Boosty!
 

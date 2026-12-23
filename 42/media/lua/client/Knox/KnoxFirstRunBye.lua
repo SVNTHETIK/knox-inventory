@@ -185,6 +185,7 @@ function B.stop()
     B.instance = nil
     if o then
         o:removeFromUIManager()
+        P.releaseWindow(o)
         if not o.back and KnoxMenuScene then KnoxMenuScene.uiHidden = false end
     end
 end

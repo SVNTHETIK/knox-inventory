@@ -198,4 +198,28 @@ check("snapshot: the game's own order kept", snap and snap.game[1].rows[1].id ==
     snap and snap.game[3].rows[1] and snap.game[3].rows[1].id)
 K.order = {groups = nil, lists = {}}
 
+-- The menu pool reuses the same panel and options. A new menu cannot
+-- inherit a highlight from a previous click in the same 150 ms.
+K.hover = {option = m.options[1], menu = m, ms = clock}
+m:clear()
+check("no highlight from the last use", K.hoveredOption() == nil)
+local second = {x = 220, parent = {x = 481}}
+check("third submenu turns right before the left edge", K.subMenuX(second, 260, 310, 1280) == 481)
+second.x = 322
+check("left cascade retained when it fits", K.subMenuX(second, 158, 310, 1280) == 11)
+check("open left at the right edge", K.subMenuX({x=940}, 300, 240, 1280) == 699)
+check("old position on a wide screen", K.subMenuX({x=132}, 300, 240, 3440) == 433)
+for _,sw in ipairs({800, 1280, 1920, 3440}) do
+    local visible, separate = true, true
+    for x=0,sw-200,17 do
+        for w=120,660,37 do
+            local sx = K.subMenuX({x=x,parent={x=x+201}}, 200, w, sw)
+            if sx < 0 or sx+w > sw then visible = false end
+            if (x >= w+1 or x+201+w <= sw) and sx < x+200 and sx+w > x then separate = false end
+        end
+    end
+    check("submenus stay on screen " .. sw, visible)
+    check("no blocked parent when a side fits " .. sw, separate)
+end
+
 print("DONE pass=" .. pass .. " fail=" .. fail)

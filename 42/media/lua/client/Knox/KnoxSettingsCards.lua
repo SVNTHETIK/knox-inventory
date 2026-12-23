@@ -406,6 +406,7 @@ local function build(page, z)
             table.insert(L.rows, row)
         end
         cd.col = #row.cards
+        if cd.sp.hollow then L.hasHoles = true end
         table.insert(row.cards, cd)
         cd.spec = cd.sp.kind == "slider" and specOf(T.LOOK, cd.sp.key) or nil
         if cd.spec then cd.sl = {spec = cd.spec} end
@@ -467,15 +468,29 @@ local function measureRows(L, now)
     return L.h
 end
 
---- The page's height on the screen at the scale z.
+--- Measure once for this render. Holes, scrolling and painting use the
+--- same positions; the next render still measures all moving rows (audit, 2026-12-13).
+function S.measurePage(page, z, now, win)
+    local L = pageLayout(page, z, win)
+    return math.floor(measureRows(L, now or getTimestampMs() / 1000) * z + 0.5), L
+end
+
 function S.height(page, z, now, win)
-    return math.floor(measureRows(pageLayout(page, z, win), now or getTimestampMs() / 1000) * z + 0.5)
+    local h = S.measurePage(page, z, now, win)
+    return h
 end
 
 -- Mouse: the boxes drawn this frame (screen, filled in, never made anew) -------------------------------------------------
 local HIT, HITN, HIT_WIN, HIT_PAGE = {}, 0, nil, nil
 function S.clearHits()
     HITN, HIT_WIN, HIT_PAGE = 0, nil, nil
+end
+
+-- The two drawing kits outlive the window and its embedded previews.
+function S.releaseWindow(win)
+    if UI == win then UI = nil end
+    if HIT_WIN == win then S.clearHits() end
+    P.releaseWindow(win)
 end
 local function hit(id, x, y, w, h, cd, arg)
     local top, bottom = sy(y), sy(y + h)
@@ -763,7 +778,10 @@ local function drawSlider(cd, sl, x, x1, y, dt, mx, my, hot, live)
         if live then hit("slider", tx - 10, y, tw + 20, 26, cd, spec) end
     end
     -- (its value's text made again only when it changes)
-    if WORDS.valueWas[spec.key] ~= v then WORDS.valueWas[spec.key], WORDS.value[spec.key] = v, tostring(v) .. (sl.unit or spec.unit) end
+    if WORDS.valueWas[spec.key] ~= v then
+        WORDS.valueWas[spec.key] = v
+        WORDS.value[spec.key] = tostring(v) .. (sl.unit or spec.unit)
+    end
     local text=WORDS.value[spec.key]
     sl.roll=sl.roll or {}
     local face=font(600,18)
@@ -1111,9 +1129,9 @@ end
 
 --- The page's cards: (ox, oy) the page's top left on the window (the mockup's padding inside), z the scale; vy0, vy1 the
 --- view's top and bottom (screen); t, dt the clock (s); hot: the mouse may touch them.
-function S.draw(win, page, ox, oy, z, vy0, vy1, mx, my, t, dt, hot)
-    local L = pageLayout(page, z, win)
-    measureRows(L, t)
+function S.draw(win, page, ox, oy, z, vy0, vy1, mx, my, t, dt, hot, measured)
+    local L = measured or pageLayout(page, z, win)
+    if not measured then measureRows(L, t) end
     if win.previewScale then
         hot = false
     else
@@ -1137,12 +1155,13 @@ end
 --- The hollow pictures' boxes on the window (its own pixels, within the view vy0..vy1): `out` filled with {x, y, w, h}
 --- from its first, the count returned. (The author 17.11: the opacity's pictures are holes in the window - what is
 --- behind it, the main menu or the game, shows through them; the menu's recording was only the mockup's stand-in.)
-function S.holes(win, page, ox, oy, z, vy0, vy1, out, now)
+function S.holes(win, page, ox, oy, z, vy0, vy1, out, now, measured)
     local n, coverage = 0, 0
     if not PAGES[page] then return 0, 0 end
-    local L = pageLayout(page, z, win)
-    measureRows(L, now or getTimestampMs() / 1000)
+    local L = measured or pageLayout(page, z, win)
+    if not measured then measureRows(L, now or getTimestampMs() / 1000) end
     S.at(win, ox, oy, z)
+    if not L.hasHoles then return 0, 0 end
     for _, row in ipairs(L.rows) do
         for _, cd in ipairs(row.cards) do
             if cd.sp.hollow and cd.picH then

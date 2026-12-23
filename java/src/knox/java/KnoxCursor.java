@@ -200,7 +200,11 @@ public class KnoxCursor {
     }
 
     static void hide(boolean on) {
-        if (hidden == on) return;
+        if (hidden == on) {
+            // Software cursor visibility can be reset by a later UI pass.
+            if (on && Mouse.isCursorVisible()) Mouse.setCursorVisible(false);
+            return;
+        }
         try {
             if (on) {
                 if (blank == null) blank = makeBlank();

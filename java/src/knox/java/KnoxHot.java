@@ -1,6 +1,9 @@
 package knox.java;
 
 import java.io.File;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.nio.file.StandardCopyOption;
 import java.lang.reflect.Field;
 import java.util.ArrayList;
 import java.util.HashMap;
@@ -148,8 +151,35 @@ public class KnoxHot {
     }
 
     /** knoxHotStart said yes (the author's computer, Knox's own folder). */
-    private static boolean started() {
+    static boolean started() {
         return luaRoot != null && dev();
+    }
+
+    // B42.23 no longer exposes getModFileWriter. No path supplied by Lua,
+    // no Workshop writes, and no partial defaults on a failed save (author, 2026-12-14).
+    @LuaMethod(name = "knoxWriteItemDefaults", global = true)
+    public static boolean knoxWriteItemDefaults(String text) {
+        if (!dev() || text == null || text.length() > 4194304 ||
+                !text.startsWith("# Knox Inventory: the mod's own item defaults ")) return false;
+        Path tmp = null;
+        try {
+            File version = versionDir();
+            if (version == null) return false;
+            Path root = version.toPath().toRealPath().getParent();
+            Path mods = Path.of(ZomboidFileSystem.instance.getCacheDir(), "mods").toRealPath();
+            if (root == null || !mods.equals(root.getParent())) return false;
+            Path file = root.resolve("common/media/knox/item_defaults.txt");
+            if (!Files.isRegularFile(file) || !file.equals(file.toRealPath())) return false;
+            tmp = Files.createTempFile(file.getParent(), "item_defaults_", ".tmp");
+            Files.writeString(tmp, text);
+            Files.move(tmp, file, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
+            return true;
+        } catch (Exception ex) {
+            System.out.println("[Knox] item defaults: " + ex);
+            return false;
+        } finally {
+            if (tmp != null) try { Files.deleteIfExists(tmp); } catch (Exception ignored) {}
+        }
     }
 
     /** Is `path` one of Knox's own Lua files (under the folder the jar's mod has)? */

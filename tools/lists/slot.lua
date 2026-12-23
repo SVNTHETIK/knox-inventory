@@ -181,4 +181,46 @@ do
     check("location: short names not guessed", slotOf("hatpin") == nil or E.LOC.hat == nil)
 end
 
+-- Reusing the column must not alias an old hand or remove a moving layer
+-- from the wardrobe. Same count with a different item, then no clothes.
+do
+    local saved = KnoxGrid.pendingOf
+    local scarf = item("Scarf", "Clothing", 8)
+    panel.worn.head = {hat, cap, scarf}
+    KnoxGrid.pendingOf = function(it) return (it == cap or it == scarf) and moving or nil end
+    local shown = slot:contents()
+    check("moving layers: filtered", #shown == 1 and shown[1] == hat and #panel.worn.head == 3)
+    KnoxGrid.pendingOf = saved
+    shown = slot:contents()
+    check("layers: restored in order", #shown == 3 and shown[2] == cap and shown[3] == scarf)
+    local p, s = hat, cap
+    function PLAYER:getPrimaryHandItem() return p end
+    function PLAYER:getSecondaryHandItem() return s end
+    local hand = KnoxEquipSlot:new(panel, "hand", true)
+    local both = KnoxEquipSlot:new(panel, "both")
+    check("hands separate", hand:contents()[1] == hat and #both:contents() == 0)
+    p = cap
+    check("both hands", hand:contents()[1] == cap and both:contents()[1] == cap)
+    p, s = nil, nil
+    check("empty hands", #hand:contents() == 0 and #both:contents() == 0)
+    local w = {}
+    function w:size() return #w end
+    function w:get(i) return w[i+1] end
+    function PLAYER:getWornItems() return w end
+    local function wear(it, loc)
+        function it:getDisplayCategory() return "clothing" end
+        function it:getScriptItem() return nil end
+        return {getItem = function() return it end, getLocation = function() return loc end}
+    end
+    w[1], w[2] = wear(cap, "Hat"), wear(hat, "Full_Hat")
+    local a = KnoxEquip.collect(PLAYER)
+    check("worn: outermost first", a.head[1] == hat and a.head[2] == cap)
+    w[1] = wear(scarf, "Scarf")
+    local b = KnoxEquip.collect(PLAYER, a)
+    check("worn: replacement at same count", #b.head == 1 and b.head[1] == hat and b.face[1] == scarf)
+    w[1], w[2] = nil, nil
+    local c = KnoxEquip.collect(PLAYER, b)
+    check("worn: cleared", #c.face == 0 and #c.head == 0)
+end
+
 print("slot: " .. pass .. " pass, " .. fail .. " fail")

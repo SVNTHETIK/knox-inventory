@@ -177,4 +177,80 @@ do
     settings["order.cats"] = saved
 end
 
+-- Adjacent differences below the weight tolerance can add up. Match
+-- the original order even if every pair of neighbours looks sorted.
+do
+    local inv = container(30)
+    for i, ft in ipairs({"T.A", "T.B", "T.C"}) do
+        SIZES[ft] = {1,1}
+        local it = inv:add(thing(ft, 1, 1, "info"))
+        it.mass = 0.1 + (i-1)*0.0008
+        function it:getUnequippedWeight() return self.mass end
+        it.md.knox = {k = G.containerKey(inv, naked), x = i-1, y = 0, r = 0}
+    end
+    O.sort({layout = G.build(inv, naked), container = inv, markDirty = function() end}, "weight")
+    check("weight: close neighbours still sorted as before", inv.items[3].md.knox.x == 0, inv.items[3].md.knox.x)
+end
+
+-- A damaged slot must not take the usable part of a player's saved
+-- layout down with it (audit, 2026-12-13). No repairs written on a read.
+do
+    local bag = bagOf("T.Template", 8)
+    local inv = bag.inv
+    G.fixedSize[inv] = {cols = 4, rows = 4}
+    local bad = {
+        {x = "0"}, {y = 0/0}, {x = 0.1}, {h = 0}, {w = -1}, {h = "2"}, {r = "one"},
+        {r = -1}, {t = 22}, {tex = {}}, {c = 42}, {x = math.huge}, {w = 1.5},
+    }
+    local list = {false, "bad", {t = "T.A", x = 1, y = 2, w = 1, h = 1, c = "info"}}
+    for _, changes in ipairs(bad) do
+        local en = {t = "T.A", x = 2, y = 0, w = 1, h = 1, r = 0, c = "info"}
+        for k, v in pairs(changes) do en[k] = v end
+        table.insert(list, en)
+    end
+    bag.md.knoxT = {main = {cols = 4, e = list}}
+    local empty = G.build(inv, naked)
+    local ok, slots = pcall(O.silhouettes, empty)
+    check("bad records skipped, one valid silhouette", ok and #slots == 1 and slots[1].y == 2, slots)
+    local it = inv:add(thing("T.A", 1, 1, "info"))
+    local layout = G.build(inv, naked)
+    local sorted, why = pcall(O.sort, {layout = layout, container = inv, markDirty = function() end}, "dense")
+    check("sort with damaged layout", sorted and it.md.knox.x == 1 and it.md.knox.y == 2, why)
+    check("template untouched", #bag.md.knoxT.main.e == 3 + #bad and list[4].x == "0")
+    G.fixedSize[inv] = nil
+end
+
+-- Filling by saved places should validate each slot once per pass.
+do
+    local bag = bagOf("T.TemplateMany", 8)
+    local inv = bag.inv
+    local list = {}
+    local n = 200
+    G.fixedSize[inv] = {cols = 10, rows = 20}
+    for i = 1, n do
+        local ft = "T.Plan" .. tostring(i)
+        SIZES[ft] = {1,1}
+        inv:add(thing(ft, 1, 1, "info"))
+        list[i] = {t = ft, x = (n-i)%10, y = math.floor((n-i)/10), w = 1, h = 1, r = 0, c = "info"}
+    end
+    bag.md.knoxT = {main = {cols = 10, e = list}}
+    local dims, calls = G.dims, 0
+    G.dims = function(e,r)
+        if e.t then calls = calls + 1 end
+        return dims(e,r)
+    end
+    local layout = G.build(inv, naked)
+    G.dims = dims
+    check("saved places read once", calls <= n * 2 and calls >= n, calls)
+    local same = #layout.placed == n
+    for i,it in ipairs(inv.items) do
+        local p = it.md.knox
+        if not p or p.x ~= list[i].x or p.y ~= list[i].y then same = false break end
+    end
+    check("all original places", same)
+    O.forgetLayout({layout = layout, markDirty = function() end})
+    check("forget releases the template", O.silhouettes(layout) == nil)
+    G.fixedSize[inv] = nil
+end
+
 print(string.format("DONE pass=%d fail=%d", pass, fail))

@@ -81,6 +81,8 @@ local function screenFailed(err)
     Knox.failed = tostring(err)
     local s = KnoxScreen.instance or KnoxScreen.building
     KnoxScreen.instance, KnoxScreen.building = nil, nil
+    if KnoxGrid then KnoxGrid.liveGrids = {} end
+    if KnoxTheme.releaseLists then pcall(KnoxTheme.releaseLists) end
     if s then
         if s.snake then pcall(s.snake.close, s.snake) end
         -- (the dashboard and the game's hotbar it hid come back)
@@ -264,10 +266,35 @@ end
 -- the red rows), and the cursor opens once it is there. (the author 2026-11-09)
 local placing = nil   -- {player, item, open, ticks, untilMs} while it gets ready
 
+-- The wall clock keeps running on pause. At the old timeout check the
+-- actual queue, including batches merged by the game (audit, 2026-12-13).
+local function placeQueued(player, item)
+    local queues = ISTimedActionQueue.queues
+    local entry = queues and queues[player]
+    local q = entry and entry.queue
+    if not q then return false end
+    for _, action in ipairs(q) do
+        if action.item == item then return true end
+        if action.queueList then
+            for _, group in ipairs(action.queueList) do
+                if group.items then
+                    for _, it in ipairs(group.items) do if it == item then return true end end
+                end
+            end
+        end
+    end
+    return false
+end
+
 local function waitPlace()
     local p = placing
     if not p then Events.OnTick.Remove(waitPlace) return end
     local player, item = p.player, p.item
+    if player:isDead() or player ~= getSpecificPlayer(0) or not Knox.forPlayer(0) then
+        placing = nil
+        Events.OnTick.Remove(waitPlace)
+        return
+    end
     p.ticks = p.ticks + 1
     if item:getContainer() == player:getInventory()
         and player:getPrimaryHandItem() ~= item and player:getSecondaryHandItem() ~= item then
@@ -279,7 +306,11 @@ local function waitPlace()
         if KnoxScreen.instance then KnoxScreen.instance:close() end
         p.open(item, player)
     elseif (p.ticks > 2 and not ISTimedActionQueue.isPlayerDoingAction(player))
-        or getTimestampMs() > p.untilMs or player:isDead() then
+        or getTimestampMs() > p.untilMs then
+        if placeQueued(player, item) then
+            p.untilMs = getTimestampMs() + 30000
+            return
+        end
         -- (the actions were cancelled - walking, a zombie - or could not be done)
         placing = nil
         Events.OnTick.Remove(waitPlace)
@@ -304,6 +335,12 @@ local function hookPlaceObject()
         if not (playerObj and item and Knox.forPlayer(playerObj:getPlayerNum())) then
             return openCursor(item, playerObj)
         end
+        -- The new request owns the cursor even when already in the pockets.
+        if placing then
+            placing = nil
+            Events.OnTick.Remove(waitPlace)
+        end
+        if playerObj:isDead() then return end
         if KnoxScreen.instance then KnoxScreen.instance:close() end
         local inv = playerObj:getInventory()
         local inHand = playerObj:getPrimaryHandItem() == item or playerObj:getSecondaryHandItem() == item
@@ -317,7 +354,7 @@ local function hookPlaceObject()
             ISTimedActionQueue.add(ISInventoryTransferUtil.newInventoryTransferAction(
                 playerObj, item, item:getContainer(), inv))
         end
-        if not placing then Events.OnTick.Add(waitPlace) end
+        Events.OnTick.Add(waitPlace)
         placing = {player = playerObj, item = item, open = openCursor, ticks = 0,
             untilMs = getTimestampMs() + 30000}
     end
@@ -713,6 +750,12 @@ local function tellJavaMissing(inMenu)
 end
 
 Events.OnMainMenuEnter.Add(function()
+    -- Leaving the world bypasses the windows' close buttons (audit, 2026-12-13).
+    if knoxHideDeviceText then knoxHideDeviceText(nil) end
+    if knoxHideTVText then knoxHideTVText(nil) end
+    -- The hotbar can record again after the inventory was closed.
+    if KnoxGrid then KnoxGrid.liveGrids = {} end
+    if KnoxTheme.releaseLists then KnoxTheme.releaseLists() end
     if not KnoxTheme.active then tellJavaMissing(true) end
 end)
 

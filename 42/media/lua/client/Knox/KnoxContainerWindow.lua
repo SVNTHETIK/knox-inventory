@@ -264,6 +264,7 @@ function KnoxContainerWindow:close()
     -- (it folds back into the bag's tile, then goes)
     T.fold(self, function(w)
         w:setVisible(false)
+        KnoxGrid.releaseView(w.view)
         w.host:removeChild(w)
     end)
 end

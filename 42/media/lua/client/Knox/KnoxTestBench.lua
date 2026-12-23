@@ -3,7 +3,7 @@
 -- buttons that set the scene up (a test backpack with a mess in it, a pile on
 -- the floor, a line in a file) and, where it can, a check that reads the
 -- result from the grids. The author marks each point "works" / "broken" and
--- may write a note; all of it goes to Zomboid/Lua/knox_testbench.txt for
+-- may write a note; all of it goes to knox_testbench.txt for
 -- Claude to read.
 --
 -- Opened by the DEV button of the Knox screen. The button is there when the
@@ -20,7 +20,7 @@ require "Knox/KnoxTheme"
 require "Knox/KnoxWindowDrag"
 require "Knox/KnoxOrder"
 
-KnoxTestBench = ISPanel:derive("KnoxTestBench")
+KnoxTestBench = KnoxTestBench or ISPanel:derive("KnoxTestBench")
 local B = KnoxTestBench
 local T = KnoxTheme
 local REPORT = "knox_testbench.txt"
@@ -598,20 +598,41 @@ local function checkMusicNet()
 end
 
 --- Everything the bench made: off the floor, out of the pockets and bags, the backpack too.
+local function busy(player)
+    if KnoxGrid and #KnoxGrid.pendingList() > 0 or KnoxDrag and KnoxDrag.isActive() then return true end
+    -- Placing furniture and other vanilla actions can still own the item.
+    local q = ISTimedActionQueue
+    if not (player and q) then return false end
+    local queued = q.queues and q.queues[player]
+    if queued and queued.queue and #queued.queue > 0 then return true end
+    return q.isPlayerDoingAction and q.isPlayerDoingAction(player)
+end
+
 function B.cleanup(player)
+    if not player then return false end
+    if busy(player) then
+        halo(player, "IGUI_KnoxTB_AuditBusy")
+        return false
+    end
     B.clearDump()
     if B.clearStuffed then B.clearStuffed() end   -- (defined further down)
     B.removeBodies()
-    if not player then return end
+    local kept = false
     local function walk(inv, depth)
         local items = inv:getItems()
         local gone = {}
         for i = 0, items:size() - 1 do
             local it = items:get(i)
+            -- A personal item left inside a test bag must survive cleanup
+            -- along with its container (author's audit, 2026-12-13).
+            local inner = instanceof(it, "InventoryContainer") and it:getInventory()
+            if inner and depth < 3 then walk(inner, depth + 1) end
             if it:getModData().knoxBench then
-                table.insert(gone, it)
-            elseif depth < 3 and instanceof(it, "InventoryContainer") and it:getInventory() then
-                walk(it:getInventory(), depth + 1)
+                if inner and inner:getItems():size() > 0 then
+                    kept = true
+                else
+                    table.insert(gone, it)
+                end
             end
         end
         for _, it in ipairs(gone) do
@@ -625,6 +646,8 @@ function B.cleanup(player)
     triggerEvent("OnClothingUpdated", player)
     B.taken = {}
     dirtyAll()
+    if kept then halo(player, "IGUI_KnoxTB_AuditKept") end
+    return not kept
 end
 
 --- Stacks for the quick move and the stack lights: 3 bandages in the pockets
@@ -764,7 +787,7 @@ end
 -- Performance (the author's task, 2026-10-24) ------------------------------------------
 -- The counter (shared/Knox/KnoxPerf.lua) is switched by dev.perf in knox_settings.txt
 -- and starts with the next load of the Lua; what it measures goes to
--- Zomboid/Lua/knox_perf.txt, the steps of the scenario as marks in that file.
+-- knox_perf.txt, the steps of the scenario as marks in that file.
 
 function B.perfSet(on)
     T.settings["dev.perf"] = on and "1" or "0"
@@ -792,7 +815,9 @@ end
 local cycle = nil
 local function cycleTick()
     local c = cycle
-    if not c then
+    local player = getSpecificPlayer(0)
+    if not c or not player or player:isDead() or not KnoxScreen or not T.on("inventory") then
+        cycle = nil
         Events.OnTick.Remove(cycleTick)
         return
     end
@@ -808,8 +833,12 @@ local function cycleTick()
             if KnoxPerf then KnoxPerf.mark("open/close x" .. c.n .. ": end") end
             halo(getSpecificPlayer(0), "IGUI_KnoxTB_PerfCycleDone", c.n)
         end
-    elseif getSpecificPlayer(0) and not getSpecificPlayer(0):isDead() then
+    else
         Knox.open(0)
+        if not KnoxScreen.instance then
+            cycle = nil
+            Events.OnTick.Remove(cycleTick)
+        end
     end
 end
 
@@ -857,9 +886,13 @@ local function checkSettings()
     local w = KnoxSettings and KnoxSettings.instance
     if not w or not w.L then return false, getText("IGUI_KnoxTB_Res_SettingsNone") end
     local L, sh = w.L, getCore():getScreenHeight()
-    local ok = w:getHeight() <= sh - T.cell * 2 and #KnoxSettings.PAGES == 7
+    local ok = w:getHeight() <= sh - 16 and w:getWidth() <= getCore():getScreenWidth() - 16
+        and L.viewH > 0 and #KnoxSettings.PAGES == 7
     for _, p in ipairs(KnoxSettings.PAGES) do
-        if not L.pages[p] or #L.pages[p].items == 0 then ok = false end
+        local page = L.pages[p]
+        if not page or not page.h or page.h <= 0 or not (page.cards or page.items and #page.items > 0) then
+            return false, getText("IGUI_KnoxTB_AuditPage", p)
+        end
     end
     return ok, getText("IGUI_KnoxTB_Res_Settings", tostring(math.floor(w:getHeight())), tostring(sh), w.page,
         tostring(L.pages[w.page].h), tostring(L.viewH), tostring(math.floor(w:maxScroll())))
@@ -881,6 +914,7 @@ end
 
 local function checkPinned()
     local p = pinnedPost()
+    for _, post in ipairs(KnoxNews.posts or {}) do if post.roadmap then p = post break end end
     local rows = p and #KnoxNews.road(p) or 0
     local _, nowI = 0, 0
     if p then _, nowI = KnoxNews.roadNow(p) end
@@ -1247,12 +1281,13 @@ local function hitchTick()
 end
 
 function B.hitch()
+    hitchLast = nil
     if not hitch then Events.OnTick.Add(hitchTick) end
     hitch = {till = getTimestampMs() + 20000, max = 0, long = 0}
     halo(getSpecificPlayer(0), "IGUI_KnoxTB_HitchOn")
 end
 
-local function checkHitch()
+function B.checkHitch()
     local h = hitchLast
     if not h then return false, getText("IGUI_KnoxTB_Res_NoHitch") end
     return h.max < 250, getText("IGUI_KnoxTB_Res_Hitch", tostring(h.max), tostring(h.long))
@@ -1521,8 +1556,11 @@ function autoTick()
     end
     local fn = a.steps[a.step + 1]
     if not fn then
-        B.cleanup(player)
-        autoStop(player, "end", "IGUI_KnoxTB_AutoDone")
+        if B.cleanup(player) then
+            autoStop(player, "end", "IGUI_KnoxTB_AutoDone")
+        else
+            autoStop(player, "cleanup skipped", "IGUI_KnoxTB_AutoStopped")
+        end
         return
     end
     local wait, again = fn(a, player, s, t)
@@ -1540,7 +1578,7 @@ function B.autoPerf(player, detailed)
         halo(player, "IGUI_KnoxTB_AutoNoPerf")
         return
     end
-    B.cleanup(player)
+    if not B.cleanup(player) then return end
     if KnoxScreen.instance then KnoxScreen.instance:close() end
     autoMark("start")
     halo(player, "IGUI_KnoxTB_AutoOn")
@@ -1840,11 +1878,440 @@ local function rifleMags(p)
     dirtyAll()
 end
 
+-- 1.0 audit (author, 2026-12-13). These scenes only create marked
+-- inventory items on an explicit click. No floor pile, time or settings
+-- changes. The test containers stay in the pockets, never auto-equipped.
+local audit = {}
+
+function audit.find(player, role, ft)
+    local list = player:getInventory():getItems()
+    for i = 0, list:size() - 1 do
+        local it = list:get(i)
+        if it:getModData().knoxAudit == role and (not ft or it:getFullType() == ft) then return it end
+    end
+end
+
+function audit.give(inv, ft, role)
+    local it = tag(inv:AddItem(ft))
+    if it then it:getModData().knoxAudit = role end
+    return it
+end
+
+function audit.bag(player, ft, role)
+    if audit.find(player, role) then return nil end
+    if not exists(ft) or not exists("Base.Amethyst") then return nil end
+    local bag = audit.give(player:getInventory(), ft, role)
+    return bag and bag:getInventory()
+end
+
+-- Place a real stack on the next free cell. The first item gives us the
+-- actual stack limit, including any overrides installed by the author.
+function audit.stack(L, kind, n)
+    local it = audit.give(L.container, "Base.Amethyst", kind)
+    if not it then return false end
+    local w, h = KnoxFootprint.get(it)
+    local cap = KnoxGrid.stackLimit(it)
+    if w ~= 1 or h ~= 1 or not KnoxGrid.isStackable(it) or cap < 6 or cap > 200 then return false end
+    local e = {item = it, items = {it}, w = w, h = h}
+    local x, y, r = L:findFree(e)
+    if not x then return false end
+    for i = 2, n or cap - 1 do
+        local nextItem = audit.give(L.container, "Base.Amethyst", kind)
+        if not nextItem then return false end
+        e.items[i] = nextItem
+    end
+    local id = KnoxGrid.newStackId()
+    KnoxGrid.setStackId(e.items, id)
+    for _, member in ipairs(e.items) do
+        local md = member:getModData()
+        md.knoxAuditID = id
+        md.knoxAuditX, md.knoxAuditY, md.knoxAuditR = x, y, r or 0
+    end
+    KnoxGrid.writePlace(e, L.key, x, y, r)
+    L:occupy(e, x, y, r)
+    return true
+end
+
+function audit.fillPouch(player, pouch, source)
+    local G = KnoxGrid
+    local L = G.build(pouch, player, true)
+    if L.free or L.cols * L.rows > 100 or not audit.stack(L, "target") then return false end
+    -- Fill all other cells with light 1x1 tiles, respecting shaped grids.
+    local blank = {w = 1, h = 1}
+    for _ = 1, L.cols * L.rows do
+        local x, y, r = L:findFree(blank)
+        if not x then break end
+        local it = audit.give(pouch, "Base.Paperclip", "filler")
+        if not it then return false end
+        local w, h = KnoxFootprint.get(it)
+        if w ~= 1 or h ~= 1 then return false end
+        local e = {item = it, items = {it}, w = w, h = h}
+        G.setStackId(e.items, G.newStackId())
+        G.writePlace(e, L.key, x, y, r)
+        L:occupy(e, x, y, r)
+    end
+    local src = G.build(source, player, true)
+    return audit.stack(src, "one", 1) and audit.stack(src, "two", 1) and audit.stack(src, "five", 5)
+        and pouch:hasRoomFor(player, src.placed[1].item)
+end
+
+function audit.kit(player)
+    if KnoxGrid.free() then return halo(player, "IGUI_KnoxTB_AuditLimited") end
+    if audit.find(player, "pouch") or audit.find(player, "source") then
+        return halo(player, "IGUI_KnoxTB_AuditExists")
+    end
+    local pouch = audit.bag(player, "Base.Bag_FannyPackFront", "pouch")
+    local src = audit.bag(player, "Base.Bag_Schoolbag", "source")
+    local ok = pouch and src and exists("Base.Paperclip") and audit.fillPouch(player, pouch, src)
+    dirtyAll()
+    halo(player, ok and "IGUI_KnoxTB_AuditReady" or "IGUI_KnoxTB_AuditUnable")
+end
+
+function audit.pending()
+    return busy(getSpecificPlayer(0))
+end
+
+function audit.checkPouch(player, moved)
+    if audit.pending() then return false, getText("IGUI_KnoxTB_AuditBusy") end
+    local bag, src = audit.find(player, "pouch"), audit.find(player, "source")
+    if not bag or not src or KnoxGrid.free() then return false, getText("IGUI_KnoxTB_AuditNoKit") end
+    local target, source = bag:getInventory(), src:getInventory()
+    local cap, n, whole, count, ok = 0, 0, 0, 0, true
+    for _, inv in ipairs({target, source}) do
+        local L = KnoxGrid.build(inv, player, true)
+        if inv == target and L:findFree({w = 1, h = 1}) then ok = false end
+        for _, e in ipairs(L.placed) do
+            if e.overflow or e.ghost or e.reserved then ok = false end
+            for _, it in ipairs(e.items) do
+                local md = it:getModData()
+                if md.knoxAudit and it:getFullType() == "Base.Amethyst" then
+                    count = count + 1
+                    cap = KnoxGrid.stackLimit(it)
+                    if inv == target then n = n + 1 end
+                    if inv == target and (md.knoxAudit == "one" or md.knoxAudit == "two") and md.knoxS ~= e.item:getModData().knoxS then ok = false end
+                    if md.knoxAudit == "five" and inv == source and #e.items == 5 then whole = whole + 1 end
+                    if inv == source or md.knoxAudit == "target" then
+                        if md.knoxS ~= md.knoxAuditID or e.x ~= md.knoxAuditX or e.y ~= md.knoxAuditY
+                            or (e.r or 0) ~= md.knoxAuditR then ok = false end
+                    end
+                    local saved = md.knox
+                    if not KnoxGrid.validPlace(saved) or saved.k ~= L.key or saved.x ~= e.x or saved.y ~= e.y
+                        or (saved.r or 0) ~= (e.r or 0) then ok = false end
+                    if inv == target and #e.items ~= cap - 1 + moved then ok = false end
+                    if md.knoxP then ok = false end
+                end
+            end
+        end
+    end
+    return ok and cap > 0 and n == cap - 1 + moved and count == cap + 6 and whole == 5,
+        getText("IGUI_KnoxTB_AuditStack", n, cap, count - n, count)
+end
+
+function audit.joined(player)
+    local ok, message = audit.checkPouch(player, 1)
+    if ok then
+        -- The transfer itself, not just the kit, must survive a save. Only
+        -- the two bags made by this bench participate (QA, 2026-12-13).
+        local bag, src = audit.find(player, "pouch"), audit.find(player, "source")
+        local md = bag:getModData()
+        if md.knoxAuditSource ~= src:getID() then
+            md.knoxAuditSource = src:getID()
+            audit.joinedHere = bag:getID()
+        end
+    end
+    return ok, message
+end
+
+function audit.reloaded(player)
+    local bag, src = audit.find(player, "pouch"), audit.find(player, "source")
+    if not bag or not src or bag:getModData().knoxAuditSource ~= src:getID() then
+        return false, getText("IGUI_KnoxTB_AuditJoinFirst")
+    end
+    if audit.joinedHere == bag:getID() then return false, getText("IGUI_KnoxTB_AuditReloadFirst") end
+    return audit.checkPouch(player, 1)
+end
+
+-- Count actual tiles, not the grid capacity. Ignore a hand's reserved
+-- silhouette but refuse a check during a transfer. Compare each item's
+-- footprint to the active cell map and detect duplicate item identities.
+function audit.inspect(L)
+    local n, bad, seen = 0, 0, {}
+    for _, e in ipairs(L.placed) do
+        if not e.ghost and not e.reserved then
+            local w, h = KnoxGrid.dims(e, e.r)
+            if not e.overflow then
+                for y = e.y, e.y + h - 1 do
+                    for x = e.x, e.x + w - 1 do
+                        if L:cellAt(x, y) ~= e then bad = bad + 1 end
+                    end
+                end
+            end
+            for _, it in ipairs(e.items) do
+                if seen[it] then bad = bad + 1 end
+                seen[it] = true
+                n = n + 1
+            end
+        end
+    end
+    return n, bad
+end
+
+-- Seed an empty test bag with gaps using the real column count. Repeated
+-- runs compact this bag alone. Never sort a bag holding anything else.
+local STRESS_N = 600
+function audit.stress(player)
+    if not KnoxGrid.free() then return halo(player, "IGUI_KnoxTB_AuditFree") end
+    if audit.find(player, "large") then return halo(player, "IGUI_KnoxTB_AuditExists") end
+    local inv = audit.bag(player, "Base.Bag_DuffelBag", "large")
+    if not inv then return halo(player, "IGUI_KnoxTB_AuditUnable") end
+    local L = KnoxGrid.build(inv, player, true)
+    audit.ms = nil
+    for i = 0, STRESS_N - 1 do
+        local it = audit.give(inv, "Base.Amethyst", "largeItem")
+        if not it then return halo(player, "IGUI_KnoxTB_AuditUnable") end
+        local w, h = KnoxFootprint.get(it)
+        if w ~= 1 or h ~= 1 then return halo(player, "IGUI_KnoxTB_AuditUnable") end
+        local e = {item = it, items = {it}}
+        KnoxGrid.setStackId(e.items, KnoxGrid.newStackId())
+        KnoxGrid.writePlace(e, L.key, i % L.cols, 2 * math.floor(i / L.cols) + 1, 0)
+    end
+    dirtyAll()
+    halo(player, "IGUI_KnoxTB_AuditReady")
+end
+
+function audit.large(player)
+    local bag = audit.find(player, "large")
+    if not bag or not KnoxGrid.free() or audit.pending() then return end
+    local inv = bag:getInventory()
+    local items = inv:getItems()
+    if items:size() ~= STRESS_N then return end
+    for i = 0, items:size() - 1 do
+        if items:get(i):getModData().knoxAudit ~= "largeItem" then return end
+    end
+    return KnoxGrid.build(inv, player, true)
+end
+
+function audit.compact(player)
+    local L = audit.large(player)
+    if not L or #L.placed ~= STRESS_N then return halo(player, "IGUI_KnoxTB_AuditNoStress") end
+    local view = {layout = L, container = L.container, markDirty = function() end}
+    local before = getTimestampMs()
+    KnoxOrder.compact(view)
+    audit.ms, audit.measured = getTimestampMs() - before, L.key
+    dirtyAll()
+    print("[Knox] bench: compact " .. STRESS_N .. " tiles, " .. audit.ms .. " ms")
+    halo(player, "IGUI_KnoxTB_AuditTime", audit.ms)
+end
+
+function audit.checkStress(player)
+    local L = audit.large(player)
+    if not L then return false, getText("IGUI_KnoxTB_AuditNoStress") end
+    if audit.ms == nil or audit.measured ~= L.key then return false, getText("IGUI_KnoxTB_AuditCompactFirst") end
+    local n, bad = audit.inspect(L)
+    for i = 0, STRESS_N - 1 do
+        if not L:cellAt(i % L.cols, math.floor(i / L.cols)) then bad = bad + 1 end
+    end
+    return n == STRESS_N and #L.placed == n and bad == 0,
+        getText("IGUI_KnoxTB_AuditDense", n, bad, tostring(audit.ms))
+end
+
+-- Check the pages at open time and count errors until the author checks.
+function audit.settings()
+    audit.videoErrors = errorCount()
+    audit.videoOk, audit.videoText = false, nil
+    openSettings()
+    audit.videoOk, audit.videoText = checkSettings()
+end
+
+function audit.video()
+    if not audit.videoOk then return false, audit.videoText or getText("IGUI_KnoxTB_AuditOpen") end
+    local n = errorCount()
+    if not n or not audit.videoErrors then return false, getText("IGUI_KnoxTB_Res_NoCount") end
+    return n == audit.videoErrors, getText("IGUI_KnoxTB_AuditErrors", n - audit.videoErrors)
+end
+
+function audit.pack(player)
+    if audit.find(player, "regular") then return halo(player, "IGUI_KnoxTB_AuditExists") end
+    local inv = audit.bag(player, BAG, "regular")
+    if not inv then return halo(player, "IGUI_KnoxTB_AuditUnable") end
+    local bag = inv:getContainingItem()
+    bag:getModData().knoxBenchBag = true
+    for _, ft in ipairs({"Base.HandTorch", "Base.Battery", "Base.WaterBottle", "Base.Book", "Base.Pencil",
+            "Base.Socks_Ankle", "Base.Shirt_FormalWhite", "Base.Bandage", "Base.Bandage", "Base.Bandage"}) do
+        if not exists(ft) or not audit.give(inv, ft, "sample") then return halo(player, "IGUI_KnoxTB_AuditUnable") end
+    end
+    dirtyAll()
+    halo(player, "IGUI_KnoxTB_AuditReady")
+end
+
+-- Save only scalar ids and coordinates, never the character or the bag.
+-- Compare the real tile after the author's action (audit, 2026-12-13).
+function audit.rememberTorch(player)
+    audit.torch = nil
+    if audit.pending() then return halo(player, "IGUI_KnoxTB_AuditBusy") end
+    local bag = audit.find(player, "regular")
+    if not bag then return halo(player, "IGUI_KnoxTB_AuditNeedPack") end
+    local it = audit.find(player, "sample", "Base.HandTorch")
+    if it and T.switch("home")
+        and (it == player:getPrimaryHandItem() or it == player:getSecondaryHandItem()) then
+        local hp = it:getModData().knoxH
+        local L = KnoxGrid.build(bag:getInventory(), player, true)
+        if KnoxGrid.validPlace(hp) and hp.k == L.key then
+            audit.torch = {bag = bag:getID(), id = it:getID(), x = hp.x, y = hp.y, r = hp.r or 0}
+            return halo(player, "IGUI_KnoxTB_AuditRemembered")
+        end
+    end
+    halo(player, "IGUI_KnoxTB_AuditNeedTorch")
+end
+
+function audit.returned(player)
+    if audit.pending() then return false, getText("IGUI_KnoxTB_AuditBusy") end
+    local bag, mark = audit.find(player, "regular"), audit.torch
+    if not mark or not bag or mark.bag ~= bag:getID() then return false, getText("IGUI_KnoxTB_AuditRemember") end
+    local inv = bag:getInventory()
+    local L = KnoxGrid.build(inv, player, true)
+    local e = L:cellAt(mark.x, mark.y)
+    local it = e and e.item
+    local md = it and it:getModData()
+    local ok = it and it:getID() == mark.id and it:getContainer() == inv and not md.knoxP and not md.knoxH
+        and not e.ghost and not e.reserved and not e.held and not e.overflow
+        and e.x == mark.x and e.y == mark.y and (e.r or 0) == mark.r
+        and it ~= player:getPrimaryHandItem() and it ~= player:getSecondaryHandItem()
+    return ok or false, getText(ok and "IGUI_KnoxTB_AuditSame" or "IGUI_KnoxTB_AuditMissing", mark.x + 1, mark.y + 1)
+end
+
+function audit.matches(player)
+    if audit.pending() then return false, getText("IGUI_KnoxTB_AuditBusy") end
+    local bag = audit.find(player, "regular")
+    local inv = bag and bag:getInventory()
+    local saved = inv and KnoxOrder.layoutOf(inv)
+    if not saved or #saved.e == 0 then return false, getText("IGUI_KnoxTB_AuditNoLayout") end
+    local L = KnoxGrid.build(inv, player, true)
+    local matches, seen = 0, {}
+    for _, slot in ipairs(saved.e) do
+        if type(slot) == "table" and type(slot.x) == "number" and type(slot.y) == "number" then
+            local e = L:cellAt(slot.x, slot.y)
+            if e and not seen[e] and not e.ghost and not e.reserved and e.item:getFullType() == slot.t
+                and e.x == slot.x and e.y == slot.y and (e.r or 0) == (slot.r or 0) then
+                matches, seen[e] = matches + 1, true
+            end
+        end
+    end
+    return matches == #saved.e, getText("IGUI_KnoxTB_AuditLayout", matches, #saved.e)
+end
+
+-- Stage a displaced light in the tagged backpack only. Sorting is left
+-- to the real bag window, including its refresh (author, 2026-12-14).
+function audit.displace(player)
+    if audit.pending() then return halo(player, "IGUI_KnoxTB_AuditBusy") end
+    local bag = audit.find(player, "regular")
+    if not bag then
+        audit.pack(player)
+        bag = audit.find(player, "regular")
+    end
+    if not bag then return end
+    local inv = bag:getInventory()
+    local items = inv:getItems()
+    if items:size() ~= 10 then return halo(player, "IGUI_KnoxTB_AuditFresh") end
+    for i = 0, items:size() - 1 do
+        if items:get(i):getModData().knoxAudit ~= "sample" then return halo(player, "IGUI_KnoxTB_AuditFresh") end
+    end
+    local L = KnoxGrid.build(inv, player)
+    for _, e in ipairs(L.placed) do
+        if e.item:getFullType() == "Base.HandTorch" and not e.overflow and not KnoxActions.isLocked(e) then
+            local x, y, r = L:findFree(e)
+            if not x then break end
+            if KnoxOrder.layoutOf(inv) then
+                if not audit.matches(player) then return halo(player, "IGUI_KnoxTB_AuditSortFirst") end
+            else
+                KnoxOrder.saveLayout({layout = L, container = inv, markDirty = function() end})
+                if not audit.matches(player) then break end
+            end
+            audit.shifted = {bag = bag:getID(), id = e.item:getID(), x = e.x, y = e.y, r = e.r or 0}
+            KnoxGrid.writePlace(e, L.key, x, y, r)
+            dirtyAll()
+            return halo(player, "IGUI_KnoxTB_AuditShifted", e.x + 1, e.y + 1)
+        end
+    end
+    halo(player, "IGUI_KnoxTB_AuditFresh")
+end
+
+function audit.template(player)
+    local bag, pos = audit.find(player, "regular"), audit.shifted
+    if not bag or not pos or bag:getID() ~= pos.bag then return false, getText("IGUI_KnoxTB_AuditPrepare") end
+    local ok, text = audit.matches(player)
+    if not ok then return false, text end
+    local e = KnoxGrid.build(bag:getInventory(), player, true):cellAt(pos.x, pos.y)
+    if not e or e.item:getID() ~= pos.id or e.x ~= pos.x or e.y ~= pos.y or (e.r or 0) ~= pos.r then
+        return false, getText("IGUI_KnoxTB_AuditSortFirst")
+    end
+    return true, text
+end
+
+function audit.afterSort(player)
+    local L = audit.large(player)
+    if not L then return false, getText("IGUI_KnoxTB_AuditNoStress") end
+    local n, bad = audit.inspect(L)
+    local e = L.placed[1]
+    local cap = e and KnoxGrid.stackLimit(e.item) or 0
+    local expected = cap > 0 and math.ceil(STRESS_N / cap) or 0
+    for _, tile in ipairs(L.placed) do
+        if tile.overflow or #tile.items > cap then bad = bad + 1 end
+    end
+    return n == STRESS_N and #L.placed == expected and bad == 0,
+        getText("IGUI_KnoxTB_AuditMerged", n, #L.placed, expected)
+end
+
+function audit.water(player)
+    if audit.pending() then return halo(player, "IGUI_KnoxTB_AuditBusy") end
+    local old, pot = audit.find(player, "bottle"), audit.find(player, "pan")
+    if old or pot then
+        if not (old and pot and old:getFluidContainer() and pot:getFluidContainer() and KnoxFluidWindow and ISFluidContainer) then
+            return halo(player, "IGUI_KnoxTB_AuditNoWater")
+        end
+        local w = KnoxFluidWindow.open(player, ISFluidContainer:new(old:getFluidContainer()), true)
+        w:setSide(w.right, pot)
+        return
+    end
+    if not (KnoxFluidWindow and ISFluidContainer and FluidType and exists("Base.WaterBottle") and exists("Base.Pot")) then
+        return halo(player, "IGUI_KnoxTB_AuditUnable")
+    end
+    local inv = player:getInventory()
+    local bottle = audit.give(inv, "Base.WaterBottle", "bottle")
+    local pan = audit.give(inv, "Base.Pot", "pan")
+    local left, right = bottle and bottle:getFluidContainer(), pan and pan:getFluidContainer()
+    dirtyAll()
+    if not (left and right and left:getCapacity() >= 0.8 and right:getCapacity() >= 0.8) then
+        return halo(player, "IGUI_KnoxTB_AuditUnable")
+    end
+    -- Only the two new test items are filled/emptied.
+    left:Empty()
+    right:Empty()
+    left:addFluid(FluidType.Water, 0.8)
+    if math.abs(left:getAmount() - 0.8) > 0.0005 then return halo(player, "IGUI_KnoxTB_AuditUnable") end
+    local w = KnoxFluidWindow.open(player, ISFluidContainer:new(left), true)
+    w:setSide(w.right, pan)
+end
+
+function audit.poured(player)
+    if audit.pending() then return false, getText("IGUI_KnoxTB_AuditBusy") end
+    local bottle, pan = audit.find(player, "bottle"), audit.find(player, "pan")
+    local left, right = bottle and bottle:getFluidContainer(), pan and pan:getFluidContainer()
+    if not (left and right) then return false, getText("IGUI_KnoxTB_AuditNoWater") end
+    local a, b = math.floor(left:getAmount() * 1000 + 0.5), math.floor(right:getAmount() * 1000 + 0.5)
+    return a == 400 and b == 400, getText("IGUI_KnoxTB_AuditWater", a, b)
+end
+
+-- Only situations that need real input, a save or a visible frame (author, 2026-12-14).
 B.POINTS = {
-    -- (group: the report a point checks - a caption row above its points, the author 2026-11-09:
-    -- "to see which report I am checking")
-    -- (all passed by the author 2026-11-14, marks in knox_testbench_1411.txt)
-    -- (all passed by the author 2026-11-15, marks in knox_testbench_1511.txt)
+    {group = "av", id = "audit_video", menu = true, actions = {{"Settings", audit.settings}}, check = audit.video},
+    {group = "ap", id = "audit_bag", actions = {{"AuditKit", audit.kit}}, check = audit.joined},
+    {group = "ap", id = "audit_reload", check = audit.reloaded},
+    {group = "ai", id = "audit_template", actions = {{"AuditShift", audit.displace}}, check = audit.template},
+    {group = "ai", id = "audit_home", actions = {{"AuditPack", audit.pack}, {"AuditMark", audit.rememberTorch}}, check = audit.returned},
+    {group = "ai", id = "audit_water", actions = {{"AuditWater", audit.water}}, check = audit.poured},
+    {group = "at", id = "audit_stress", actions = {{"AuditLarge", audit.stress}, {"AuditCompact", audit.compact}}, check = audit.checkStress},
+    {group = "at", id = "audit_merge", check = audit.afterSort},
 }
 
 -- The report ----------------------------------------------------------------------
@@ -1856,10 +2323,15 @@ function B.save()
     if not w then return end
     w:write("Knox test bench " .. RELEASE .. " | mod " .. tostring(Knox and Knox.VERSION or "?") .. " | ms " .. getTimestampMs() .. "\r\n")
     w:write("id|verdict|auto ok|auto|note\r\n")
-    for _, p in ipairs(B.POINTS) do
-        local s = B.state[p.id] or {}
-        w:write(p.id .. "|" .. (s.verdict or "-") .. "|" .. (s.autoOk == nil and "-" or tostring(s.autoOk)) .. "|"
+    local written = {}
+    local function record(id, s)
+        written[id] = true
+        w:write(id .. "|" .. (s.verdict or "-") .. "|" .. (s.autoOk == nil and "-" or tostring(s.autoOk)) .. "|"
             .. clean(s.auto) .. "|" .. clean(s.note) .. "\r\n")
+    end
+    for _, p in ipairs(B.POINTS) do record(p.id, B.state[p.id] or {}) end
+    for id, s in pairs(B.state) do
+        if not written[id] and (s.verdict or s.auto or (s.note and s.note ~= "")) then record(id, s) end
     end
     w:close()
 end
@@ -1920,7 +2392,7 @@ function B:createChildren()
     -- window outgrew the screen and covered the game, the author 2026-10-22)
     local footH = (T.fontH(T.fontText) + 2) * 3 + T.fontTileH * 2
     local listH = self.headerH + pad + #self.rows * (self.rowH + 2) + pad + footH
-    local w, h = math.floor(c * 15), math.max(math.floor(c * 10.5), math.min(listH + pad, math.floor(c * 12)))
+    local w, h = math.floor(c * 15), math.max(math.floor(c * 11.5), math.min(listH + pad, math.floor(c * 12)))
     self.listTop = self.headerH + pad
     self.listBottom = h - pad - footH
     self.visRows = math.max(1, math.floor((self.listBottom - self.listTop + 2) / (self.rowH + 2)))
@@ -1947,6 +2419,7 @@ function B:stateOf(id)
 end
 
 function B:showNote()
+    self.btns, self.verdicts = nil, nil   -- ignore stale buttons before the new point renders
     -- (no points at all - every one passed and taken out: the window opens empty; it fell
     -- on its first frame, the author 2026-11-14)
     if not self:point() then return end
@@ -2075,7 +2548,7 @@ function B:prerender()
     end
     local s = self:stateOf(p.id)
     local x, y, pw = self.paneX, self.headerH + pad, self.paneW
-    T.caps(self, getText("IGUI_KnoxTB_" .. p.id), x, y, T.color.accent)
+    T.caps(self, getText("IGUI_KnoxTB_" .. p.id .. "_Title"), x, y, T.color.accent)
     y = y + fc + pad
     local function block(label, key)
         T.text(self, T.upper(getText(label)), x, y, T.color.dim, T.fontTile)
@@ -2186,6 +2659,8 @@ function B:onMouseDown(x, y)
                 s.autoOk, s.auto = ok == true, text
                 B.save()
             elseif b.fn then
+                local s = self:stateOf(p.id)
+                s.autoOk, s.auto = nil, nil
                 b.fn(self:player(), self.playerNum)
             end
             return true
@@ -2232,6 +2707,25 @@ function B:close()
     if B.instance == self then B.instance = nil end
 end
 
+-- AlwaysOnTop is shared by settings and other windows. Move the DEV
+-- bench to the end of the actual draw/input list after the engine sorts it.
+local function keepBenchOnTop()
+    local bench = B.instance
+    if not bench or not bench.javaObject or not bench:getIsVisible() then return end
+    local element = bench.javaObject
+    local ui = UIManager.getUI()
+    local last = ui:size() - 1
+    if last < 1 or ui:get(last) == element then return end
+    for i = last - 1, 0, -1 do
+        if ui:get(i) == element then
+            for j = i, last - 1 do ui:set(j, ui:get(j + 1)) end
+            ui:set(last, element)
+            return
+        end
+    end
+end
+Events.OnPreUIDraw.Add(keepBenchOnTop)
+
 -- A window of its own over everything, not a child of the Knox screen: it stays
 -- when the inventory is closed, and opens in the game's main menu too (the author
 -- 2026-10-28)
@@ -2255,6 +2749,12 @@ end
 -- Main menu <-> game: the screen's windows are thrown away there, and the cell and
 -- fonts change - the bench left open is made anew in the next one
 local function reopen()
+    -- A new world cannot inherit a completed measurement from the previous one.
+    audit.joinedHere, audit.torch, audit.videoOk, audit.shifted = nil, nil, nil, nil
+    audit.ms, audit.measured = nil, nil
+    if cycle then cycle = nil Events.OnTick.Remove(cycleTick) end
+    if hitch then hitch = nil Events.OnTick.Remove(hitchTick) end
+    hitchLast = nil
     local b = B.instance
     if not b then return end
     local sel, scroll = b.sel, b.scroll
@@ -2263,6 +2763,12 @@ local function reopen()
     if B.instance then
         B.instance.sel, B.instance.scroll = sel, scroll
         B.instance:showNote()
+    end
+end
+function B.knoxHotReload()
+    if B.instance then
+        B.instance:close()
+        B.toggle(0)
     end
 end
 Events.OnMainMenuEnter.Add(reopen)
@@ -2303,7 +2809,8 @@ Events.OnKeyPressed.Add(function(key)
         B.instance:close()
         return
     end
-    if getSpecificPlayer(0) and KnoxScreen and not KnoxScreen.instance then Knox.open(0) end
+    -- Insert still opens the bench with vanilla inventory or a missing jar.
+    if KnoxScreen and not KnoxScreen.instance and Knox and Knox.forPlayer and Knox.forPlayer(0) then Knox.open(0) end
     B.toggle(KnoxScreen and KnoxScreen.instance and KnoxScreen.instance.playerNum or 0)
 end)
 

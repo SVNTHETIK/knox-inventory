@@ -12,6 +12,9 @@
 require "ISUI/ISPanel"
 require "Knox/KnoxTheme"
 
+-- Author, 2026-12-21. Viewpoint may have replaced FMOD during a mods reload.
+if knoxMusicMixer then knoxMusicMixer() end
+
 local T = KnoxTheme
 
 KnoxMenuMusic = KnoxMenuMusic or {}
@@ -56,14 +59,33 @@ function MM.stations() return MM.ctx == "car" and MM.theme() == "game" end
 
 -- Settings ---------------------------------------------------------------------
 
---- The theme ("game", "mine") and, for "mine", the folder or nil. The game's
---- music when nothing (or a theme no longer there) is chosen.
+-- Both menu roots stay pinned. Older "mine" settings followed the picked
+-- directory, so save explicit roots on new choices. Cars still use "mine".
+local extra, extraName, scanned
+local function readRoot()
+    extra, extraName, scanned = nil, nil, true
+    if not knoxMenuLibrary or not knoxMusicFolder then return end
+    local path = knoxMenuLibrary("path", "")
+    if path and path ~= "" and path ~= knoxMusicFolder() then
+        extra = path
+        extraName = string.match(string.gsub(path, "\\", "/"), "([^/]+)/?$") or path
+        if T.upper(extraName) == "KNOX" then extraName = "+ " .. extraName end
+    end
+end
+
 function MM.theme()
     local v = T.settings[themeKey()] or ""
-    local base, folder = string.match(v, "^(mine):(.+)$")
-    if base then return base, folder end
-    if v == "mine" then return "mine", nil end
-    return "game", nil
+    local base, folder = string.match(v, "^([^:]+):(.+)$")
+    base = base or v
+    if MM.ctx == "car" then
+        if base == "mine" then return "mine", folder, "mine" end
+    else
+        if not scanned then readRoot() end
+        if base == "mine" then base = extra and "extra" or "knox" end
+        if base == "extra" and not extra then base, folder = "knox", nil end
+        if base == "knox" or base == "extra" then return "mine", folder, base end
+    end
+    return "game", nil, "game"
 end
 
 function MM.vol()
@@ -97,11 +119,17 @@ end
 
 -- The player's own files --------------------------------------------------------
 
---- {all = {paths}, folders = {{name, paths}}} of Zomboid/knox_music.
-function MM.mine()
+-- Author, 23 Dec. A picked desktop library belongs only to the menu.
+local function localSongs(root)
+    if root == "extra" and MM.ctx ~= "car" and knoxMenuLibrary then return knoxMenuLibrary("list", "") or "" end
+    return knoxMusicList and knoxMusicList() or ""
+end
+
+--- {all = {paths}, folders = {{name, paths}}} relative to the active library.
+function MM.mine(root)
     local all, byName, folders = {}, {}, {}
-    if knoxMusicList then
-        for path in string.gmatch(knoxMusicList() or "", "[^\n]+") do
+    if knoxMusicList or knoxMenuLibrary then
+        for path in string.gmatch(localSongs(root), "[^\n]+") do
             table.insert(all, path)
             local folder = string.match(path, "^([^/]+)/")
             if folder then
@@ -119,7 +147,8 @@ end
 --- Can this theme play here?
 function MM.available(id)
     if id == "mine" then
-        return knoxMusicList ~= nil and (knoxMusicList() or "") ~= ""
+        local _, _, root = MM.theme()
+        return localSongs(root) ~= ""
     end
     return true
 end
@@ -153,7 +182,7 @@ function MM.gameSilenced()
 end
 
 function MM.buildList()
-    local id, folder = MM.theme()
+    local id, folder, root = MM.theme()
     local list = {}
     if id == "game" and MM.ctx == "car" then
         -- the car's broadcast: the game's radio plays it; the list is the set's
@@ -165,7 +194,7 @@ function MM.buildList()
         -- the game's event, played by Knox itself
         list = {{name = "KnoxGameMenuMusic", title = getText("IGUI_KnoxMusic_GameNow"), kind = "sound"}}
     elseif id == "mine" then
-        local mine = MM.mine()
+        local mine = MM.mine(root)
         local paths = mine.all
         if folder then
             paths = {}
@@ -173,7 +202,7 @@ function MM.buildList()
                 if f.name == folder then paths = f.paths end
             end
         end
-        for _, p in ipairs(paths) do table.insert(list, {name = p, title = titleOf(p), kind = "file"}) end
+        for _, p in ipairs(paths) do table.insert(list, {name = p, title = titleOf(p), kind = "file", root = root}) end
         if MM.shuffleOn() then shuffle(list) end
     end
     MM.list = list
@@ -340,7 +369,8 @@ function MM.play(i)
         return
     end
     if tr.kind == "file" then
-        if knoxMusicPlay and knoxMusicPlay(tr.name, volume()) then MM.playing = {kind = "file", name = tr.name} end
+        local play = tr.root == "extra" and MM.ctx ~= "car" and knoxMenuTrack or knoxMusicPlay
+        if play and play(tr.name, volume()) then MM.playing = {kind = "file", name = tr.name, root = tr.root} end
     else
         -- (a sound of the game or a mod, as they play it; one left playing by a
         -- Lua before this one is stopped first - see stopHiss)
@@ -379,7 +409,8 @@ function MM.choose(value)
     local cur = MM.playing
     T.settings[themeKey()] = value
     T.saveSettings()
-    if was == "mine" and MM.theme() == "mine" and cur and cur.kind == "file" then
+    local id, _, root = MM.theme()
+    if was == "mine" and id == "mine" and cur and cur.kind == "file" and cur.root == root then
         -- one's own folder to another (or to all of one's music): the track playing
         -- goes on, the new folder's list after it (the author, 2026-10-21: switching
         -- folders in the radio's card changed the track)
@@ -437,8 +468,41 @@ function MM.foreignTick()
 end
 
 --- Every frame in the menu: the next track when one ends, the volume as the slider.
+local function libraryResult()
+    if MM.ctx == "car" or not MM.folderPending or not knoxMenuLibrary then return end
+    local state = knoxMenuLibrary("state", "")
+    if state == "busy" then return end
+    MM.folderPending = nil
+    if state == "cancel" then return end
+    local card = KnoxRadioCard.instance
+    if state == "changed" then
+        local id, _, old = MM.theme()
+        readRoot()
+        local root = extra and "extra" or "knox"
+        local any = localSongs(root) ~= ""
+        if id == "mine" and old == "extra" then
+            MM.stopTrack()
+            MM.choose(any and root or (localSongs("knox") ~= "" and "knox" or "game"))
+        elseif id == "mine" and old == "knox" then
+            -- Pin an old default selection before "mine" can change meaning.
+            local v = T.settings[themeKey()]
+            if string.match(v, "^mine") then
+                T.settings[themeKey()] = string.gsub(v, "^mine", "knox")
+                T.saveSettings()
+            end
+        end
+        if card then
+            card.chips = nil
+            card.listTop = 0
+            card.hint = getText(any and "IGUI_KnoxMusic_FolderAt" or "IGUI_KnoxMusic_EmptyAt", knoxMenuLibrary("path", ""))
+        end
+    elseif card then card.hint = getText("IGUI_KnoxMusic_PickFailed") end
+    if card then card.hintAt = getTimestampMs() end
+end
+
 function MM.update()
     if not MM.active then return end
+    if MM.folderPending then libraryResult() end
     -- (the game paused under the car's music: everything waits - KnoxCarRadio)
     if MM.hold then return end
     -- the hiss with the track: on as one starts, off when it stops or ends
@@ -639,20 +703,30 @@ function RC:new()
 end
 
 --- The themes as chips: {value, label, ok}.
-local function chipList()
-    local out = {}
-    local mine = MM.mine()
-    for _, id in ipairs(MM.THEMES) do
-        local ok = MM.available(id) or id == "mine"
-        -- (in the car the game's theme is the set's broadcast)
-        local label = getText("IGUI_KnoxMusic_Chip_" .. ((MM.ctx == "car" and id == "game") and "car" or id))
-        table.insert(out, {value = id, label = label, ok = ok, empty = id == "mine" and not MM.available("mine")})
-        if id == "mine" then
-            for _, f in ipairs(mine.folders) do
-                table.insert(out, {value = "mine:" .. f.name, label = f.name, ok = true, folder = true})
-            end
-        end
+-- Layout runs every frame. Rescan only on open, selection or a slow tick.
+local function chipList(card)
+    local _, _, current = MM.theme()
+    local now = getTimestampMs()
+    local carMode = MM.ctx == "car"
+    if card.chips and card.chipRoot == current and card.chipCar == carMode
+        and now >= card.chipTime and now - card.chipTime < 2000 then return card.chips end
+    local out = {{value = "game", label = getText(carMode and "IGUI_KnoxMusic_Chip_car" or "IGUI_KnoxMusic_Chip_game"), ok = true}}
+    local function source(root, label, title)
+        local mine = MM.mine(root)
+        table.insert(out, {value = root, label = label, tip = title, ok = true, empty = #mine.all == 0})
+        return mine
     end
+    local root = carMode and "mine" or "knox"
+    local title = carMode and getText("IGUI_KnoxMusic_mine") or "Knox"
+    local active = source(root, carMode and getText("IGUI_KnoxMusic_Chip_mine") or "Knox", title)
+    if not carMode and extra then
+        local custom = source("extra", extraName, extra)
+        if current == "extra" then root, active, title = "extra", custom, extraName end
+    end
+    for _, f in ipairs(active.folders) do
+        table.insert(out, {value = root .. ":" .. f.name, label = f.name, ok = true, folder = true, tip = title .. ": " .. f.name})
+    end
+    card.chips, card.chipRoot, card.chipCar, card.chipTime = out, current, carMode, now
     return out
 end
 
@@ -723,8 +797,9 @@ function RC:layout()
     for i, n in ipairs(names) do cols[i] = L.buttons[n][1] end
     local nc = #names
     local function spanW(c1, k) return cols[c1 + k - 1] + L.btn - cols[c1] end
-    local col, cy, last = 1, y, nc - 1      -- (the first row leaves the last column to the folder)
-    for _, c in ipairs(chipList()) do
+    local picker = MM.ctx ~= "car" and knoxMenuLibrary ~= nil
+    local col, cy, last = 1, y, nc - (picker and 2 or 1)
+    for _, c in ipairs(chipList(self)) do
         local need = T.measure(T.fontTile, T.upper(c.label)) + pad * 2
         local k = 2
         while k < nc and spanW(1, k) < need do k = k + 1 end
@@ -735,7 +810,8 @@ function RC:layout()
         table.insert(L.chips, {cols[col], cy, spanW(col, k), L.btn, c = c})
         col = col + k
     end
-    L.folder = {cols[nc], y, L.btn, L.btn}
+    L.folder = {cols[picker and nc-1 or nc], y, L.btn, L.btn}
+    if picker then L.add = {cols[nc], y, L.btn, L.btn} end
     y = cy + L.btn + pad
     L.h = y + f
     self.L = L
@@ -762,6 +838,7 @@ function RC.track(r, over, sceneW)
         card.lastWanted = now
         if not card.shownAt then card.shownAt, card.goneAt = now, nil end
         if not card:getIsVisible() then
+            card.chips = nil
             card:setVisible(true)
             card:bringToTop()
         end
@@ -829,7 +906,7 @@ function RC:prerender()
     local w, h, pad, f = L.w, L.h, T.pad, L.frame
     local mx, my = self:getMouseX(), self:getMouseY()
     local over = self:isMouseOver()
-    local id, folder = MM.theme()
+    local id, folder, root = MM.theme()
     local tip = nil
 
     -- the window and its sand frame, as a hero's card
@@ -868,6 +945,7 @@ function RC:prerender()
     local lines = T.wrap(title, T.fontHeader, tw)
     local nl = math.min(2, #lines)
     local themeName = getText("IGUI_KnoxMusic_" .. ((inCar and id == "game") and "car" or id)) .. (folder and (": " .. folder) or "")
+    if id == "mine" and not inCar then themeName = (root == "extra" and extraName or "Knox") .. (folder and (": " .. folder) or "") end
     if #MM.list > 1 and MM.at > 0 then themeName = themeName .. "   " .. MM.at .. " / " .. #MM.list end
     local blockH = nl * fh + 2 + T.fontTileH
     local ty = hr[2] + math.floor((hr[4] - blockH) / 2)
@@ -1020,7 +1098,7 @@ function RC:prerender()
     end
 
     -- the themes and the folder button
-    local current = folder and ("mine:" .. folder) or id
+    local current = folder and (root .. ":" .. folder) or root
     for _, cr in ipairs(L.chips) do
         local c = cr.c
         local on = c.value == current
@@ -1033,11 +1111,7 @@ function RC:prerender()
         T.inkCentre(self, T.fit(T.upper(c.label), T.fontTile, cr[3] - pad * 2), cr[1], cr[2], cr[3], cr[4], col.r, col.g, col.b, a, T.fontTile)
         if hot then
             if c.empty then tip = getText("IGUI_KnoxMusic_Need_mine")
-            else
-                local key = c.folder and "mine" or c.value
-                if inCar and key == "game" then key = "car" end
-                tip = getText("IGUI_KnoxMusic_" .. key) .. (c.folder and (": " .. c.label) or "")
-            end
+            else tip = c.tip or getText(inCar and "IGUI_KnoxMusic_car" or "IGUI_KnoxMusic_game") end
         end
     end
     local fb = L.folder
@@ -1047,6 +1121,20 @@ function RC:prerender()
     drawIcon(self, "folder", fb[1] + math.floor((fb[3] - L.icon) / 2), fb[2] + math.floor((fb[4] - L.icon) / 2), L.icon,
         hotFolder and T.color.accent or T.color.text, a)
     if hotFolder then tip = getText("IGUI_KnoxMusic_OpenFolder") end
+    if L.add then
+        local r = L.add
+        local hot = over and T.inRect(mx, my, r)
+        local col = hot and T.color.accent or T.color.text
+        T.rect(self, r[1], r[2], r[3], r[4], T.color.cell, a)
+        T.tileFrame(self, r[1], r[2], r[3], r[4], hot and col or T.color.tileFrame, a)
+        local line = 2 + r[3] % 2
+        local arm = math.max(3, math.floor(L.icon * .31))
+        local x, y = r[1] + (r[3]-line)/2, r[2] + (r[4]-line)/2
+        T.rect(self, x-arm, y, line+2*arm, line, col, a)
+        T.rect(self, x, y-arm, line, arm, col, a)
+        T.rect(self, x, y+line, line, arm, col, a)
+        if hot then tip = getText("IGUI_KnoxMusic_PickHint") end
+    end
 
     -- the line under the title: the theme, or what the thing under the mouse
     -- does (the folder's place after a click on the folder button, for a while).
@@ -1070,11 +1158,16 @@ function RC:volAt(x)
     MM.setVol((x - vr[1]) / math.max(1, vr[3]))
 end
 
-function RC.openFolder(self)
+function RC.openFolder(self, source)
+    local _, _, root = MM.theme()
     -- (opened, the window is in front of the player: no path to read; not opened,
     -- the path)
-    if knoxMusicOpenFolder and knoxMusicOpenFolder() then
-        self.hint = getText("IGUI_KnoxMusic_Folder")
+    if (source or root) == "extra" and MM.ctx ~= "car" and knoxMenuLibrary then
+        knoxMenuLibrary("open", "")
+        self.hint = getText("IGUI_KnoxMusic_FolderAt", knoxMenuLibrary("path", ""))
+    elseif knoxMusicOpenFolder and knoxMusicOpenFolder() then
+        self.hint = MM.ctx == "car" and getText("IGUI_KnoxMusic_Folder")
+            or getText("IGUI_KnoxMusic_FolderAt", knoxMusicFolder and knoxMusicFolder() or "Zomboid/knox_music")
     else
         self.hint = getText("IGUI_KnoxMusic_FolderAt", knoxMusicFolder and knoxMusicFolder() or "Zomboid/knox_music")
     end
@@ -1145,6 +1238,14 @@ function RC:onMouseDown(x, y)
         end
         return true
     end
+    if L.add and T.inRect(x, y, L.add) then
+        if not MM.folderPending then
+            click()
+            knoxMenuLibrary("pick", getText("IGUI_KnoxMusic_PickTitle"))
+            MM.folderPending = true
+        end
+        return true
+    end
     if T.inRect(x, y, L.folder) then
         click()
         RC.openFolder(self)
@@ -1155,7 +1256,7 @@ function RC:onMouseDown(x, y)
             click()
             local c = cr.c
             if c.empty then
-                RC.openFolder(self)
+                RC.openFolder(self, c.value)
             elseif c.ok then
                 MM.choose(c.value)
                 self.listTop = 0
@@ -1181,11 +1282,19 @@ function RC:onMouseMove(dx, dy) dragTo(self) return true end
 function RC:onMouseMoveOutside(dx, dy) dragTo(self) return true end
 function RC:onMouseUp(x, y) dragEnd(self) return true end
 function RC:onMouseUpOutside(x, y) dragEnd(self) return true end
-function RC:onRightMouseDown(x, y) return true end
+function RC:onRightMouseDown(x, y)
+    if self.L and self.L.add and self.k >= 0.5 and extra and not MM.folderPending
+        and T.inRect(x, y, self.L.add) and (isKeyDown(Keyboard.KEY_LSHIFT) or isKeyDown(Keyboard.KEY_RSHIFT)) then
+        knoxMenuLibrary("reset", "")
+        MM.folderPending = true
+    end
+    return true
+end
 function RC:onRightMouseUp(x, y) return true end
 
 --- The wheel: over the list it scrolls the list, elsewhere it is the volume.
 function RC:onMouseWheel(del)
+    if MM.ctx == "menu" and KnoxMenuScene and KnoxMenuScene.instance then KnoxMenuScene.instance.idleSeconds = 0 end
     local L = self.L
     if L and L.list and T.inRect(self:getMouseX(), self:getMouseY(), L.list) then
         self.listTop = math.max(0, math.min(#MM.list - L.listRows, self.listTop + (del > 0 and 1 or -1)))

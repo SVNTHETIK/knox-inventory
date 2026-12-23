@@ -66,6 +66,11 @@ final class KnoxBarRadio {
         cutTo = 1f;
     }
 
+    static void forgetMixer() {
+        java.util.Arrays.fill(playing, 0L);
+        tunedAt = 0L;
+    }
+
     /** The faults on the air stop (a pause, the radio off, the camp). */
     static void hush() {
         for (int i = 0; i < playing.length; i++) {

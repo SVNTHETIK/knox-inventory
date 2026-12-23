@@ -5,6 +5,7 @@
 -- categories' drag work on a scrolled page, a click out of the view is not taken,
 -- Apply only where it means something, a plate catches a key.
 local T, S = KnoxTheme, KnoxSettings
+function isDebugEnabled() return false end
 local pass, fail = 0, 0
 local function check(name, ok, info)
     if ok then pass = pass + 1 else fail = fail + 1 print("FAIL " .. name .. (info and (": " .. tostring(info)) or "")) end
@@ -12,6 +13,41 @@ end
 local function run(name, f)
     local ok, err = pcall(f)
     check(name, ok, err)
+end
+
+-- One real video code path with the old toggle and with the B42.23 API.
+-- Saving/loading destroys every live video, including the cached handle.
+do
+    local get, opt, frame = getVideo, Core.getInstance, knoxPreviewVideoFrame
+    local P, loads, ticks, stale = KnoxFirstRunPics, 0, 0, nil
+    local function object()
+        return {isDestroyed = function(self) return self.dead end,
+            isValid = function() return true end, getID = function() return 1 end,
+            RenderFrame = function() ticks = ticks + 1 end}
+    end
+    getVideo = function(name, w, h)
+        loads = loads + 1
+        check("configured video name and size", name == "knox_menu_transition_off_1080.bik" and w == 1920 and h == 1080)
+        if stale then local v = stale stale = nil return v end
+        return object()
+    end
+    knoxPreviewVideoFrame = nil
+    run("B42 video options / entering a save", function()
+        P.videoTex("transition_on")
+        check("older toggle off", loads == 0)
+        Core.getInstance = function() return {} end
+        local v = P.videoTex("transition_off")
+        check("no toggle, only one render per frame", P.videoTex("transition_off") == v and ticks == 1 and loads == 1)
+        P.frame()
+        P.videoTex("transition_off")
+        check("next frame", ticks == 2)
+        v.dead, stale = true, v
+        check("stale handle discarded", P.videoTex("transition_off") ~= v and ticks == 2)
+        local nextVideo = P.videoTex("transition_off")
+        check("new handle reused", nextVideo ~= v and ticks == 3 and loads == 3)
+        nextVideo.dead = true
+    end)
+    getVideo, Core.getInstance, knoxPreviewVideoFrame = get, opt, frame
 end
 
 local W
@@ -102,6 +138,75 @@ run("closing while a settings slider is held saves it and clears the gesture", f
     check("other pressed or dragged controls are cleared", not W.pressed and not W.catDrag and not W.moduleSlotDrag)
     S.open()
     check("reversing the close keeps the same window and starts idle", S.instance == W and not W.closing and cards.drag == nil)
+end)
+
+run("bench accepts the card layout and checks after the modal closes", function()
+    local point
+    for _, pt in ipairs(KnoxTestBench.POINTS) do if pt.id == "audit_video" then point = pt end end
+    local old = getLuaDebuggerErrorCount
+    local errors = 3
+    function getLuaDebuggerErrorCount() return errors end
+    check("requires start", not point.check())
+    point.actions[1][2]()
+    W = S.instance
+    check("real card page has no legacy rows", W.L.pages.sound.cards and #W.L.pages.sound.items == 0)
+    check("accepts live settings", point.check())
+    settle()
+    page("menu")
+    settle()
+    page("sound")
+    settle()
+    page("menu")
+    settle()
+    check("bench still accepts settings after returning to menu video", point.check())
+    local data = W.L.pages.sound
+    local saved = data.h
+    data.h = 0
+    point.actions[1][2]()
+    check("empty card page rejected", not point.check())
+    data.h = saved
+    point.actions[1][2]()
+    finishClose(W)
+    check("result after closing", not S.instance and point.check())
+    for _, pg in ipairs(S.PAGES) do
+        open()
+        W.page = pg
+        frames(2)
+        check("settings holds the open window " .. pg, luaHolds(S, W))
+        finishClose(W)
+        check("drawing helpers release the closed window " .. pg,
+            not luaHolds(S, W) and not luaHolds(KnoxFirstRunPics, W) and not luaHolds(KnoxSettingsCards, W))
+    end
+    errors = errors + 1
+    check("new error reported", not point.check())
+    getLuaDebuggerErrorCount = old
+    open()
+end)
+
+run("measure once per render without freezing row changes", function()
+    local K, D = KnoxSettingsCards, KnoxSettingsPics
+    W.page = "game"
+    frames(1)
+    local height, calls, add = D.sizeH, 0, 0
+    D.sizeH = function() calls = calls + 1 return height() + add end
+    frames(1)
+    local h1 = W.L.pages.game.h
+    check("two cards use size height once each", calls == 2, calls)
+    add = 90
+    frames(1)
+    D.sizeH = height
+    check("measure again after slider movement", calls == 4 and W.L.pages.game.h > h1)
+    W.page = "look"
+    local z = W.L.z
+    local h, measured = K.measurePage("look", z, 100, W)
+    local boxes, direct = {}, {}
+    local n, alpha = K.holes(W,"look",250,100,z,105,h,boxes,100,measured)
+    local count, expected = K.holes(W,"look",250,100,z,105,h,direct,100)
+    check("same holes", n >= 1 and n == count and alpha == expected)
+    for i = 1, n do
+        for j = 1, 4 do check("hole position", boxes[i][j] == direct[i][j]) end
+    end
+    open()
 end)
 
 run("container borders and header icons in whole screen pixels", function()
@@ -585,6 +690,110 @@ run("cards: the menu", function()
     SCREEN.h = was
     T.refresh()
     open()
+end)
+
+run("the winter bar gear flyout", function()
+    local prev, attach, menu = T.settings, T.active, S.instance
+    local driver, state, version, retry = knoxWinterSet, knoxWinterState, knoxJavaVersion, knoxWinterRetry
+    local x0, y0 = getMouseX, getMouseY
+    local mx, my, pushes, attempts = 0, 0, 0, 0
+    local values = {[0] = 2, [1] = 1, [2] = 1, [12] = 0, [27] = 0}
+    T.settings, T.active, S.instance = {old = "kept", ["bar.watch"] = "2"}, true, nil
+    getMouseX, getMouseY = function() return mx end, function() return my end
+    knoxJavaVersion = function() return "224" end
+    knoxWinterState = function(i) return values[i] end
+    knoxWinterSet = function(opts) if opts == T.settings then pushes = pushes + 1 end end
+    knoxWinterRetry = function(i) attempts = attempts + 1 end
+    local tab = KnoxSettingsTab:new()
+    tab:place()
+    tab:updateVisibility(true)
+    local gx, gy = tab:getX(), tab:getY()
+    mx, my = gx+4, gy+4
+    local function step()
+        clock = clock + 250
+        tab:place()
+        tab:updateVisibility(true)
+    end
+    step()
+    step()
+    local p = tab.winter
+    check("no old card", not KnoxSettingsCards.hasKind("menu","winter"))
+    check("palette expands above gear", p and p.open and tab:getY() < gy)
+    check("gear fixed", tab:getX()+tab.tools[1].rect[1] == gx and tab:getY()+tab.tools[1].rect[2] == gy)
+    local kitApi, downloads, kitState = knoxWinterKit, 0, "missing"
+    knoxWinterKit = function(start, prompt)
+        if start then downloads = downloads + 1 end
+        return kitState
+    end
+    step()
+    local kb = p.kit.rect
+    local target = tab:toolAt(kb[1]+4,kb[2]+4)
+    check("kit separate from presets", target == p.kit and downloads == 0)
+    if target then KnoxWinterPanel.press(tab, target) end
+    kitState = "45"
+    step()
+    KnoxWinterPanel.press(tab, p.kit)
+    check("one install while downloading", downloads == 1 and p.kit.locked)
+    kitState = "ready"
+    step()
+    check("kit action leaves after install", not tab:toolAt(kb[1]+4,kb[2]+4))
+    knoxWinterKit = kitApi
+    check("unsupported features shown disabled", p[1][3].reason ~= nil and p[2][2].reason ~= nil)
+    local function press(row, i)
+        local r = p[row][i].rect
+        mx, my = tab:getX()+r[1]+4, tab:getY()+r[2]+4
+        step()
+        tab.mx, tab.my = r[1]+4, r[2]+4
+        tab:prerender()
+        tab:onMouseDown(tab.mx,tab.my)
+        tab:onMouseUp(tab.mx,tab.my)
+    end
+    press(1, 4)
+    press(2, 2)
+    check("unsupported never enabled", pushes == 0)
+    values[12] = 1
+    press(1, 7)
+    press(2, 2)
+    check("DLSS only", T.settings["bar.aa"] == "6" and not T.settings["bar.fg"])
+    values[12] = 2
+    press(1, 6)
+    press(2, 2)
+    check("Knox FG only", T.settings["bar.aa"] == "6" and T.settings["bar.fg"] == "2")
+    values[12] = 3
+    for i = 1,7 do
+        press(1,i)
+        check("AA " .. i, T.settings["bar.aa"] == tostring(i-1))
+    end
+    press(3,1)
+    press(1,1)
+    check("legacy retains preferences", T.settings["bar.enabled"] == "0" and T.settings["bar.aa"] == "6")
+    press(3,2)
+    values[27] = 1
+    press(1,7)
+    check("retry a failed mode", attempts == 1)
+    values[27] = 0
+    T.settings.barHigh = "0"
+    press(1,1)
+    check("low quality blocks AA", T.settings["bar.aa"] == "6" and p.status == p.low)
+    check("other preferences unchanged", T.settings.old == "kept" and T.settings["bar.watch"] == "2")
+    mx, my = 0, 0
+    step()
+    step()
+    check("palette folds away", not p.open and tab:getX()==gx and tab:getY()==gy)
+    local cards = KnoxMenuNewsCards
+    KnoxMenuNewsCards = {toolbarAnchor = function() return 1000, 280 end}
+    tab:place()
+    mx, my = tab:getX()+4, tab:getY()+4
+    local below = tab:getY()
+    step()
+    step()
+    check("drop down if clear", p.down and p.open and tab:getY()==below and p[1][1].rect[2]>tab.toolSize)
+    press(3,1)
+    check("downward palette clicks", T.settings["bar.enabled"]=="0")
+    KnoxMenuNewsCards = cards
+    T.settings, T.active, S.instance = prev, attach, menu
+    knoxWinterSet, knoxWinterState, knoxJavaVersion, knoxWinterRetry = driver, state, version, retry
+    getMouseX, getMouseY = x0, y0
 end)
 
 run("cards: the look", function()
@@ -1330,8 +1539,13 @@ end
 
 run("setup wizard starts once over either main menu", function()
     local F, B = KnoxFirstRun, KnoxFirstRunBye
-    local watch = Events.OnPreUIDraw.list[#Events.OnPreUIDraw.list]
-    local key = Events.OnKeyPressed.list[#Events.OnKeyPressed.list]
+    -- The DEV bench also subscribes after the wizard. Dispatch the frame in order.
+    local function watch()
+        for _, fn in ipairs(Events.OnPreUIDraw.list) do fn() end
+    end
+    local function key(code)
+        for _, fn in ipairs(Events.OnKeyPressed.list) do fn(code) end
+    end
     local active, module, finished = T.active, T.modules.menu, T.settings.firstrun
     local main, scene = MainScreen.instance, KnoxMenuScene
     if S.instance then finishClose(S.instance) end
@@ -1374,3 +1588,4 @@ run("setup wizard starts once over either main menu", function()
 end)
 
 print(string.format("settings: %d pass, %d FAIL", pass, fail))
+if fail > 0 then error("settings tests failed") end

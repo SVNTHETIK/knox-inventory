@@ -449,6 +449,28 @@ run("mod defaults", function()
     W:setTarget(P.store.list[1])
     local d = D.defaultOf(target(), "Base.Hammer")
     check("players' default", d and d.h == 4, d and d.h)
+    local writer, java = getModFileWriter, knoxWriteItemDefaults
+    getModFileWriter = nil
+    W.layer = "mod"
+    W:edit(function(o) o.w, o.h = 1, 2 end)
+    knoxWriteItemDefaults = function() return false end
+    W:save()
+    check("failed write leaves changes open", W.defaultsError and W:unsavedN() > 0 and #W.undo > 0)
+    check("failed write keeps active size", F.baseOverrides["Base.Hammer"].h == 4)
+    knoxWriteItemDefaults = function() return true end
+    W:save()
+    check("unchanged file is a failed save", W.defaultsError and W:unsavedN() > 0)
+    knoxWriteItemDefaults = nil
+    W:save()
+    check("running legacy jar keeps draft", FILES["knox_dev_item_defaults.txt"] and W:unsavedN() == 0)
+    w, h = F.getBase(instanceItem("Base.Hammer"))
+    check("draft applies immediately", w == 1 and h == 2)
+    knoxWriteItemDefaults = function(text) MODFILES[F.DEFAULTS_FILE] = text return true end
+    W:edit(function(o) o.w, o.h = 1, 4 end)
+    W:save()
+    check("Java save reads back and retires draft", W:unsavedN() == 0 and not W.defaultsError
+        and F.baseOverrides["Base.Hammer"].h == 4 and FILES["knox_dev_item_defaults.txt"] == "")
+    getModFileWriter, knoxWriteItemDefaults = writer, java
     W:close()
     KnoxTestBench = nil
 end)

@@ -53,8 +53,8 @@ module KnoxMenuBar
 
     model Boards
     {
-        mesh = knoxmenu/bar_boards,
-        texture = knoxmenu/planks,
+        mesh = knoxmenu/bar_stage_boards,
+        texture = knoxmenu/bar_stage,
         shader = knoxBar,
         scale = 1.0,
     }
@@ -107,10 +107,99 @@ module KnoxMenuBar
         scale = 1.0,
     }
 
+    model Yard
+    {
+        mesh = knoxmenu/bar_yard,
+        texture = knoxmenu/bar_atlas,
+        shader = knoxBar,
+        scale = 1.0,
+    }
+
+    model Rafters
+    {
+        mesh = knoxmenu/bar_stage_rafters,
+        texture = knoxmenu/bar_stage,
+        shader = knoxBar,
+        scale = 1.0,
+    }
+
+    model Snowfield
+    {
+        mesh = knoxmenu/bar_snowfield,
+        texture = knoxmenu/bar_atlas,
+        shader = knoxBar,
+        scale = 1.0,
+    }
+
+    model Runner
+    {
+        mesh = knoxmenu/bar_runner,
+        texture = knoxmenu/bar_fittings,
+        shader = knoxBar,
+        scale = 1.0,
+    }
+
+    model Remnants
+    {
+        mesh = knoxmenu/bar_remnants,
+        texture = knoxmenu/bar_fittings,
+        shader = knoxBar,
+        scale = 1.0,
+    }
+
+
+    model Keeper
+    {
+        mesh = knoxmenu/bar_keeper,
+        texture = knoxmenu/bar_fittings,
+        shader = knoxBar,
+        scale = 1.0,
+    }
+
+    model KeeperArt
+    {
+        mesh = knoxmenu/bar_keeper_art,
+        texture = knoxmenu/bar_fittings,
+        shader = knoxBar,
+        scale = 1.0,
+    }
+
+    model Sides
+    {
+        mesh = knoxmenu/bar_stage_sides,
+        texture = knoxmenu/bar_stage,
+        shader = knoxBar,
+        scale = 1.0,
+    }
+
+    model SidesArt
+    {
+        mesh = knoxmenu/bar_stage_sides_art,
+        texture = knoxmenu/bar_sides_art,
+        shader = knoxBar,
+        scale = 1.0,
+    }
+
+    model Service
+    {
+        mesh = knoxmenu/bar_service,
+        texture = knoxmenu/bar_fittings,
+        shader = knoxBar,
+        scale = 1.0,
+    }
+
+    model ServiceArt
+    {
+        mesh = knoxmenu/bar_service_art,
+        texture = knoxmenu/bar_fittings,
+        shader = knoxBar,
+        scale = 1.0,
+    }
+
     model Counter
     {
         mesh = knoxmenu/bar_counter,
-        texture = knoxmenu/bar_dark,
+        texture = knoxmenu/bar_fittings,
         shader = knoxBar,
         scale = 1.0,
     }
@@ -125,8 +214,8 @@ module KnoxMenuBar
 
     model Stool
     {
-        mesh = knoxmenu/bar_stool,
-        texture = knoxmenu/bar_atlas,
+        mesh = knoxmenu/bar_join_Stool,
+        texture = knoxmenu/bar_joinery,
         shader = knoxBar,
         scale = 1.0,
     }
@@ -134,7 +223,7 @@ module KnoxMenuBar
     model CounterPanels
     {
         mesh = knoxmenu/bar_counter_panels,
-        texture = knoxmenu/bar_atlas,
+        texture = knoxmenu/bar_fittings,
         shader = knoxBar,
         scale = 1.0,
     }
@@ -158,7 +247,7 @@ module KnoxMenuBar
     model Pencil
     {
         mesh = knoxmenu/bar_pencil,
-        texture = knoxmenu/bar_atlas,
+        texture = knoxmenu/bar_study,
         shader = knoxBar,
         scale = 1.0,
     }
@@ -166,7 +255,15 @@ module KnoxMenuBar
     model Radio
     {
         mesh = knoxmenu/bar_radio,
-        texture = knoxmenu/bar_atlas,
+        texture = knoxmenu/bar_ge,
+        shader = knoxBar,
+        scale = 1.0,
+    }
+
+    model Raccoon
+    {
+        mesh = knoxmenu/bar_raccoon,
+        texture = knoxmenu/bar_raccoon,
         shader = knoxBar,
         scale = 1.0,
     }
@@ -174,15 +271,23 @@ module KnoxMenuBar
     model RadioNeedle
     {
         mesh = knoxmenu/bar_radio_needle,
-        texture = knoxmenu/bar_atlas,
+        texture = knoxmenu/bar_ge,
+        shader = knoxBar,
+        scale = 1.0,
+    }
+
+    model Aid
+    {
+        mesh = knoxmenu/bar_aid,
+        texture = knoxmenu/bar_aid,
         shader = knoxBar,
         scale = 1.0,
     }
 
     model CounterThings
     {
-        mesh = knoxmenu/bar_counter_things,
-        texture = knoxmenu/bar_atlas,
+        mesh = knoxmenu/bar_counter_open,
+        texture = knoxmenu/bar_study,
         shader = knoxBar,
         scale = 1.0,
     }
@@ -190,55 +295,47 @@ module KnoxMenuBar
     model Whiskey
     {
         mesh = knoxmenu/bar_whiskey,
-        texture = knoxmenu/bar_atlas,
+        texture = knoxmenu/bar_study,
         shader = knoxBar,
         scale = 1.0,
     }
 
     model SmokerThings
     {
-        mesh = knoxmenu/bar_smoker_things,
-        texture = knoxmenu/bar_atlas,
+        mesh = knoxmenu/bar_stage_smoker_things,
+        texture = knoxmenu/bar_stage,
         shader = knoxBar,
         scale = 1.0,
     }
 
     model MapThings
     {
-        mesh = knoxmenu/bar_map_things,
-        texture = knoxmenu/bar_atlas,
-        shader = knoxBar,
-        scale = 1.0,
-    }
-
-    model Tally
-    {
-        mesh = knoxmenu/bar_tally,
-        texture = knoxmenu/bar_atlas,
+        mesh = knoxmenu/bar_stage_map_things,
+        texture = knoxmenu/bar_stage,
         shader = knoxBar,
         scale = 1.0,
     }
 
     model TableLeg
     {
-        mesh = knoxmenu/bar_table_leg,
-        texture = knoxmenu/bar_atlas,
+        mesh = knoxmenu/bar_join_TableLeg,
+        texture = knoxmenu/bar_joinery,
         shader = knoxBar,
         scale = 1.0,
     }
 
     model Fire
     {
-        mesh = knoxmenu/bar_fire,
-        texture = knoxmenu/bar_atlas,
+        mesh = knoxmenu/bar_stage_fire,
+        texture = knoxmenu/bar_stage,
         shader = knoxBar,
         scale = 1.0,
     }
 
     model Supplies
     {
-        mesh = knoxmenu/bar_supplies,
-        texture = knoxmenu/bar_atlas,
+        mesh = knoxmenu/bar_stage_supplies,
+        texture = knoxmenu/bar_rations,
         shader = knoxBar,
         scale = 1.0,
     }
@@ -253,56 +350,56 @@ module KnoxMenuBar
 
     model Door
     {
-        mesh = knoxmenu/bar_door,
-        texture = knoxmenu/bar_atlas,
+        mesh = knoxmenu/bar_stage_door,
+        texture = knoxmenu/bar_stage,
         shader = knoxBar,
         scale = 1.0,
     }
 
     model DoorThings
     {
-        mesh = knoxmenu/bar_door_things,
-        texture = knoxmenu/bar_atlas,
+        mesh = knoxmenu/bar_stage_door_things,
+        texture = knoxmenu/bar_stage,
         shader = knoxBar,
         scale = 1.0,
     }
 
     model WindowBits
     {
-        mesh = knoxmenu/bar_window_bits,
-        texture = knoxmenu/bar_atlas,
+        mesh = knoxmenu/bar_stage_window_bits,
+        texture = knoxmenu/bar_stage,
         shader = knoxBar,
         scale = 1.0,
     }
 
     model TableUnder
     {
-        mesh = knoxmenu/bar_table_under,
-        texture = knoxmenu/bar_atlas,
+        mesh = knoxmenu/bar_join_TableUnder,
+        texture = knoxmenu/bar_joinery,
         shader = knoxBar,
         scale = 1.0,
     }
 
     model WindowGlass
     {
-        mesh = knoxmenu/bar_window_glass,
-        texture = knoxmenu/bar_atlas,
+        mesh = knoxmenu/bar_stage_window_glass,
+        texture = knoxmenu/bar_stage,
         shader = knoxBarGlow,
         scale = 1.0,
     }
 
     model Trash
     {
-        mesh = knoxmenu/bar_trash,
-        texture = knoxmenu/bar_atlas,
+        mesh = knoxmenu/bar_stage_trash,
+        texture = knoxmenu/bar_stage,
         shader = knoxBar,
         scale = 1.0,
     }
 
     model Lamp
     {
-        mesh = knoxmenu/bar_lamp,
-        texture = knoxmenu/bar_atlas,
+        mesh = knoxmenu/bar_stage_lamp,
+        texture = knoxmenu/bar_stage,
         shader = knoxBar,
         scale = 1.0,
     }
@@ -315,18 +412,34 @@ module KnoxMenuBar
         scale = 1.0,
     }
 
-    model CigMachine
+    model EmptyCrates
     {
-        mesh = knoxmenu/bar_cig_machine,
-        texture = knoxmenu/bar_atlas,
+        mesh = knoxmenu/bar_empty_crates,
+        texture = knoxmenu/bar_stage,
         shader = knoxBar,
         scale = 1.0,
     }
 
     model WallThings
     {
-        mesh = knoxmenu/bar_wall_things,
-        texture = knoxmenu/bar_atlas,
+        mesh = knoxmenu/bar_stage_wall_things,
+        texture = knoxmenu/bar_stage,
+        shader = knoxBar,
+        scale = 1.0,
+    }
+
+    model Album
+    {
+        mesh = knoxmenu/bar_stage_album,
+        texture = knoxmenu/bar_album,
+        shader = knoxBar,
+        scale = 1.0,
+    }
+
+    model Frames
+    {
+        mesh = knoxmenu/bar_stage_frames,
+        texture = knoxmenu/bar_stage,
         shader = knoxBar,
         scale = 1.0,
     }
@@ -341,8 +454,8 @@ module KnoxMenuBar
 
     model SheetNews
     {
-        mesh = knoxmenu/bar_sheet_news,
-        texture = knoxmenu/bar_atlas,
+        mesh = knoxmenu/bar_stage_sheet_news,
+        texture = knoxmenu/bar_stage,
         shader = knoxBar,
         scale = 1.0,
     }
@@ -357,16 +470,16 @@ module KnoxMenuBar
 
     model Antlers
     {
-        mesh = knoxmenu/bar_antlers,
-        texture = knoxmenu/bar_atlas,
+        mesh = knoxmenu/bar_stage_antlers,
+        texture = knoxmenu/bar_trophy,
         shader = knoxBar,
         scale = 1.0,
     }
 
     model Clock
     {
-        mesh = knoxmenu/bar_clock,
-        texture = knoxmenu/bar_atlas,
+        mesh = knoxmenu/bar_stage_clock,
+        texture = knoxmenu/bar_stage,
         shader = knoxBar,
         scale = 1.0,
     }
@@ -381,26 +494,138 @@ module KnoxMenuBar
 
     model Garland
     {
-        mesh = knoxmenu/bar_garland,
-        texture = knoxmenu/bar_atlas,
+        mesh = knoxmenu/bar_stage_garland,
+        texture = knoxmenu/bar_stage,
         shader = knoxBar,
         scale = 1.0,
     }
 
     model GarlandBulbs
     {
-        mesh = knoxmenu/bar_garland_bulbs,
-        texture = knoxmenu/bar_atlas,
+        mesh = knoxmenu/bar_stage_garland_bulbs,
+        texture = knoxmenu/bar_stage,
         shader = knoxBar,
         scale = 1.0,
     }
 
     model GarlandSwitch
     {
-        mesh = knoxmenu/bar_garland_switch,
-        texture = knoxmenu/bar_atlas,
+        mesh = knoxmenu/bar_stage_garland_switch,
+        texture = knoxmenu/bar_stage,
         shader = knoxBar,
         scale = 1.0,
     }
 
+    model Bench
+    {
+        mesh = knoxmenu/bar_join_Bench,
+        texture = knoxmenu/bar_joinery,
+        shader = knoxBar,
+        scale = 1.0,
+    }
+    model Dresser
+    {
+        mesh = knoxmenu/bar_join_Dresser,
+        texture = knoxmenu/bar_joinery,
+        shader = knoxBar,
+        scale = 1.0,
+    }
+    model Crate
+    {
+        mesh = knoxmenu/bar_join_Crate,
+        texture = knoxmenu/bar_joinery,
+        shader = knoxBar,
+        scale = 1.0,
+    }
+    model Notice1
+    {
+        mesh = knoxmenu/bar_sheet_missing,
+        texture = knoxmenu/bar_atlas,
+        shader = knoxBar,
+        scale = 1.0,
+    }
+    model Notice2
+    {
+        mesh = knoxmenu/bar_sheet_missing,
+        texture = knoxmenu/bar_atlas,
+        shader = knoxBar,
+        scale = 1.0,
+    }
+    model Notice3
+    {
+        mesh = knoxmenu/bar_sheet_missing,
+        texture = knoxmenu/bar_atlas,
+        shader = knoxBar,
+        scale = 1.0,
+    }
+    model Notice4
+    {
+        mesh = knoxmenu/bar_sheet_missing,
+        texture = knoxmenu/bar_atlas,
+        shader = knoxBar,
+        scale = 1.0,
+    }
+    model Notice5
+    {
+        mesh = knoxmenu/bar_sheet_missing,
+        texture = knoxmenu/bar_atlas,
+        shader = knoxBar,
+        scale = 1.0,
+    }
+    model Notice6
+    {
+        mesh = knoxmenu/bar_sheet_missing,
+        texture = knoxmenu/bar_atlas,
+        shader = knoxBar,
+        scale = 1.0,
+    }
+    model Notice7
+    {
+        mesh = knoxmenu/bar_sheet_missing,
+        texture = knoxmenu/bar_atlas,
+        shader = knoxBar,
+        scale = 1.0,
+    }
+    model Notice8
+    {
+        mesh = knoxmenu/bar_sheet_missing,
+        texture = knoxmenu/bar_atlas,
+        shader = knoxBar,
+        scale = 1.0,
+    }
+    model Notice9
+    {
+        mesh = knoxmenu/bar_sheet_missing,
+        texture = knoxmenu/bar_atlas,
+        shader = knoxBar,
+        scale = 1.0,
+    }
+    model Notice10
+    {
+        mesh = knoxmenu/bar_sheet_missing,
+        texture = knoxmenu/bar_atlas,
+        shader = knoxBar,
+        scale = 1.0,
+    }
+    model Notice11
+    {
+        mesh = knoxmenu/bar_sheet_missing,
+        texture = knoxmenu/bar_atlas,
+        shader = knoxBar,
+        scale = 1.0,
+    }
+    model Workside
+    {
+        mesh = knoxmenu/bar_workside,
+        texture = knoxmenu/bar_joinery,
+        shader = knoxBar,
+        scale = 1.0,
+    }
+    model HolidayFir
+    {
+        mesh = knoxmenu/bar_fir,
+        texture = knoxmenu/bar_fir,
+        shader = knoxBar,
+        scale = 1.0,
+    }
 }

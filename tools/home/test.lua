@@ -169,7 +169,12 @@ G.build(player.inv, player)
 check("eat: home kept", apple.md.knoxH ~= nil, "knoxH")
 L = G.build(bag.inv, player, true)
 check("eat: place held while it lies in the pockets", heldAt(L, 0, 1), "0,1")
-ISTimedActionQueue.queues[player] = {queue = {{}}}
+-- Closing the inventory stops its redraws. Nothing refreshes a finished
+-- transfer until Home looks at it itself (audit, 2026-12-13).
+ISTimedActionQueue.queues[player] = {queue = {}}
+G.track(player, {apple}, nil, nil, function()
+    table.insert(ISTimedActionQueue.queues[player].queue, {maxTime = 1})
+end)
 TEST_MOVES = {}
 H.poke()
 ticks(3)
@@ -183,12 +188,14 @@ check("eat: tick gone", not ticking(), "ticking")
 local can = inBag("T.Can", 3, 0)
 gameTakes(can)
 G.build(player.inv, player)
+H.fast[can] = true
 player.inv:remove(can)                                       -- eaten whole
 TEST_MOVES = {}
 H.poke()
 ticks(1)
 check("used up: nothing moves", #TEST_MOVES == 0, #TEST_MOVES)
 check("used up: forgotten", H.homes[can] == nil, "homes")
+check("used up: fast return no longer references it", H.fast[can] == nil)
 
 -- 4. the player's own move into the pockets: stays there ----------------------------------
 local torch2 = inBag("T.Torch", 4, 0)
@@ -379,6 +386,8 @@ local onTile = L.cells[5 * L.cols + 5 + 1]
 check("battery: onto the stack", onTile and #onTile.items == 3, onTile and #onTile.items)
 check("battery: its place the stack's", newBat.md.knox and newBat.md.knox.x == 5 and newBat.md.knox.y == 5, newBat.md.knox)
 check("battery: the stack's id", newBat.md.knoxS == "s1", newBat.md.knoxS)
+check("battery: cell count matches the very first frame after the merge",
+    G.cellsOf(L) == G.usedCells(bag.inv), G.cellsOf(L) .. "/" .. G.usedCells(bag.inv))
 -- (a full stack: a tile of its own)
 SIZES["T.Battery"] = {1, 1, 3}
 local newBat2 = bag.inv:add(thing("T.Battery"))
@@ -386,5 +395,17 @@ L = G.build(bag.inv, player)
 check("battery: full stack - its own tile", newBat2.md.knoxS == nil and newBat2.md.knox
     and not (newBat2.md.knox.x == 5 and newBat2.md.knox.y == 5), newBat2.md.knox)
 G.isStackable = function() return false end
+
+-- Old/broken home data must not hold an invalid cell or keep a retry alive.
+local damaged = player.inv:add(thing("T.Apple"))
+damaged.md.knox, damaged.md.knoxH = true, {k = BAG, y = 1}
+H.homes[damaged] = true
+H.note(damaged, player)
+G.build(bag.inv, player)
+H.poke()
+ticks(1)
+check("damaged home forgotten", not damaged.md.knoxH and not H.homes[damaged])
+local damagedView = G.build(player.inv, player)
+check("invalid old position replaced", G.validPlace(damaged.md.knox) and damagedView:cellAt(damaged.md.knox.x, damaged.md.knox.y))
 
 print("home: " .. pass .. " pass, " .. fail .. " fail")

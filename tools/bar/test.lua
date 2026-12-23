@@ -36,8 +36,9 @@ end
 for s in pairs(lists) do
     check("list model used: " .. s, used[s] == true)
 end
-local doors, lamps, sheets = 0, 0, 0
+local doors, lamps, sheets, fans = 0, 0, 0, 0
 for _, c in ipairs(calls.created) do
+    if c.moves == 12 then fans = fans + 1 end
     if c.moves == 1 then doors = doors + 1 elseif c.moves == 2 then lamps = lamps + 1 elseif c.moves == 3 then
         sheets = sheets + 1
         -- (QA, 2026-10-31: below the floor's height half of a sheet was under it)
@@ -47,16 +48,35 @@ end
 check("one door moves", doors == 1, doors)
 check("three loose sheets", sheets == 3, sheets)
 check("three lamps move", lamps == 3, lamps)
+check("no ceiling fan", fans == 0, fans)
 
 -- the frame's shaders, as its Java asks for them
 local java = readfile(MOD .. "/java/src/knox/java/KnoxBarFrame.java")
 check("frame source read", java ~= nil)
-local shaders = 0
-for name in string.gmatch(java, "\"([%w_]+%.[vf][er][ra][tg])\"") do
+-- 16 Dec. SHADERS lists actual base files. Later stages also give
+-- in-memory programs names such as foldedShadow.vert. Check both the
+-- original list and all the physical sources those programs are built from.
+local shaders, winter, generated, files = 0, 0, {}, {}
+local original = string.match(java, "String%[%] SHADERS = {(.-)};")
+for name in string.gmatch(original, '"([%w_]+%.[vf][er][ra][tg])"') do
     shaders = shaders + 1
+    files[name] = true
     check("shader file " .. name, readfile(MOD .. "/42/media/shaders/knoxbar/" .. name) ~= nil)
 end
-check("shaders found", shaders >= 16, shaders)
+check("shaders found", shaders >= 26, shaders)
+local pack = readfile(MOD .. "/tools/winter/materials.sha256")
+for group, name, ext in string.gmatch(pack, "42/media/knox/winter/([%w_]+)/([%w_%.]+)%.(%w+)") do
+    local entry = name .. "." .. ext
+    local path = group .. "/" .. entry
+    winter = winter + 1
+    files[entry] = true
+    check("winter shader " .. path, readfile(MOD .. "/42/media/knox/winter/" .. path) ~= nil)
+end
+check("winter programs present", winter >= 75, winter)
+for name in string.gmatch(java, 'shaderText%.put%("([%w_]+%.[vf][er][ra][tg])"') do generated[name] = true end
+for name in string.gmatch(java, '"([%w_]+%.[vf][er][ra][tg])"') do
+    check("shader resolved " .. name, files[name] or generated[name])
+end
 
 check("scene lights: 23 values", calls.sceneLights and #calls.sceneLights == 23, calls.sceneLights and #calls.sceneLights)
 
@@ -129,7 +149,7 @@ local h1, h2, h3 = h.chars[1], h.chars[2], h.chars[3]
 check("hero 1 on the stool", h1.anim == "knoxbar_stool" and near(h1.y, 0.2) and near(h1.x, -1.75 * U) and near(h1.z, 0.05 * U))
 check("hero 2 smokes", h2.anim == "knoxbar_smoke" and h2.hand == "Base.Cigarette_Lit" and h2.face == 90)
 check("hero 3 stands at the door", h3.anim == "knoxmenu_stand" and near(h3.x, 2.7 * U) and h3.face == 131)
-check("hero 1's bag on the counter", h1.bagAt and near(h1.bagAt.y, 1.1 * U) and near(h1.bagAt.x, -1.3 * U))
+check("hero 1's bag on the counter", h1.bagAt and near(h1.bagAt.y, 1.1 * U) and near(h1.bagAt.x, -1.18 * U))
 check("hero 2's bag on the floor", h2.bagAt and h2.bagAt.y == 0)
 check("hero 3 keeps the pack on", h3.bagAt == nil and h3.pack == true)
 check("hero 1 has no pack drawn", h1.pack == false)

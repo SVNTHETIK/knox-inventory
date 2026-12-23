@@ -1,0 +1,11 @@
+Knox Inventory  •  Winter bar
+
+Optional Windows component for NVIDIA RTX™
+NVIDIA® DLSS Super Resolution and DLAA use the NVIDIA DLSS SDK and NGX SDK.
+This software contains source code provided by NVIDIA Corporation.
+NVIDIA, the NVIDIA logo, GeForce and RTX are trademarks and/or registered
+trademarks of NVIDIA Corporation in the United States and other countries.
+The NVIDIA runtime remains subject to the accompanying NVIDIA RTX SDKs license.
+
+Knox FG ×2 is an independent OpenGL frame interpolator developed for the bar.
+It can run without the optional Windows component.

@@ -228,6 +228,7 @@ function KnoxInventoryPanel:rebuildSections()
         oldKeys[s.key] = s.y
         table.insert(old, {key = s.key, h = headerHeight() + (s.collapsed and 0 or s.view:getHeight() + GRID_TOP),
                            cols = s.view.layout.cols, shape = s.view.layout.shape, title = s.title})
+        KnoxGrid.releaseView(s.view)
         self:removeChild(s.view)
     end
     self.sections = {}

@@ -1,6 +1,5 @@
 package knox.java;
 
-import fmod.javafmodJNI;
 
 /**
  * Own music left playing in a car the driver has got out of (the author,
@@ -48,20 +47,27 @@ public class KnoxCarMuffle {
         this.ownsRadio = ownsRadio;
     }
 
+    void forgetMixer() {
+        tried = false;
+        eq = group = attachedTo = 0L;
+        darkNow = openNow = -1f;
+    }
+
     static float logMix(float a, float b, float k) {
         return (float) (a * Math.pow(b / a, k));
     }
 
     static int f(long d, int i, float v) {
-        return javafmodJNI.FMOD_DSP_SetParameterFloat(d, i, v);
+        return KnoxRadioFx.f(d, i, v);
     }
 
     static int n(long d, int i, int v) {
-        return javafmodJNI.FMOD_DSP_SetParameterInt(d, i, v);
+        return KnoxRadioFx.n(d, i, v);
     }
 
     boolean ready() {
         if (!tried) {
+            KnoxSoundSystem.ensure();
             tried = true;
             try {
                 eq = KnoxRadioFx.find(KnoxRadioFx.GUESS_EQ, KnoxRadioFx::isEq);
@@ -74,7 +80,7 @@ public class KnoxCarMuffle {
                 }
                 if (eq != 0L) {
                     group = fmod.javafmod.FMOD_System_CreateChannelGroup(name);
-                    if (group != 0L) javafmodJNI.FMOD_ChannelGroup_AddDSP(group, 0, eq);
+                    if (!KnoxRadioFx.attach(group, eq)) group = 0L;
                 }
                 System.out.println("[Knox] car muffle " + name + ": eq " + (eq != 0L) + ", group " + (group != 0L));
             } catch (Throwable t) {

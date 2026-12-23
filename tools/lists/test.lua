@@ -157,4 +157,20 @@ do
     check("ids apart", L.id ~= M.id)
 end
 
+-- Closing the inventory drops both its Lua keys and Java recordings. Even
+-- the very same key and ui need a new recording (audit, 2026-12-13).
+do
+    local cleared, L = 0, T.newList()
+    knoxListClear = function() cleared = cleared + 1 end
+    L.owner = ui1
+    frame(ui1, L, ui1, 2, 3, 4, 5, 6, 7, ui2)
+    T.releaseLists()
+    check("close: no window or item keys", not L.owner and not L.ui and not L.k1 and not L.k8 and not L.ok)
+    check("close: Java cleared", cleared == 1)
+    check("reopen: record then reuse", not frame(ui1, L, ui1, 2, 3, 4, 5, 6, 7, ui2)
+        and frame(ui1, L, ui1, 2, 3, 4, 5, 6, 7, ui2))
+    T.releaseLists()
+    check("close again: reused lists cleared too", not L.ui and cleared == 2)
+end
+
 print("lists: " .. pass .. " pass, " .. fail .. " fail")

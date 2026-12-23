@@ -1,5 +1,7 @@
 package knox.java;
 
+import zombie.scripting.objects.ItemBodyLocation;
+
 import java.io.File;
 import java.lang.reflect.Field;
 import java.nio.ByteBuffer;
@@ -629,6 +631,13 @@ public class KnoxMenu {
         if (s == null) return;   // stays in the scene's default look (a bare body)
         Owner o = s.owner;
         o.zombie = zombie;
+        // Menu actors only. Leave the save and its inventory portrait intact.
+        for (int i = o.items.size() - 1; i >= 0; --i) {
+            var visual = o.items.get(i);
+            var item = visual == null ? null : visual.getScriptItem();
+            if (item != null && item.getBodyLocation() == ItemBodyLocation.HANDS)
+                o.items.remove(i);
+        }
         if (zombie) {
             o.visual.randomBlood();
             o.visual.randomDirt();
@@ -667,6 +676,32 @@ public class KnoxMenu {
         } catch (Exception | LinkageError e) {
             tell("dressing", e);
             return false;
+        }
+    }
+
+    @LuaMethod(name = "knoxMenuSantaReady", global = true)
+    public static boolean knoxMenuSantaReady(boolean green) {
+        try {
+            return BarChristmas.ready(green);
+        } catch (RuntimeException | LinkageError e) {
+            tell("asking for the bar outfits", e);
+            return true;
+        }
+    }
+
+    @LuaMethod(name = "knoxMenuSanta", global = true)
+    public static boolean knoxMenuSanta(UI3DScene scene, String id, String save, boolean green) {
+        if (id == null || !id.startsWith("kb_hero")) return false;
+        AnimatedModel model = modelOf(scene, id);
+        if (model == null) return false;
+        try {
+            Snapshot s = read(save);
+            if (s != null) BarChristmas.suit(s.owner, green);
+            dress(model, s, false);
+            return s != null;
+        } catch (RuntimeException | LinkageError e) {
+            tell("fitting the bar outfits", e);
+            return knoxMenuDress(scene, id, save, false);
         }
     }
 
@@ -1696,6 +1731,7 @@ public class KnoxMenu {
     }
 
     public static void shade(Shader shader, float px, float py, float pz, float scale, float fire) {
+        if (KnoxBarLua.winterProp(shader, px, py, pz, scale)) return;
         float[] l = sceneLights;
         if (l == null) {
             shader.setTint(scale, scale, scale);

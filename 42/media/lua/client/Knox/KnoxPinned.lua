@@ -426,14 +426,18 @@ end
 --- The head of the pinned post, of any colour (every post has one like it from now on, the author
 --- 2026-11-05): a band of the header's colour lit from its line like a fire, the title and the
 --- line under it in big letters. `title` and `meta` as they are drawn (capitals).
-function P.drawHead(ui, title, meta, c, hx, hy, hw, sec)
+function P.drawHead(ui, title, meta, c, hx, hy, hw, sec, background)
     local s = T.cell / 48
     local hh = 124 * s
-    T.rect(ui, hx, hy, hw, hh, T.color.header)
-    M.vfade(ui, hx, hy + hh * 0.3, hw, hh * 0.7, c, 0.06, false)
+    if background then
+        background(ui, hx, hy, hw, hh)
+    else
+        T.rect(ui, hx, hy, hw, hh, T.color.header)
+        M.vfade(ui, hx, hy + hh * 0.3, hw, hh * 0.7, c, 0.06, false)
+    end
     T.clip(ui, hx, hy, hw, hh)
     local ew = hw * 1.3
-    M.glow(ui, hx + hw / 2 + M.drift(sec) * ew, hy + hh, ew * 0.48, hh * 1.2, c, 0.2 * M.fire(sec))
+    M.glow(ui, hx + hw / 2 + M.drift(sec) * ew, hy + hh, ew * 0.48, hh * 1.2, c, (background and .045 or .2) * M.fire(sec))
     T.unclip(ui)
     T.rect(ui, hx, hy + hh, hw, 4 * s, c)
     headR[1], headR[2], headR[3], headR[4] = hx, hy + 22 * s, hw, 42 * s
@@ -477,7 +481,7 @@ function P.drawLeft(ui, post, st, px, top, pw, ph, scroll)
     ui.backGrid = ui.backGrid or {}
     ui.backGrid[1], ui.backGrid[2], ui.backGrid[3] = GOLD, 0, "road"
     -- the head: a band of the header's colour, lit from its gold line like the fire
-    st.meta = st.meta or T.upper(getText("IGUI_Knox_NewsTag_pinned") .. "  " .. DOT .. "  " .. getText("IGUI_Knox_PinnedUpdated", post.date))
+    st.meta = st.meta or T.upper(getText("IGUI_Knox_NewsTag_" .. post.tag) .. "  " .. DOT .. "  " .. getText("IGUI_Knox_PinnedUpdated", post.date))
     P.drawHead(ui, T.upper(post.title), st.meta, GOLD, px + 2, top + 2, pw - 4, sec)
 
     -- the body, scrolled

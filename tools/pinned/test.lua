@@ -35,9 +35,10 @@ end
 local posts, pin
 run("the news file", function()
     posts = N.load()
-    pin = posts[1]
+    for _, post in ipairs(posts) do if post.roadmap then pin = post end end
     check("posts", #posts > 5, #posts)
-    check("pinned first", N.isPinned(pin), pin and pin.tag)
+    check("pinned first", N.isPinned(posts[1]) and posts[1].greetings and not posts[1].roadmap)
+    check("old roadmap unpinned", pin and not N.isPinned(pin))
     local only = 0
     for _, p in ipairs(posts) do if N.isPinned(p) then only = only + 1 end end
     check("one pinned", only == 1, only)
@@ -479,7 +480,7 @@ run("a post in the pinned style, whole", function()
             p:prerender()
             p:render()
         end
-        check("its gear, its tech colour, its own picture", u12.back == "gear" and u12.frameColor ~= nil and u12.artFile == "u12_art_ru.png", u12.artFile)
+        check("its gear, its tech colour, its own picture", u12.back == "gear" and u12.frameColor ~= nil and u12.artFile == "u12_art_" .. (lang or "ru") .. ".png", u12.artFile)
         local k = {}
         for _, b in ipairs(p.blocks) do if b.kind == "live" then k[b.world] = (k[b.world] or 0) + 1 end end
         check("the backpack with the floor and the guns, once each", k.free == 1 and k.parts == 1)
@@ -511,6 +512,78 @@ run("the scribble: no words, the pen's strokes", function()
     check("thirteen: the long one", out[2][2] == 10 + T.measure(T.fontText, "you can ") + 96, out[2][2])
     T.text = tw
     UI.javaObject.DrawTexture = t0
+end)
+
+run("Christmas first open", function()
+    local entry = posts[1]
+    local reader = KnoxMenuNewsReader
+    local hooks = Events.OnPreUIDraw.hooks
+    local tryOpen = hooks[#hooks]
+    local saved, oldOn, oldChoice = MainScreen.instance, T.on, T.choice
+    T.on = function() return false end
+    T.choice = function() return "hide" end
+    local function yes() return true end
+    MainScreen.instance = {getIsVisible = yes, bottomPanel = {getIsVisible = yes}}
+    N.markUnseen(entry)
+    N.markSeen({id = "|" .. entry.date .. "|" .. entry.title})
+    reader.close()
+    check("draft is distinct", not N.isSeen(entry), entry.id)
+    tryOpen()
+    check("opens with cards and menu disabled", reader.instance and reader.instance.post.id == entry.id, reader.instance and reader.instance.post.id or "closed")
+    check("new key saved", N.isSeen(entry) and N.isSeen(N.load()[1]))
+    reader.close()
+    tryOpen()
+    check("once", not reader.instance)
+    MainScreen.instance, T.on, T.choice = saved, oldOn, oldChoice
+    check("Christmas Eve", N.greetingIndex(20261224) == 1)
+    check("Christmas Day", N.greetingIndex(20261225) == 2)
+    check("Boxing Day", N.greetingIndex(20261226) == 3)
+    check("archive", N.greetingIndex(20270101) == 3)
+end)
+
+run("Christmas films", function()
+    local reader = KnoxMenuNewsReader
+    local entry
+    for _, p in ipairs(N.posts or N.load()) do
+        if string.find(table.concat(p.body, "|"), "@film holiday", 1, true) then entry = p break end
+    end
+    assert(entry, "no Christmas post")
+    reader.open(entry)
+    local o = reader.instance
+    MOUSE.x, MOUSE.y = -1, -1
+    clock = clock + 16
+    local orig, ani = knoxNewsFilm, T.animOn
+    local seen = {}
+    knoxNewsFilm = function(name, tex) seen[name] = tex end
+    o:prerender()
+    check("one column", not o.artRect and not entry.album and not o.pin)
+    local oldCalendar = Calendar
+    for i = 1, 3 do
+        Calendar = {getInstance = function()
+            return {get = function(self, k) return k == 1 and 2026 or k == 2 and 11 or 23 + i end}
+        end}
+        clock = clock + 1100
+        o:prerender()
+        check("local greeting "..i, o.greeting == entry.greetings[i])
+    end
+    Calendar = oldCalendar
+    check("offscreen films idle", not seen.antlers)
+    local names = {}
+    for _, b in ipairs(o.blocks) do
+        if b.film then table.insert(names, b.film) end
+    end
+    check("reading order", table.concat(names, " ") == "holiday lights watch clock day storm snow plush antlers")
+    for pos = 0, o.scrollMax, 100 do
+        o.scroll = pos
+        o:prerender()
+    end
+    for _, name in ipairs(names) do check("played "..name, seen[name] ~= nil) end
+    T.animOn = function() return false end
+    seen = {}
+    o:prerender()
+    for name in pairs(seen) do check("unexpected playback "..name, false) end
+    knoxNewsFilm, T.animOn = orig, ani
+    reader.leave()
 end)
 
 run("all along: clips", function()

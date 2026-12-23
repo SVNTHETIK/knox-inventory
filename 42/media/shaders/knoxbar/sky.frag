@@ -48,7 +48,7 @@ void main()
 	vec4 far = uInvViewProj * vec4(vUv * 2.0 - 1.0, 1.0, 1.0);
 	vec3 ray = far.xyz / far.w - uEye;
 	// the far plane at 24 metres behind the room
-	float t = (-24.0 * U - uEye.z) / ray.z;
+	float t = (-24.0 * U - uEye.z) / min(ray.z, -0.08 * length(ray));
 	vec3 p = uEye + ray * t;
 	vec2 m = p.xy / U;                        // metres on that plane
 	float y = clamp((11.0 - m.y) / 16.0, 0.0, 1.0);
@@ -70,6 +70,6 @@ void main()
 	// the haze before it, thicker with a gust
 	vec3 haze = linear(vec3(0.706, 0.776, 0.808));
 	float thick = 1.0 - (1.0 - 0.18) * (1.0 - 0.30) * (1.0 - 0.35);
-	col = mix(col, haze, clamp(thick + 0.14 * uGust, 0.0, 0.92));
+	col = mix(col, haze, clamp(thick + 0.14 * uGust, 0.0, 0.92)) * vec3(0.65, 0.69, 0.75);
 	fragColor = vec4(col * 1.12, 0.0);
 }

@@ -1,0 +1,60 @@
+# JDK 25 class-file API, no game launch. Test the actual locally built jar.
+$ErrorActionPreference = 'Stop'
+$root = (Resolve-Path (Join-Path $PSScriptRoot '..\..')).Path
+$game = 'C:\Program Files (x86)\Steam\steamapps\common\ProjectZomboid'
+$jdk = 'C:\Users\pielo\Zomboid\tools\jdk-25\bin'
+$jar = Join-Path $root '42\media\java\client\KnoxInventoryJava.jar'
+$models = [IO.File]::ReadAllText((Join-Path $root 'java\src\knox\java\KnoxModels.java'))
+$theme = [IO.File]::ReadAllText((Join-Path $root '42\media\lua\client\Knox\KnoxTheme.lua'))
+$version = [regex]::Match($models, 'String\s+knoxJavaVersion\(\)\s*\{\s*return\s+"(\d+)"').Groups[1].Value
+$required = [regex]::Match($theme, '(?m)^T\.JAVA_NEEDED\s*=\s*(\d+)').Groups[1].Value
+if (-not $version -or -not $required -or [int]$required -gt [int]$version) { throw "Knox Java v$version, Lua requires v$required" }
+$cp = "$jar;$game\projectzomboid.jar;$game\ZombieBuddy.jar"
+$out = Join-Path $root 'java\build\audit'
+New-Item -ItemType Directory -Force $out | Out-Null
+$run = Join-Path $root 'java\tools\luacheck\LuaRun.java'
+& "$jdk\javac.exe" -encoding UTF-8 -cp $cp -d $out (Join-Path $PSScriptRoot 'CheckJar.java') $run
+if ($LASTEXITCODE -ne 0) { throw 'Audit compilation failed' }
+$extra = @()
+foreach ($mod in '3809306528\mods\Viewpoint\42\media\java\client\Viewpoint.jar', '3815999052\mods\OldPoint\42\media\java\client\OldPoint.jar') {
+    $file = Join-Path $game "..\..\workshop\content\108600\$mod"
+    if (Test-Path -LiteralPath $file) { $extra += $file }
+}
+& "$jdk\java.exe" "-Dknox.audit.version=$version" -cp "$out;$cp" knox.java.CheckJar $jar "$game\projectzomboid.jar" @extra
+if ($LASTEXITCODE -ne 0) { throw 'Jar check failed' }
+
+$shared = Join-Path $root '42\media\lua\shared\Knox'
+$client = Join-Path $root '42\media\lua\client\Knox'
+$lua = "$out;$game\projectzomboid.jar"
+$files = @(
+    "$root\tools\settings\stubs.lua", "$client\KnoxTheme.lua", "$root\tools\lists\dragmag_pre.lua",
+    "$shared\KnoxFootprintData.lua", "$shared\KnoxBagShapes.lua", "$shared\KnoxFootprint.lua",
+    "$shared\KnoxGrid.lua", "$client\KnoxOrder.lua", "$client\KnoxDrag.lua", "$client\KnoxSelect.lua",
+    "$client\KnoxActions.lua", "$client\KnoxGridView.lua", "$PSScriptRoot\transfers.lua"
+)
+Push-Location $game
+try {
+    & "$jdk\java.exe" -cp $lua LuaRun @files
+    if ($LASTEXITCODE -ne 0) { throw 'Transfer tests failed' }
+    $bench = $files[0..($files.Length-2)] + @(
+        "$client\KnoxWindowDrag.lua", "$client\KnoxTestBench.lua", "$PSScriptRoot\bench.lua"
+    )
+    & "$jdk\java.exe" -cp $lua LuaRun "root=$root" @bench
+    if ($LASTEXITCODE -ne 0) { throw 'Bench tests failed' }
+    $devices = @(
+        "$root\tools\settings\stubs.lua", "$client\KnoxTheme.lua", "$client\KnoxWindowDrag.lua",
+        "$client\KnoxThread.lua", "$client\KnoxTVWindow.lua", "$client\KnoxRadioWindow.lua",
+        "$client\KnoxStoveWindow.lua", "$PSScriptRoot\device_pre.lua", "$client\KnoxAlarmWindow.lua",
+        "$client\KnoxFluidWindow.lua", "$PSScriptRoot\devices.lua"
+    )
+    & "$jdk\java.exe" -cp $lua LuaRun @devices
+    if ($LASTEXITCODE -ne 0) { throw 'Device tests failed' }
+    $routing = @(
+        "$root\tools\settings\stubs.lua", "$PSScriptRoot\routing_pre.lua", "$client\KnoxTheme.lua",
+        "$client\KnoxCompat.lua", "$client\KnoxMain.lua", "$PSScriptRoot\routing.lua"
+    )
+    foreach ($variant in 'all', 'off', 'partial', 'old', 'absent') {
+        & "$jdk\java.exe" -cp $lua LuaRun "root=$root" "variant=$variant" @routing
+        if ($LASTEXITCODE -ne 0) { throw "Routing tests failed ($variant)" }
+    }
+} finally { Pop-Location }

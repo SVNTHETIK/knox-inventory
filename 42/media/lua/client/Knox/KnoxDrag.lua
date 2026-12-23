@@ -22,6 +22,10 @@ function D.isActive()
     return D.entity ~= nil
 end
 
+-- Hover answers belong to one drag. Release the item and both layouts
+-- on cancel, including a new drag of the same tile (audit, 2026-12-13).
+local bagCache, farCache, placeCache = {}, {}, {}
+
 function D.start(entity, view, grabX, grabY, extras)
     D.entity = entity
     D.source = view
@@ -40,6 +44,9 @@ function D.startFromBody(item, slotId)
 end
 
 function D.cancel()
+    bagCache.bag, bagCache.item, bagCache.layout = nil, nil, nil
+    farCache.item, farCache.dest = nil, nil
+    placeCache.item, placeCache.layout = nil, nil
     D.entity = nil
     D.source = nil
     D.extras = {}
@@ -111,11 +118,20 @@ end
 --- @return boolean ok, string|nil why  (a translation key when there is something to tell)
 function D.allowedIn(item, dest, player)
     -- a bag can't go inside itself, nor inside a bag that is (deep) inside it
-    local c = dest
-    for _ = 1, 32 do
-        local holder = c and c:getContainingItem()
+    if not item or not dest then return false end
+    local c, depth, seen = dest, 0, nil
+    while c do
+        local holder = c:getContainingItem()
         if not holder then break end
         if holder == item then return false end
+        -- Continue past 32 for very deeply nested bags. A damaged parent
+        -- chain must not loop forever (audit, 2026-12-13).
+        depth = depth + 1
+        if depth > 32 then
+            seen = seen or {}
+            if seen[holder] then return false end
+            seen[holder] = true
+        end
         c = holder:getContainer()
     end
     if item:getContainer() == dest then return true end          -- taking off into the same container
@@ -132,16 +148,16 @@ end
 -- dropped on an empty cell vanished into the key stack, a moved stack jumped).
 
 --- Make the tile a tile of its own (stackable items only).
-function D.ownTile(e)
+function D.ownTile(e, permanent)
     if KnoxGrid.isStackable(e.item) then
-        KnoxGrid.setStackId(e.items, KnoxGrid.newStackId())
+        KnoxGrid.setStackId(e.items, KnoxGrid.newStackId(), not permanent and e)
     end
 end
 
 --- A same-type tile in the layout that tile `e` can join (it has room left).
-function D.joinTarget(layout, e)
+function D.joinTarget(layout, e, candidates)
     if not KnoxGrid.isStackable(e.item) then return nil end
-    for _, t in ipairs(layout.placed) do
+    for _, t in ipairs(candidates or layout.placed) do
         -- (not a stack a search has not found yet: the thing would vanish into it)
         -- (nor a locked stack: what is locked is not added to by the quick moves)
         if not t.overflow and KnoxGrid.canMerge(e, t) and not (KnoxSearch and KnoxSearch.unseen(t.item))
@@ -175,11 +191,11 @@ end
 --- it), else the first free place as a tile of its own.
 --- (`player`: when given, the weight this batch already sends there counts - D.weightRoom)
 --- @return x, y, r, joined   (x is nil: no room)
-function D.settle(layout, e, player)
+function D.settle(layout, e, player, candidates)
     if not D.weightRoom(layout, e, player) then return nil end
-    local t = D.joinTarget(layout, e)
+    local t = D.joinTarget(layout, e, candidates)
     if t then
-        KnoxGrid.setStackId(e.items, t.item:getModData().knoxS)
+        KnoxGrid.setStackId(e.items, t.item:getModData().knoxS, e)
         t.joinN = (t.joinN or 0) + #e.items
         return t.x, t.y, t.r, true
     end
@@ -301,14 +317,12 @@ function D.bagUnderMouse(view)
     return t
 end
 
-local bagCache = {}   -- the last answer, for a few frames: building a grid each frame is wasteful
-
 --- Does the dragged tile fit into that bag? Then also its grid and the place.
-function D.intoBag(bag, player)
+function D.intoBag(bag, player, fresh)
     local e = D.entity
     local now = getTimestampMs()
     local c = bagCache
-    if c.bag == bag.item and c.item == e.item and c.r == D.r and now - c.ms < 200 then
+    if not fresh and c.bag == bag.item and c.item == e.item and c.r == D.r and now - c.ms < 200 then
         return c.ok, c.layout, c.x, c.y, c.rr, c.why
     end
     local inv = bag.item:getInventory()
@@ -316,10 +330,14 @@ function D.intoBag(bag, player)
     local allowed, why = D.allowedIn(e.item, inv, player)
     if allowed then
         layout = KnoxGrid.build(inv, player)
-        x, y, rr = layout:findFree(e)
+        -- Match settle without changing the stack during a hover.
+        local t = D.joinTarget(layout, e)
+        if t then x, y, rr = t.x, t.y, t.r
+        else x, y, rr = layout:findFree(e) end
         ok = x ~= nil
     end
-    bagCache = {bag = bag.item, item = e.item, r = D.r, ms = now, ok = ok, layout = layout, x = x, y = y, rr = rr, why = why}
+    c.bag, c.item, c.r, c.ms = bag.item, e.item, D.r, now
+    c.ok, c.layout, c.x, c.y, c.rr, c.why = ok, layout, x, y, rr, why
     return ok, layout, x, y, rr, why
 end
 
@@ -346,8 +364,6 @@ local function tooFar(player, e, dest)
         or (from and not KnoxActions.isReachable(from, player))
         or (dest and not KnoxActions.isReachable(dest, player)) or false
 end
-
-local farCache = {ms = 0}   -- the preview's answer, for a few frames (isReachable builds a table)
 
 --- For the drop preview: is the dragged tile too far from its place or from
 --- `dest`? Red then, as the drop is refused (the bench, 2026-10-28).
@@ -376,8 +392,6 @@ function D.setHint(why, left, right)
     k.frame, k.why = D.frame, why
     k.left, k.right = left, right
 end
-
-local placeCache = {ms = 0}   -- the last answer, for a few frames: a full scan of the grid
 
 --- Is there no free place at all in this grid for the held tile, either way
 --- turned? (the cells under it are taken: the plate says "no room" only when
@@ -412,9 +426,9 @@ local function dropIntoBag(bag, player, source, extras)
         D.explain(player, "IGUI_Knox_TooFar")
         return false
     end
-    local ok, layout, _, _, _, why = D.intoBag(bag, player)
+    -- Recheck capacity, contents and permission on release.
+    local ok, layout, _, _, _, why = D.intoBag(bag, player, true)
     D.cancel()
-    bagCache = {}
     -- (it may go in but there is no place in it: said, as on the plate - it was silent)
     if not ok and not why and layout then why = "IGUI_Knox_NoRoom" end
     if not ok then
@@ -594,6 +608,8 @@ end
 --- Move tile `e` (taken from `source`) to x,y,r of a grid layout: at once
 --- inside one container, else as a tracked move of timed actions.
 function D.moveTo(player, e, source, layout, x, y, r)
+    local undo = e.stackUndo
+    e.stackUndo = nil
     -- the floor in a car (KnoxLootPanel.carFloor): out of it, as the game drops
     -- things from a car - through the door, onto the ground by it (LBBz, 2026-10-19)
     if layout.container:getType() == "floor" and player:getVehicle() then
@@ -612,7 +628,7 @@ function D.moveTo(player, e, source, layout, x, y, r)
     KnoxGrid.writePending(e, layout.key, x, y, r)
     if layout.free then layout.inKg = (layout.inKg or 0) + tileKg(e) end   -- (D.weightRoom)
     local playerNum = player:getPlayerNum()
-    local target = {kind = "grid", key = layout.key, container = layout.container, x = x, y = y, r = r}
+    local target = {kind = "grid", key = layout.key, container = layout.container, x = x, y = y, r = r, stackUndo = undo}
     KnoxGrid.track(player, e.items, source, target, function()
         for _, item in ipairs(e.items) do
             if e.fromBody then
@@ -716,7 +732,7 @@ function D.drop(view, x, y, player)
             e = {item = part[1], items = part, w = e.w, h = e.h, r = e.r, fromBody = e.fromBody, slotId = e.slotId}
             source = nil
         end
-        KnoxGrid.setStackId(e.items, merge.item:getModData().knoxS)
+        KnoxGrid.setStackId(e.items, merge.item:getModData().knoxS, e)
         D.moveTo(player, e, source, layout, merge.x, merge.y, merge.r)
         view:markDirty()
         if fromView then fromView:markDirty() end

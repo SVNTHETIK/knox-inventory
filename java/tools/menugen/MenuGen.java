@@ -17,6 +17,8 @@ import javax.imageio.ImageIO;
  *
  *   java MenuGen.java "<...>\Knox Inventory\42\media" ["<game>\media"]
  *
+ * For the winter bar, follow the base "bar" run with BarWinter to generate
+ * the current models and materials for the walk. Keep the generated bar_album.png.
  * Meshes are in scene units of UI3DScene with Y up: a standing character is
  * 1.47 units tall (1 unit = 1.22 m). UI3DScene draws static models unlit
  * (ambient 1, no lights), so light is baked into the textures or given by a
@@ -49,6 +51,12 @@ public class MenuGen {
             System.out.println("done (flame only)");
             return;
         }
+        // Repack the plush alone without redrawing the rest of the bar.
+        if (args.length > 2 && args[2].equals("bar-raccoon")) {
+            barRaccoon();
+            barScripts();
+            return;
+        }
         // "... media game bar": only the winter bar's art (KnoxMenuBar) - files of
         // its own, nothing of the camp is drawn again.
         if (args.length > 2 && args[2].equals("bar")) {
@@ -56,6 +64,12 @@ public class MenuGen {
             barAtlas();
             barMeshes();
             barProps();
+            // The hand-finished plush is shared with the camp. Repacking the
+            // original here would remove the stitching and the glass eyes.
+            if (!Files.exists(media.resolve("models_X/knoxmenu/bar_raccoon.x"))
+                    && !Files.exists(media.resolve("textures/knoxmenu/bar_raccoon.png"))) {
+                barRaccoon();
+            }
             barScripts();
             System.out.println("done (bar only)");
             return;
@@ -1402,6 +1416,8 @@ public class MenuGen {
             {"FireEmbers", "fire_embers", "embers"}, {"Fence", "fence", "planks"},
             {"Tower", "tower", "planks"}, {"Crate", "crate", "crate"}, {"Tent", "tent", "canvas"},
             {"Tree", "tree", "tree"},
+            // camp_eyes.py bakes the bead highlights for the camp renderer.
+            {"Raccoon", "camp_raccoon", "bar_raccoon"},
             {"Lantern", "lantern", "lantern"}, {"LampPost", "lamp_post", "planks"}, {"LightPool", "light_pool", "light_pool"},
             {"Bedroll", "log", "bedroll"}, {"Mat", "crate", "bedroll"}, {"WoodPile", "woodpile", "wood"},
             {"Stump", "barrel", "wood"}, {"Axe", "axe", "axe"}, {"Clothesline", "clothesline", "clothes"},
@@ -1572,43 +1588,152 @@ public class MenuGen {
                 img.setRGB(x, hHalf * 2 - 1 - y, c);
             }
         }
-        save(img, "textures/knoxmenu/" + name + ".png");
+        if ("bar_floor".equals(name)) barTracks(img, w, hHalf);
+        save(woodPng(img), "textures/knoxmenu/" + name + ".png");
+    }
+
+    // The boards are close to monochrome. Pack only these opaque surfaces into
+    // indexed PNGs: same pixel density and mipmaps, less data for the menu to read.
+    static BufferedImage woodPng(BufferedImage src) {
+        int w = src.getWidth(), h = src.getHeight();
+        java.util.Map<Integer, Integer> counts = new java.util.TreeMap<>();
+        for (int y = 0; y < h / 2; y++) for (int x = 0; x < w; x++)
+            counts.merge(src.getRGB(x, y), 1, Integer::sum);
+        int[] colors = counts.keySet().stream().mapToInt(Integer::intValue).toArray();
+        int n = Math.min(colors.length, 256);
+        int[] pal = new int[n], near = new int[colors.length], dist = new int[colors.length];
+        java.util.Arrays.fill(dist, Integer.MAX_VALUE);
+        // Keep rare colours (the old trail in particular) as well as common knots.
+        double[] weight = new double[colors.length];
+        for (int i = 0; i < colors.length; i++) weight[i] = 1 + .26 * Math.log(counts.get(colors[i]));
+        int pick = 0;
+        for (int k = 0; k < n; k++) {
+            int p = pal[k] = colors[pick];
+            double worst = -1;
+            for (int i = 0; i < colors.length; i++) {
+                int c = colors[i], r = (c >> 16 & 255) - (p >> 16 & 255);
+                int g = (c >> 8 & 255) - (p >> 8 & 255), b = (c & 255) - (p & 255);
+                int d = r*r + g*g + b*b;
+                if (d < dist[i]) { dist[i] = d; near[i] = k; }
+                double error = dist[i] * weight[i];
+                if (error > worst) { pick = i; worst = error; }
+            }
+        }
+        // Fall back to the full picture if the palette would crush a new paint colour.
+        if (java.util.Arrays.stream(dist).max().orElse(0) > 25) return src;
+        java.util.Map<Integer, Integer> map = new java.util.HashMap<>();
+        for (int i = 0; i < colors.length; i++) map.put(colors[i], near[i]);
+        java.awt.image.IndexColorModel palette = new java.awt.image.IndexColorModel(8, n, pal, 0,
+            false, -1, java.awt.image.DataBuffer.TYPE_BYTE);
+        BufferedImage result = new BufferedImage(w, h, BufferedImage.TYPE_BYTE_INDEXED, palette);
+        for (int y = 0; y < h; y++) for (int x = 0; x < w; x++)
+            result.getRaster().setSample(x, y, 0, map.get(src.getRGB(x, y)));
+        return result;
+    }
+
+
+    // Author, 13 Dec. From the snow round the counter to the gauze. Small
+    // irregular drops, a few smudged by a heel, with long gaps between them.
+    static void barTracks(BufferedImage img, int w, int h) {
+        Random r = new Random(13931);
+        double[][] points = {{3.83,-6.45}, {3.94,-4.95}, {4.19,-3.3}, {3.83,-1.7},
+            {4.23,.32}, {4.19,1.52}, {3.50,2.52}, {1.86,2.79}, {.25,2.6}, {-1.65,2.48}, {-2.6,1.95}};
+        for (int i = 1; i < points.length; i++) {
+            double[] a = points[i-1], b = points[i];
+            for (int j = 0; j < 5; j++) {
+                if (r.nextDouble() < .28) continue;
+                double f = (j + r.nextDouble()) / 5;
+                double x = lerp(a[0], b[0], f) + r.nextGaussian() * .086;
+                double z = lerp(a[1], b[1], f) + r.nextGaussian() * .078;
+                for (int n = 0; n < 8; n++) {
+                    double radius = n == 0 ? .017 + r.nextDouble() * .028 : .003 + r.nextDouble() * .012;
+                    double cx = x + r.nextGaussian() * .048, cz = z + r.nextGaussian() * .039;
+                    boolean dragged = n == 0 && r.nextDouble() < .20;
+                    double dx = dragged ? (b[0] - a[0]) * .044 : 0, dz = dragged ? (b[1] - a[1]) * .044 : 0;
+                    for (int yy = -14; yy <= 14; yy++) for (int xx = -25; xx <= 25; xx++) {
+                        int u = (int) ((cx - BAR_X0) * w / (BAR_X1 - BAR_X0)) + xx;
+                        int v = (int) ((cz - BAR_Z0) * h / (BAR_Z1 - BAR_Z0)) + yy;
+                        double px = (u + .5) * (BAR_X1 - BAR_X0) / w + BAR_X0 - cx;
+                        double pz = (v + .5) * (BAR_Z1 - BAR_Z0) / h + BAR_Z0 - cz;
+                        double t = clamp((px * dx + pz * dz) / (.000001 + dx * dx + dz * dz));
+                        double dist = Math.hypot(px - t * dx, pz - t * dz) / radius;
+                        if (dist > 1.2) continue;
+                        double mix = .90 * (1 - .75 * t) * smooth(1.17, .61, dist + .26 * (hash(u, v, 41) - .5));
+                        int c = img.getRGB(u, v);
+                        int red = c >> 16 & 255, green = c >> 8 & 255, blue = c & 255;
+                        int col = rgba(lerp(red, 27 + red * .68, mix) / 255, green * (1 - .86 * mix) / 255, blue * (1 - .73 * mix) / 255, 1);
+                        img.setRGB(u, v, col);
+                        img.setRGB(u, 2 * h - v - 1, col);
+                    }
+                }
+            }
+        }
     }
 
     /** Wall boards: vertical 0.2 m boards over a wainscot of horizontal ones up to 0.95 m. */
     static double[] barWallAlbedo(double along, double y, int seed) {
         double k;
+        // Author, 13 Dec. Water travelled along a few joints. The broad stain
+        // underneath has a pale tide line, with newer runs cutting through it.
+        double damp = Math.min(Math.abs(along-1.6-.42*seed), Math.abs(along-9.6+.24*seed));
+        double leak = 0, bloom = 0;
+        if (damp < 1.65) {
+            double drip = fbm(along*19,y*1.35,512,413+seed,4);
+            double fleck = fbm(along*6,y*6,512,459+seed,4);
+            double front = y - .78 - damp*1.96 + .8*(fleck-.5) + 1.38*(drip-.5);
+            leak = smooth(-.1,.2,front) * (.18+.66*drip) * smooth(1.65,.85,damp);
+            bloom = smooth(.067,.009,Math.abs(front)) * (.04+.06*fleck);
+        }
         if (y < 0.95) {
             int row = (int) Math.floor(y / 0.16);
             double ly = y / 0.16 - row;
             k = (0.8 + 0.3 * hash(row, seed, 341)) * (0.65 + 0.7 * fbm(along * 3, y * 40, 64, 342 + row, 3));
             if (ly < 0.05 || ly > 0.95) k *= 0.45;
-            return new double[] {0.27 * k, 0.18 * k, 0.12 * k};
+            k *= 1 - .5*leak - .43*smooth(.28,.01,y)*fbm(along*3,y*8,256,671,3);
+            return new double[] {0.27*k+bloom, 0.18*k+bloom, 0.12*k+bloom*.84};
         }
         int col = (int) Math.floor(along / 0.2);
         double lx = along / 0.2 - col;
         k = (0.85 + 0.3 * hash(col, seed, 301)) * (0.65 + 0.7 * fbm(along * 30, y * 3, 64, 302 + col, 3));
         if (lx < 0.04 || lx > 0.96) k *= 0.4;
+        k *= barGrain(y, lx, col, 493 + 11 * seed);
+        k *= 1 - .31 * smooth(2.84, 3.2, y) - .22 * smooth(1.13, .96, y);
+        if (Math.abs(lx - .21) < .031 && (Math.abs(y - 1.06) < .006 || Math.abs(y - 2.88) < .006)) k *= .3;
         if (hash((int) (along * 60), (int) (y * 60), 303 + seed) > 0.996) k *= 0.55;   // nail holes, knots
-        return new double[] {0.36 * k, 0.25 * k, 0.17 * k};
+        return new double[] {0.36*k*(1-.83*leak)+bloom, 0.25*k*(1-.55*leak)+bloom, 0.17*k*(1-.57*leak)+bloom*.84};
     }
 
-    static void barTextures() throws IOException {
+    // On foot the world is seen from a few hand spans away (author, 13 Dec).
+    // The seams are still in their old places. Fine fibres bend around knots.
+    static double barGrain(double along, double across, int row, int seed) {
+        double station = Math.floor(along * .8);
+        double x = along * .8 - station - .18 - .61 * hash((int) station, row, seed);
+        double y = across - .22 - .56 * hash(row, (int) station, seed + 9);
+        double r = x * x * 270 + y * y * 26 + smooth(.23, .62, hash((int) station, row, seed + 41));
+        double knot = 1 / (1 + 4 * r);
+        double t = across + y * knot * 2.45 + .083 * vnoise(along * 3, across * 4, 128, seed + row);
+        double fibres = fbm(along * 4, t * 32, 512, seed + row, 2);
+        double rings = Math.sin(t * 57 + 3.4 * vnoise(along * 2, t * 7, 64, 415));
+        return (1 + .47 * (fibres - .5) + .055 * rings) * (1 - .49 * smooth(.65, .025, r));
+    }
+
+    static void barSurfaces() throws IOException {
+        DITHER.setSeed(7);
         double h = BAR_H;
         // the back wall: x from X0 to X1, facing +z
-        barBake("bar_wall_back", 1024, 256, (u, v) -> {
+        barBake("bar_wall_back", 2048, 512, (u, v) -> {
             double x = BAR_X0 + u * (BAR_X1 - BAR_X0), y = h * (1 - v);
             double[] a = barWallAlbedo(x - BAR_X0, y, 1);
             return new double[] {x, y, BAR_Z0, 0, 0, 1, a[0], a[1], a[2]};
         });
         // the left wall: along it from z = Z1 to Z0, facing +x
-        barBake("bar_wall_left", 1024, 256, (u, v) -> {
+        barBake("bar_wall_left", 2048, 512, (u, v) -> {
             double z = BAR_Z1 - u * (BAR_Z1 - BAR_Z0), y = h * (1 - v);
             double[] a = barWallAlbedo(u * (BAR_Z1 - BAR_Z0), y, 2);
             return new double[] {BAR_X0, y, z, 1, 0, 0, a[0], a[1], a[2]};
         });
         // the right wall: from z = Z0 to Z1, facing -x
-        barBake("bar_wall_right", 1024, 256, (u, v) -> {
+        barBake("bar_wall_right", 2048, 512, (u, v) -> {
             double z = BAR_Z0 + u * (BAR_Z1 - BAR_Z0), y = h * (1 - v);
             double[] a = barWallAlbedo(u * (BAR_Z1 - BAR_Z0), y, 3);
             return new double[] {BAR_X1, y, z, -1, 0, 0, a[0], a[1], a[2]};
@@ -1617,14 +1742,18 @@ public class MenuGen {
         // What the weeks left on it (the mockup, 2026-10-31): soot round the cold fire,
         // wet steps in from the door, the wet where the snow blows in and melts
         double[][] steps = barSteps();
-        barBake("bar_floor", 1024, 512, (u, v) -> {
+        barBake("bar_floor", 2048, 1024, (u, v) -> {
             double x = BAR_X0 + u * (BAR_X1 - BAR_X0), z = BAR_Z0 + v * (BAR_Z1 - BAR_Z0);
             int row = (int) Math.floor((z - BAR_Z0) / 0.15);
             double lz = (z - BAR_Z0) / 0.15 - row;
             double k = (0.8 + 0.35 * hash(0, row, 311)) * (0.6 + 0.8 * fbm(x * 2, z * 30, 64, 312 + row, 3));
-            if (lz < 0.06 || lz > 0.94) k *= 0.35;
+            k *= barGrain(x, lz, row, 930);
+            double edge = Math.min(lz, 1 - lz);
+            k *= .39 + .61 * smooth(.012, .055, edge) + .15 * smooth(.12, .06, edge);
             double cut = BAR_X0 + hash(row, 1, 313) * 3.0;           // boards 3 m long, ends staggered
-            if (Math.abs(((x - cut) % 3.0 + 3.0) % 3.0) < 0.012) k *= 0.4;
+            double joint = Math.abs(Math.IEEEremainder(x - cut, 3.0));
+            if (joint < .005) k *= .4;
+            if (Math.abs(joint - .033) < .006 && Math.abs(edge - .245) < .048) k *= .19;
             // worn paler where people walk: along the counter and to the door
             double worn = smooth(1.4, 0.0, Math.abs(z + 0.4)) * 0.25
                 + smooth(1.2, 0.0, Math.abs(x - 3.85)) * smooth(-3.0, -7.6, z) * 0.2;
@@ -1644,14 +1773,25 @@ public class MenuGen {
             return new double[] {x, 0, z, 0, 1, 0, 0.30 * k * (1 - 0.12 * wet), 0.21 * k, 0.14 * k * (1 + 0.1 * wet)};
         });
         // the ceiling: dark planks along x
-        barBake("bar_ceiling", 512, 256, (u, v) -> {
+        barBake("bar_ceiling", 1024, 512, (u, v) -> {
             double x = BAR_X0 + u * (BAR_X1 - BAR_X0), z = BAR_Z0 + v * (BAR_Z1 - BAR_Z0);
             int row = (int) Math.floor((z - BAR_Z0) / 0.25);
             double lz = (z - BAR_Z0) / 0.25 - row;
             double k = (0.8 + 0.3 * hash(0, row, 351)) * (0.7 + 0.6 * fbm(x * 2, z * 20, 64, 352, 3));
             if (lz < 0.05 || lz > 0.95) k *= 0.5;
+            k *= barGrain(x, lz, row, 621);
+            // A pool round the roof seam. Above the brazier the soot is wider
+            // than the iron underneath and carried sideways by the draught.
+            double water = Math.hypot((x-4.9)*.74,z+4.32)+.86*(fbm(x*2,z*2,64,762,5)-.5);
+            double soot = Math.hypot((x+.38)*1.08,z+5.08);
+            k *= 1 - .45*smooth(1.5,.4,water) - .56*smooth(1.53,.1,soot);
+            k *= 1 + .5*smooth(.05,.0,Math.abs(water-1.36));
             return new double[] {x, h, z, 0, -1, 0, 0.20 * k, 0.14 * k, 0.10 * k};
         });
+    }
+
+    static void barTextures() throws IOException {
+        barSurfaces();
         // varnished wood of the counter and the tables: warmer, smoother
         int n = 256;
         BufferedImage img = new BufferedImage(n, n, BufferedImage.TYPE_INT_ARGB);
@@ -1767,7 +1907,7 @@ public class MenuGen {
 
     /**
      * The room closed behind the menu's camera, for the walk about the bar (the author, 2026-11-04):
-     * a draft until the real fourth wall. Pieces of their own, the old ones and what the menu shows
+     * the shell behind BarBack's joinery. Pieces of their own, the old ones and what the menu shows
      * stay as they are; the textures go on as in a mirror from the room's edge.
      */
     static void barRear() throws IOException {
@@ -1888,11 +2028,7 @@ public class MenuGen {
         P_CIGPLATE = {256, 744, 128, 192}, P_CIGSIGN = {384, 744, 256, 96}, P_CIGTAGS = {384, 840, 256, 32}, P_CIGNOTE = {384, 872, 128, 64},
         P_CIGTRIM = {512, 520, 512, 64};
     // what hangs on the wall by the left window (the author, 2026-11-02)
-    static final int[] P_FLAG = {768, 584, 256, 144}, P_PHOTO1 = {1792, 64, 256, 192}, P_PHOTO2 = {1792, 256, 256, 192},
-        P_PHOTO3 = {1792, 448, 256, 192}, P_CALENDAR = {512, 872, 128, 152}, P_PLATE = {768, 952, 128, 64};
-    // the supplies' cartons, sack and boxes (the author, 2026-11-02)
-    static final int[] P_BOXCANS = {768, 824, 128, 128}, P_BOXWATER = {896, 824, 128, 128}, P_SACK = {640, 840, 128, 128},
-        P_CRATE = {768, 728, 128, 96}, P_AMMOBOX = {896, 728, 128, 96}, P_BOXRICE = {640, 744, 128, 96};
+    static final int[] P_FLAG = {768, 584, 256, 144}, P_CALENDAR = {512, 872, 128, 152}, P_PLATE = {768, 952, 128, 64};
 
     static double[] barPic(int[] p) {
         return barCell(p[0], p[1], p[2], p[3]);
@@ -1947,69 +2083,6 @@ public class MenuGen {
         g.setColor(ink);
         g.setFont(new java.awt.Font("SansSerif", java.awt.Font.BOLD, name.length() > 5 ? 20 : 24));
         centred(g, name, p[0] + p[2] / 2, p[1] + 57);
-    }
-
-    /** A carton's side: kraft, its tape, what is in it printed big and a line under. */
-    static void cartonSide(java.awt.Graphics2D g, Random r, int[] p, java.awt.Color inkCol, String name, String under) {
-        g.setColor(new java.awt.Color(150, 112, 70));
-        g.fillRect(p[0], p[1], p[2], p[3]);
-        for (int i = 0; i < 26; i++) {
-            g.setColor(new java.awt.Color(116 + r.nextInt(30), 84 + r.nextInt(24), 50, 60));
-            g.fillRect(p[0], p[1] + r.nextInt(p[3]), p[2], 1 + r.nextInt(2));
-        }
-        g.setColor(new java.awt.Color(186, 164, 120));
-        g.fillRect(p[0] + p[2] / 2 - 9, p[1], 18, 14);
-        g.setColor(inkCol);
-        g.setStroke(new java.awt.BasicStroke(3));
-        g.drawRect(p[0] + 8, p[1] + 20, p[2] - 17, p[3] - 34);
-        g.setStroke(new java.awt.BasicStroke(1));
-        g.setFont(new java.awt.Font("SansSerif", java.awt.Font.BOLD, name.length() > 6 ? 19 : 26));
-        centred(g, name, p[0] + p[2] / 2, p[1] + p[3] / 2 + 6);
-        g.setFont(new java.awt.Font("SansSerif", java.awt.Font.BOLD, 11));
-        centred(g, under, p[0] + p[2] / 2, p[1] + p[3] - 24);
-    }
-
-    /** What the stockpile by the flag is printed with. */
-    static void barAtlasSupplies(java.awt.Graphics2D g) {
-        Random r = new Random(21);
-        java.awt.Color black = new java.awt.Color(36, 28, 22);
-        cartonSide(g, r, P_BOXCANS, black, "CANNED", "24 CANS  KEEP DRY");
-        cartonSide(g, r, P_BOXWATER, new java.awt.Color(30, 56, 104), "WATER", "12 x 1 QT");
-        cartonSide(g, r, P_BOXRICE, new java.awt.Color(120, 34, 28), "RICE", "20 LB");
-        // the sack: burlap's weave, the mill's print
-        int[] p = P_SACK;
-        g.setColor(new java.awt.Color(152, 130, 94));
-        g.fillRect(p[0], p[1], p[2], p[3]);
-        for (int i = 0; i < p[2]; i += 3) {
-            g.setColor(new java.awt.Color(120 + r.nextInt(24), 102, 70, 90));
-            g.fillRect(p[0] + i, p[1], 1, p[3]);
-            g.fillRect(p[0], p[1] + i, p[2], 1);
-        }
-        g.setColor(new java.awt.Color(58, 44, 34));
-        g.setFont(new java.awt.Font("Serif", java.awt.Font.BOLD, 26));
-        centred(g, "FLOUR", p[0] + 64, p[1] + 68);
-        g.setFont(new java.awt.Font("SansSerif", java.awt.Font.BOLD, 13));
-        centred(g, "50 LB", p[0] + 64, p[1] + 88);
-        // the crate: its boards, the stencil
-        p = P_CRATE;
-        g.setColor(new java.awt.Color(116, 86, 54));
-        g.fillRect(p[0], p[1], p[2], p[3]);
-        g.setColor(new java.awt.Color(62, 44, 28));
-        for (int i = 1; i < 4; i++) g.fillRect(p[0], p[1] + i * 24, p[2], 2);
-        g.setColor(new java.awt.Color(34, 28, 22));
-        g.setFont(new java.awt.Font("Monospaced", java.awt.Font.BOLD, 24));
-        centred(g, "FOOD", p[0] + 64, p[1] + 44);
-        g.setFont(new java.awt.Font("Monospaced", java.awt.Font.BOLD, 12));
-        centred(g, "RELIEF - KY", p[0] + 64, p[1] + 66);
-        // the ammunition's box
-        p = P_AMMOBOX;
-        g.setColor(new java.awt.Color(64, 72, 44));
-        g.fillRect(p[0], p[1], p[2], p[3]);
-        g.setColor(new java.awt.Color(208, 196, 130));
-        g.setFont(new java.awt.Font("Monospaced", java.awt.Font.BOLD, 16));
-        centred(g, ".308 CAL", p[0] + 64, p[1] + 46);
-        g.setFont(new java.awt.Font("Monospaced", java.awt.Font.BOLD, 11));
-        centred(g, "200 CARTRIDGES", p[0] + 64, p[1] + 64);
     }
 
     static void barAtlas() throws IOException {
@@ -2131,7 +2204,6 @@ public class MenuGen {
         barAtlasJournal(g);
         barAtlasCig(g, ink);
         barAtlasWall(g, ink);
-        barAtlasSupplies(g);
         barAtlasSawSet(img, g);
         g.dispose();
         // the same mirrored in the bottom half (see barBake)
@@ -2324,251 +2396,10 @@ public class MenuGen {
         centred(g, "dont bother", p[0] + p[2] / 2, p[1] + 48);
     }
 
-    /**
-     * Somebody in a photo, in the game's build: heavy shoulders, a small head, plain clothes in
-     * flat colours lit from one side. x, foot: where it stands; h its height in pixels. hat: 0 none,
-     * 1 a cap, 2 a hunter's cap with flaps; beard; arm: its right arm 0 down, 1 raised, 2 round the next one.
-     */
-    static void photoPerson(java.awt.Graphics2D g, double x, double foot, double h, java.awt.Color top, java.awt.Color legs, java.awt.Color skin,
-                            java.awt.Color hair, int hat, java.awt.Color hatCol, boolean beard, int arm) {
-        double u = h / 100;
-        java.awt.Color topD = top.darker(), legsD = legs.darker(), boots = new java.awt.Color(38, 28, 22);
-        // the legs, the boots
-        for (int s = -1; s <= 1; s += 2) {
-            g.setColor(s < 0 ? legs : legsD);
-            g.fill(new java.awt.geom.Rectangle2D.Double(x + (s < 0 ? -12 : 1) * u, foot - 50 * u, 11 * u, 45 * u));
-            g.setColor(boots);
-            g.fill(new java.awt.geom.RoundRectangle2D.Double(x + (s < 0 ? -14 : 0) * u, foot - 7 * u, 14 * u, 7 * u, 3 * u, 3 * u));
-        }
-        // the arms behind the body's edges
-        g.setColor(topD);
-        g.fill(new java.awt.geom.RoundRectangle2D.Double(x - 22 * u, foot - 82 * u, 9 * u, 38 * u, 5 * u, 5 * u));
-        if (arm == 0) {
-            g.fill(new java.awt.geom.RoundRectangle2D.Double(x + 13 * u, foot - 82 * u, 9 * u, 38 * u, 5 * u, 5 * u));
-            g.setColor(skin);
-            g.fill(new java.awt.geom.Ellipse2D.Double(x + 13.5 * u, foot - 47 * u, 8 * u, 8 * u));
-        } else if (arm == 1) {
-            java.awt.geom.Path2D.Double a = new java.awt.geom.Path2D.Double();
-            a.moveTo(x + 13 * u, foot - 82 * u); a.lineTo(x + 30 * u, foot - 108 * u); a.lineTo(x + 37 * u, foot - 102 * u); a.lineTo(x + 21 * u, foot - 72 * u); a.closePath();
-            g.fill(a);
-            g.setColor(skin);
-            g.fill(new java.awt.geom.Ellipse2D.Double(x + 29 * u, foot - 112 * u, 9 * u, 9 * u));
-        } else {
-            g.fill(new java.awt.geom.RoundRectangle2D.Double(x + 12 * u, foot - 83 * u, 34 * u, 9 * u, 5 * u, 5 * u));
-        }
-        g.setColor(skin);
-        g.fill(new java.awt.geom.Ellipse2D.Double(x - 21.5 * u, foot - 47 * u, 8 * u, 8 * u));
-        // the body, its shaded side, a collar, a zip or a shirt's front
-        g.setColor(top);
-        g.fill(new java.awt.geom.RoundRectangle2D.Double(x - 16 * u, foot - 86 * u, 32 * u, 40 * u, 7 * u, 7 * u));
-        g.setColor(topD);
-        g.fill(new java.awt.geom.Rectangle2D.Double(x + 5 * u, foot - 84 * u, 11 * u, 37 * u));
-        g.setColor(new java.awt.Color(0, 0, 0, 70));
-        g.fill(new java.awt.geom.Rectangle2D.Double(x - 0.7 * u, foot - 84 * u, 1.4 * u, 38 * u));
-        g.setColor(new java.awt.Color(20, 16, 14));
-        g.fill(new java.awt.geom.Rectangle2D.Double(x - 16 * u, foot - 50 * u, 32 * u, 4 * u));
-        // the head, its neck
-        g.setColor(skin);
-        g.fill(new java.awt.geom.Rectangle2D.Double(x - 4 * u, foot - 90 * u, 8 * u, 7 * u));
-        g.fill(new java.awt.geom.RoundRectangle2D.Double(x - 8 * u, foot - 106 * u, 16 * u, 18 * u, 8 * u, 8 * u));
-        g.setColor(hair);
-        g.fill(new java.awt.geom.Arc2D.Double(x - 8.5 * u, foot - 108 * u, 17 * u, 15 * u, 0, 180, java.awt.geom.Arc2D.PIE));
-        if (beard) g.fill(new java.awt.geom.Arc2D.Double(x - 8 * u, foot - 100 * u, 16 * u, 13 * u, 180, 180, java.awt.geom.Arc2D.PIE));
-        g.setColor(new java.awt.Color(24, 18, 14));
-        g.fill(new java.awt.geom.Rectangle2D.Double(x - 4.5 * u, foot - 99 * u, 2.2 * u, 2 * u));
-        g.fill(new java.awt.geom.Rectangle2D.Double(x + 2.3 * u, foot - 99 * u, 2.2 * u, 2 * u));
-        if (hat > 0) {
-            g.setColor(hatCol);
-            g.fill(new java.awt.geom.Arc2D.Double(x - 9 * u, foot - 111 * u, 18 * u, 20 * u, 0, 180, java.awt.geom.Arc2D.PIE));
-            g.fill(new java.awt.geom.Rectangle2D.Double(x - 10 * u, foot - 102 * u, 20 * u, 2.4 * u));
-            if (hat == 2) {
-                g.fill(new java.awt.geom.Rectangle2D.Double(x - 10 * u, foot - 102 * u, 3.2 * u, 9 * u));
-                g.fill(new java.awt.geom.Rectangle2D.Double(x + 6.8 * u, foot - 102 * u, 3.2 * u, 9 * u));
-            }
-        }
-    }
-
-    /** What makes it an old print: its colours gone warm, the fading, the marks of years, a white border, the lab's date. */
-    static void photoAge(java.awt.Graphics2D g, Random r, int[] p, String date) {
-        g.setColor(new java.awt.Color(150, 110, 54, 44));
-        g.fillRect(p[0], p[1], p[2], p[3]);
-        for (int i = 0; i < 14; i++) {   // darker to the corners, as old prints go
-            g.setColor(new java.awt.Color(46, 30, 16, 7));
-            g.setStroke(new java.awt.BasicStroke(3));
-            g.drawRect(p[0] + 8 + i * 3, p[1] + 8 + i * 3, p[2] - 17 - i * 6, p[3] - 17 - i * 6);
-        }
-        g.setStroke(new java.awt.BasicStroke(1));
-        g.setColor(new java.awt.Color(226, 216, 190, 34));
-        for (int i = 0; i < 3; i++) {
-            int sx = p[0] + r.nextInt(p[2]), sy = p[1] + r.nextInt(p[3]);
-            g.drawLine(sx, sy, sx + r.nextInt(30) - 15, sy + r.nextInt(30) - 15);
-        }
-        g.setColor(new java.awt.Color(214, 112, 42));
-        g.setFont(new java.awt.Font("Monospaced", java.awt.Font.BOLD, 11));
-        g.drawString(date, p[0] + p[2] - 62, p[1] + p[3] - 15);
-        g.setColor(new java.awt.Color(208, 198, 172));
-        g.setStroke(new java.awt.BasicStroke(9));
-        g.drawRect(p[0] + 4, p[1] + 4, p[2] - 9, p[3] - 9);
-        g.setStroke(new java.awt.BasicStroke(1));
-    }
-
     private static java.awt.Color rgb(int r, int g, int b) {
         return new java.awt.Color(r, g, b);
     }
 
-    /** Three men and the buck on the tailgate, the old pickup, the bare November woods. */
-    static void photoHunters(java.awt.Graphics2D g, Random r, int[] p) {
-        int x = p[0], y = p[1], w = p[2], h = p[3];
-        g.setPaint(new java.awt.GradientPaint(0, y, rgb(166, 176, 178), 0, y + 110, rgb(198, 192, 170)));
-        g.fillRect(x, y, w, h);
-        for (int i = 0; i < 46; i++) {   // the woods behind
-            int tx = x + r.nextInt(w);
-            g.setColor(rgb(66 + r.nextInt(30), 58 + r.nextInt(20), 48));
-            g.fillRect(tx, y + 18, 2 + r.nextInt(5), 100);
-            g.drawLine(tx, y + 40 + r.nextInt(30), tx + r.nextInt(30) - 15, y + 14 + r.nextInt(26));
-        }
-        g.setColor(rgb(112, 98, 66));
-        g.fillRect(x, y + 118, w, h - 118);
-        g.setColor(rgb(86, 76, 50));
-        for (int i = 0; i < 60; i++) g.fillOval(x + r.nextInt(w), y + 120 + r.nextInt(h - 124), 6 + r.nextInt(16), 2 + r.nextInt(4));
-        // the pickup, side on, its tail to the right, its nose out of the picture
-        java.awt.Color body = rgb(118, 44, 36), bodyD = rgb(82, 30, 26);
-        g.setColor(body);
-        g.fillRoundRect(x + 8, y + 96, 142, 36, 6, 6);
-        g.fillRoundRect(x + 8, y + 62, 54, 38, 10, 10);
-        g.setColor(rgb(150, 170, 176));
-        g.fillRect(x + 14, y + 69, 20, 22);
-        g.fillRect(x + 38, y + 69, 18, 22);
-        g.setColor(bodyD);
-        g.fillRect(x + 8, y + 114, 142, 5);
-        g.fillRect(x + 64, y + 96, 86, 3);
-        g.setColor(rgb(214, 70, 44));
-        g.fillRect(x + 144, y + 102, 6, 9);
-        g.setColor(rgb(170, 170, 164));
-        g.fillRect(x + 8, y + 126, 148, 6);
-        g.setColor(rgb(24, 22, 20));
-        g.fillOval(x + 92, y + 118, 30, 30);
-        g.setColor(rgb(140, 136, 126));
-        g.fillOval(x + 101, y + 127, 12, 12);
-        // the buck in the bed, its head hanging over the side and its antlers up
-        g.setColor(rgb(120, 90, 60));
-        g.fillRoundRect(x + 72, y + 78, 62, 22, 12, 12);
-        g.fillRoundRect(x + 64, y + 72, 16, 14, 6, 6);
-        g.setColor(rgb(226, 214, 186));
-        g.fillOval(x + 124, y + 80, 9, 8);
-        g.setColor(rgb(214, 202, 172));
-        g.setStroke(new java.awt.BasicStroke(2.2f));
-        for (int[] a : new int[][] {{68, 72, 60, 54}, {64, 64, 55, 62}, {61, 57, 66, 47}, {74, 72, 78, 50}, {76, 60, 85, 54}, {78, 54, 74, 44}}) g.drawLine(x + a[0], y + a[1], x + a[2], y + a[3]);
-        g.setStroke(new java.awt.BasicStroke(1));
-        // the men by the tailgate, the middle one's arm over his friend, the last with his rifle
-        photoPerson(g, x + 170, y + 170, 88, rgb(96, 62, 44), rgb(46, 52, 72), rgb(198, 160, 128), rgb(34, 26, 20), 1, rgb(46, 60, 36), true, 2);
-        photoPerson(g, x + 202, y + 168, 92, rgb(186, 96, 30), rgb(62, 66, 58), rgb(196, 156, 122), rgb(50, 36, 26), 2, rgb(192, 92, 26), true, 0);
-        photoPerson(g, x + 232, y + 172, 84, rgb(74, 82, 56), rgb(56, 60, 76), rgb(186, 146, 116), rgb(90, 74, 56), 0, rgb(0, 0, 0), false, 0);
-        g.setColor(rgb(40, 28, 20));
-        g.setStroke(new java.awt.BasicStroke(3));
-        g.drawLine(x + 244, y + 92, x + 224, y + 146);
-        g.setStroke(new java.awt.BasicStroke(1));
-        photoAge(g, r, p, "NOV 86");
-    }
-
-    /** The owner behind this very counter, a regular on his stool, the shelf of bottles and the mirror behind. */
-    static void photoCounter(java.awt.Graphics2D g, Random r, int[] p) {
-        int x = p[0], y = p[1], w = p[2], h = p[3];
-        g.setColor(rgb(84, 58, 38));
-        g.fillRect(x, y, w, h);
-        for (int i = 0; i < 12; i++) {   // the boards of the wall
-            g.setColor(rgb(62, 42, 28));
-            g.fillRect(x + i * 22, y, 2, 130);
-        }
-        // the mirror, the shelf with its bottles
-        g.setColor(rgb(150, 156, 146));
-        g.fillRect(x + 66, y + 16, 124, 42);
-        g.setColor(rgb(186, 150, 84));
-        g.setStroke(new java.awt.BasicStroke(3));
-        g.drawRect(x + 66, y + 16, 124, 42);
-        g.setStroke(new java.awt.BasicStroke(1));
-        g.setColor(rgb(52, 34, 22));
-        g.fillRect(x + 14, y + 82, w - 28, 6);
-        java.awt.Color[] glass = {rgb(92, 54, 26), rgb(46, 86, 56), rgb(150, 110, 50), rgb(170, 170, 150), rgb(110, 36, 30)};
-        for (int i = 0; i < 18; i++) {
-            int bx = x + 18 + i * 12 + r.nextInt(3), bh = 18 + r.nextInt(10);
-            g.setColor(glass[r.nextInt(glass.length)]);
-            g.fillRoundRect(bx, y + 82 - bh, 8, bh, 3, 3);
-            g.fillRect(bx + 3, y + 82 - bh - 7, 2, 8);
-            g.setColor(rgb(216, 206, 176));
-            g.fillRect(bx + 1, y + 82 - bh + 8, 6, 6);
-        }
-        // the garland, lit, that first winter
-        for (int i = 0; i < 14; i++) {
-            java.awt.Color[] c = {rgb(220, 70, 50), rgb(90, 190, 90), rgb(240, 190, 70), rgb(90, 120, 220)};
-            g.setColor(c[i % 4]);
-            g.fillOval(x + 8 + i * 18, y + 10 + (int) (6 * Math.sin(i * 1.1)), 5, 6);
-        }
-        // the owner, his apron; his arm raised with a glass he's drying
-        photoPerson(g, x + 100, y + 180, 118, rgb(170, 164, 146), rgb(50, 44, 40), rgb(198, 158, 124), rgb(120, 110, 96), 0, rgb(0, 0, 0), true, 1);
-        g.setColor(rgb(206, 200, 182));
-        g.fillRect(x + 84, y + 92, 32, 60);
-        g.setColor(rgb(190, 210, 214));
-        g.fillRoundRect(x + 134, y + 48, 9, 13, 2, 2);
-        // the counter
-        g.setPaint(new java.awt.GradientPaint(0, y + 136, rgb(110, 66, 38), 0, y + 192, rgb(58, 34, 20)));
-        g.fillRect(x, y + 136, w, h - 136);
-        g.setColor(rgb(150, 96, 56));
-        g.fillRect(x, y + 136, w, 5);
-        // the bottle, a glass; the regular at it, turned to the camera
-        g.setColor(rgb(90, 52, 26));
-        g.fillRoundRect(x + 146, y + 110, 11, 27, 3, 3);
-        g.fillRect(x + 150, y + 100, 3, 12);
-        g.setColor(rgb(214, 200, 164));
-        g.fillRect(x + 147, y + 118, 9, 8);
-        photoPerson(g, x + 198, y + 214, 134, rgb(58, 76, 104), rgb(46, 50, 66), rgb(192, 150, 118), rgb(44, 32, 24), 1, rgb(128, 40, 32), false, 0);
-        photoAge(g, r, p, "DEC 89");
-    }
-
-    /** The bar's softball team, a summer: the back row standing, the front kneeling by the cup, the road's trees behind. */
-    static void photoTeam(java.awt.Graphics2D g, Random r, int[] p) {
-        int x = p[0], y = p[1], w = p[2], h = p[3];
-        g.setPaint(new java.awt.GradientPaint(0, y, rgb(146, 178, 196), 0, y + 76, rgb(206, 208, 186)));
-        g.fillRect(x, y, w, h);
-        for (int i = 0; i < 30; i++) {
-            g.setColor(rgb(58 + r.nextInt(30), 88 + r.nextInt(30), 54));
-            g.fillOval(x - 10 + i * 9, y + 28 + r.nextInt(26), 28 + r.nextInt(26), 30 + r.nextInt(20));
-        }
-        g.setColor(rgb(94, 118, 60));
-        g.fillRect(x, y + 84, w, h - 84);
-        g.setColor(rgb(140, 112, 72));   // the diamond's dirt
-        g.fillOval(x + 140, y + 90, 160, 34);
-        java.awt.Color shirt = rgb(186, 176, 150), cap = rgb(124, 40, 32);
-        java.awt.Color[] skin = {rgb(198, 158, 124), rgb(176, 134, 102), rgb(204, 168, 136), rgb(118, 84, 62), rgb(192, 150, 116)};
-        java.awt.Color[] hair = {rgb(50, 36, 26), rgb(90, 66, 40), rgb(30, 24, 20), rgb(24, 20, 18), rgb(130, 100, 60)};
-        int[] tall = {98, 88, 104, 92, 96}, stand = {-2, 3, 0, -3, 2}, hats = {1, 0, 1, 1, 0};
-        for (int i = 0; i < 5; i++) {
-            int bx = x + 44 + i * 42 + stand[i];
-            photoPerson(g, bx, y + 150 + stand[i], tall[i], shirt, rgb(160, 152, 130), skin[i], hair[i], hats[i], cap, i == 0 || i == 3, i == 4 ? 1 : (i == 1 ? 2 : 0));
-            // the number on the chest
-            g.setColor(cap);
-            g.fillRect(bx - 4, y + 150 + stand[i] - (int) (tall[i] * 0.72), 7, 9);
-        }
-        int[] kneel = {78, 72, 80, 74}, kneelHat = {0, 1, 1, 0};
-        for (int i = 0; i < 4; i++) {
-            // the front row, on one knee: cut by the ground before them
-            photoPerson(g, x + 62 + i * 42 + (i == 2 ? 26 : 0) - (i == 1 ? 8 : 0), y + 188, kneel[i], shirt, rgb(150, 142, 122), skin[(i + 2) % 5], hair[(i + 3) % 5], kneelHat[i], cap, i == 2, 0);
-        }
-        g.setColor(rgb(94, 118, 60));
-        g.fillRect(x, y + 168, w, h - 168);
-        // the cup and the bat before them
-        g.setColor(rgb(196, 158, 76));
-        g.fillRoundRect(x + 120, y + 146, 18, 18, 6, 6);
-        g.fillRect(x + 126, y + 162, 6, 8);
-        g.fillRect(x + 118, y + 169, 22, 5);
-        g.setColor(rgb(170, 128, 76));
-        g.setStroke(new java.awt.BasicStroke(4));
-        g.drawLine(x + 28, y + 178, x + 88, y + 170);
-        g.setStroke(new java.awt.BasicStroke(1));
-        photoAge(g, r, p, "JUL 84");
-    }
-
-    /** The bar's wall: the flag faded by years of smoke, its people's photos (the author, 2026-11-02: detailed, as the game's), a calendar stopped that July. */
     static void barAtlasWall(java.awt.Graphics2D g, java.awt.Color ink) {
         Random r = new Random(1993);
         int[] p = P_FLAG;
@@ -2593,9 +2424,6 @@ public class MenuGen {
             g.setColor(new java.awt.Color(44, 32, 20, 18 + r.nextInt(36)));
             g.fillOval(p[0] + r.nextInt(p[2] - 10), p[1] + r.nextInt(p[3] - 10), 8 + r.nextInt(46), 5 + r.nextInt(28));
         }
-        photoHunters(g, new Random(11), P_PHOTO1);
-        photoCounter(g, new Random(12), P_PHOTO2);
-        photoTeam(g, new Random(13), P_PHOTO3);
         // the calendar: stopped on the month it all ended
         p = P_CALENDAR;
         g.setColor(new java.awt.Color(190, 180, 150));
@@ -3286,126 +3114,6 @@ public class MenuGen {
         }
     }
 
-    /** A framed picture on the wall (its face +z, against z 0), tilted a little as nobody has set it right. */
-    static void wallFrame(Mesh m, double x, double y, double w, double h, double tilt, int[] pic, double[] frame) {
-        Xf at = Xf.move(x, y, 0).mul(Xf.rotZ(tilt));
-        double f = 0.024;
-        jukeBox(m, at, w + 2 * f, f, 0.022, 0, h / 2 + f / 2, 0.011, frame);
-        jukeBox(m, at, w + 2 * f, f, 0.022, 0, -h / 2 - f / 2, 0.011, frame);
-        jukeBox(m, at, f, h, 0.022, -w / 2 - f / 2, 0, 0.011, frame);
-        jukeBox(m, at, f, h, 0.022, w / 2 + f / 2, 0, 0.011, frame);
-        barSheet(m, at, w, h, 0, 0, 0.012, 0, barPic(pic));
-    }
-
-    /**
-     * What hangs on the wall by the left window (the author, 2026-11-02: what a bar has up): the
-     * flag on its nails, sagging between them, its people in frames, the calendar, a plate. Room's x and y; z 0 is before the wall.
-     */
-    /** A can standing at its foot, its label and its lid. */
-    static void supplyCan(Mesh m, Xf at, int[] pic) {
-        double r = 0.042, h = 0.12;
-        barLathe(m, 14, new double[][] {{0, r}, {h, r}}, at, barPic(pic), false, false, true);
-        barLathe(m, 14, new double[][] {{h, r}, {h + 0.003, r * 0.94}}, at, barMat(M_TIN), true, false);
-    }
-
-    /** A closed carton standing at its foot. */
-    static void supplyCarton(Mesh m, Xf at, double w, double h, double d, int[] pic) {
-        m.box(w, h, d, at.mul(Xf.move(0, h / 2, 0)), barPic(pic), barMat(M_CARDBOARD));
-        barBox(m, at, 0.06, 0.002, d, 0, h + 0.001, 0, M_CREAM);
-    }
-
-    /**
-     * The stockpile by the flag (the author, 2026-11-02: boxes, cans and the other things it takes
-     * to sit out a winter; the bucket went). Made round x 0, z 0 with the wall at z -1.
-     */
-    static void barSupplies(String name) throws IOException {
-        Mesh m = new Mesh();
-        Xf id = Xf.move(0, 0, 0);
-        Random r = new Random(1102);
-        int[][] cans = {P_CAN, P_CAN_SOUP, P_CAN_PEACHES, P_CAN_CORN, P_CAN_TUNA};
-        // against the wall: cartons on cartons
-        Xf a = Xf.move(-0.72, 0, -0.68).mul(Xf.rotY(3));
-        supplyCarton(m, a, 0.56, 0.38, 0.42, P_BOXCANS);
-        supplyCarton(m, a.mul(Xf.move(0.02, 0.385, 0.01)).mul(Xf.rotY(-6)), 0.54, 0.36, 0.4, P_BOXCANS);
-        supplyCarton(m, a.mul(Xf.move(-0.03, 0.75, 0.0)).mul(Xf.rotY(11)), 0.44, 0.27, 0.32, P_BOXWATER);
-        supplyCarton(m, Xf.move(-1.27, 0, -0.6).mul(Xf.rotY(-14)), 0.44, 0.3, 0.34, P_BOXRICE);
-        // the crate from the relief, a board of its lid gone; things on it
-        Xf b = Xf.move(0.02, 0, -0.66).mul(Xf.rotY(-4));
-        m.box(0.74, 0.44, 0.5, b.mul(Xf.move(0, 0.22, 0)), barPic(P_CRATE), barMat(M_PLANK));
-        for (double y : new double[] {0.03, 0.41}) {
-            barBox(m, b, 0.78, 0.05, 0.03, 0, y, 0.26, M_DARK);
-            barBox(m, b, 0.03, 0.05, 0.52, -0.38, y, 0, M_DARK);
-            barBox(m, b, 0.03, 0.05, 0.52, 0.38, y, 0, M_DARK);
-        }
-        Xf topOf = b.mul(Xf.move(0, 0.44, 0));
-        // the ammunition, the paper's rolls on it
-        Xf am = topOf.mul(Xf.move(-0.15, 0, 0.02)).mul(Xf.rotY(9));
-        m.box(0.3, 0.16, 0.15, am.mul(Xf.move(0, 0.08, 0)), barPic(P_AMMOBOX), barMat(M_OLIVE));
-        barBox(m, am, 0.31, 0.022, 0.16, 0, 0.165, 0, M_OLIVE);
-        barBox(m, am, 0.1, 0.012, 0.02, 0, 0.183, 0, M_IRON);
-        for (double[] t : new double[][] {{0.2, 0.08}, {0.32, -0.05}, {0.25, -0.1}}) {
-            Xf roll = topOf.mul(Xf.move(t[0], 0, t[1]));
-            barLathe(m, 14, new double[][] {{0, 0.055}, {0.105, 0.055}}, roll, barMat(M_PAPER), false, false);
-            barLathe(m, 14, new double[][] {{0.105, 0.055}, {0.1051, 0.02}}, roll, barMat(M_PAPER), false, false);
-            barLathe(m, 10, new double[][] {{0.1051, 0.02}, {0.09, 0.019}}, roll, barMat(M_CARDBOARD), true, false);
-        }
-        // flour: two sacks against the wall, a third lying over their feet
-        double[][] sack = {{0, 0.13}, {0.04, 0.17}, {0.3, 0.19}, {0.52, 0.16}, {0.62, 0.07}, {0.64, 0.03}, {0.7, 0.05}};
-        for (double[] t : new double[][] {{0.72, -0.75, 12, 2}, {1.14, -0.72, -9, -3}}) {
-            Xf sa = Xf.move(t[0], 0, t[1]).mul(Xf.rotY(t[2])).mul(Xf.rotZ(t[3])).mul(Xf.scale(1, 1, 0.68));
-            barLathe(m, 14, sack, sa, barPic(P_SACK), true, true, true);
-            barLathe(m, 8, new double[][] {{0.625, 0.045}, {0.655, 0.045}}, sa, barMat(M_BLACK), false, false);
-        }
-        Xf lying = Xf.move(0.95, 0.15, -0.34).mul(Xf.rotY(-7)).mul(Xf.rotZ(87)).mul(Xf.move(0, -0.33, 0)).mul(Xf.scale(1, 1, 0.72));
-        barLathe(m, 14, sack, lying, barPic(P_SACK), true, true, true);
-        // in front: a carton open, the cans in it
-        Xf o = Xf.move(-0.42, 0, -0.08).mul(Xf.rotY(17));
-        double ow = 0.52, oh = 0.28, od = 0.38, fl = 0.17;
-        m.box(ow, oh, 0.008, o.mul(Xf.move(0, oh / 2, od / 2)), barPic(P_BOXCANS), barMat(M_CARDBOARD));
-        m.box(ow, oh, 0.008, o.mul(Xf.move(0, oh / 2, -od / 2)), barPic(P_BOXCANS), barMat(M_CARDBOARD));
-        barBox(m, o, 0.008, oh, od, -ow / 2, oh / 2, 0, M_CARDBOARD);
-        barBox(m, o, 0.008, oh, od, ow / 2, oh / 2, 0, M_CARDBOARD);
-        barBox(m, o, ow, 0.16, od, 0, 0.08, 0, M_BLACK);
-        m.box(ow, 0.008, fl, o.mul(Xf.move(0, oh, -od / 2)).mul(Xf.rotX(-38)).mul(Xf.move(0, 0, -fl / 2)), barMat(M_CARDBOARD), barMat(M_CARDBOARD));
-        m.box(ow, 0.008, fl, o.mul(Xf.move(0, oh, od / 2)).mul(Xf.rotX(55)).mul(Xf.move(0, 0, fl / 2)), barMat(M_CARDBOARD), barMat(M_CARDBOARD));
-        m.box(fl, 0.008, od, o.mul(Xf.move(ow / 2, oh, 0)).mul(Xf.rotZ(33)).mul(Xf.move(fl / 2, 0, 0)), barMat(M_CARDBOARD), barMat(M_CARDBOARD));
-        m.box(fl, 0.008, od, o.mul(Xf.move(-ow / 2, oh, 0)).mul(Xf.rotZ(-48)).mul(Xf.move(-fl / 2, 0, 0)), barMat(M_CARDBOARD), barMat(M_CARDBOARD));
-        for (int i = 0; i < 5; i++) {
-            for (int k = 0; k < 3; k++) {
-                if (i == 3 && k == 1) continue;   // (some taken)
-                supplyCan(m, o.mul(Xf.move(-0.18 + i * 0.09, 0.16, -0.1 + k * 0.1)).mul(Xf.rotY(r.nextDouble() * 360)), cans[r.nextInt(cans.length)]);
-            }
-        }
-        // a stack of cans on the floor, as somebody counted them
-        Xf st = Xf.move(0.32, 0, 0.02).mul(Xf.rotY(-11));
-        double step = 0.092;
-        for (int layer = 0; layer < 3; layer++) {
-            int n = 4 - layer;
-            for (int i = 0; i < n; i++) {
-                for (int k = 0; k < Math.max(1, 2 - layer); k++) {
-                    supplyCan(m, st.mul(Xf.move((i - (n - 1) / 2.0) * step, layer * 0.124, k * step)).mul(Xf.rotY(r.nextDouble() * 360)), cans[r.nextInt(cans.length)]);
-                }
-            }
-        }
-        // one rolled off
-        supplyCan(m, Xf.move(0.66, 0.042, 0.22).mul(Xf.rotY(64)).mul(Xf.rotZ(90)).mul(Xf.move(0, -0.06, 0)), P_CAN_PEACHES);
-        // the water: big jugs, their blue caps
-        for (double[] t : new double[][] {{-1.32, -0.08}, {-0.98, 0.14}}) {
-            Xf j = Xf.move(t[0], 0, t[1]);
-            barLathe(m, 16, new double[][] {{0, 0.12}, {0.015, 0.135}, {0.3, 0.135}, {0.31, 0.128}, {0.32, 0.135}, {0.36, 0.13}, {0.42, 0.06}, {0.47, 0.035}, {0.5, 0.035}}, j, barMat(M_ICE), false, true);
-            barLathe(m, 12, new double[][] {{0.5, 0.04}, {0.53, 0.04}}, j, barMat(M_BBLUE), true, false);
-        }
-        // the fuel: a jerry can, its spout and handle
-        Xf f = Xf.move(1.0, 0, 0.26).mul(Xf.rotY(-24));
-        barBox(m, f, 0.3, 0.38, 0.14, 0, 0.19, 0, M_CANISTER);
-        for (double x : new double[] {-0.08, 0.08}) barBox(m, f, 0.012, 0.38, 0.145, x, 0.19, 0, M_RUST);
-        barLimb(m, f, new double[] {0.1, 0.38, 0}, new double[] {0.14, 0.44, 0}, 0.024, 0.02, barMat(M_IRON));
-        barBox(m, f, 0.13, 0.016, 0.03, -0.05, 0.43, 0, M_CANISTER);
-        barBox(m, f, 0.016, 0.05, 0.03, -0.11, 0.405, 0, M_CANISTER);
-        barBox(m, f, 0.016, 0.05, 0.03, 0.01, 0.405, 0, M_CANISTER);
-        barFinish(m, name);
-    }
-
     // ----------------------------------------------------------------- what he set out on the floor
 
     // By the counter, where the eyes go when he looks at his arm (the author, 2026-11-04, the bare
@@ -3925,26 +3633,25 @@ public class MenuGen {
 
     static void barWallThings(String name) throws IOException {
         Mesh m = new Mesh();
-        double[] wood = barMat(M_DARK);
         // the flag, in strips across: nailed along the top, a fold down each, the free corner hanging
         double[] flag = barPic(P_FLAG);
         double fx = -5.25, fw = 1.28, fy = 2.5, fh = 0.72;
-        int n = 18;
+        int n = 96;
         for (int i = 0; i < n; i++) {
             double a = (double) i / n, b = (i + 1.0) / n;
             double xa = fx + a * fw, xb = fx + b * fw;
             double za = 0.012 + 0.012 * Math.abs(Math.sin(a * 9)), zb = 0.012 + 0.012 * Math.abs(Math.sin(b * 9));
             double sa = 0.03 * Math.sin(a * Math.PI * 3) * Math.sin(a * Math.PI * 3), sb = 0.03 * Math.sin(b * Math.PI * 3) * Math.sin(b * Math.PI * 3);
-            double da = 0.06 * a * a, db = 0.06 * b * b;   // (the free end hangs lower)
+            double da = .087*a*a, db = .087*b*b;
+            double tear = .032 * Math.pow(Math.sin(i*31.7), 12) + .21 * Math.max(0, 1-Math.abs(74-i)*.18)
+                + .10 * Math.max(0, 1-Math.abs(37-i)*.26) + Math.max(0,i-82)*.013;
+            da -= tear;
+            db -= tear;
             double ua = flag[0] + (flag[2] - flag[0]) * a, ub = flag[0] + (flag[2] - flag[0]) * b;
             m.quad(new double[] {xa, fy - fh - da, za}, new double[] {xb, fy - fh - db, zb}, new double[] {xb, fy - sb, zb}, new double[] {xa, fy - sa, za},
-                new double[] {ua, flag[1], ub, flag[3]});
+                  new double[] {ua, flag[1] + tear/fh*(flag[3]-flag[1]), ub, flag[3]});
         }
         for (int i = 0; i <= 3; i++) barLathe(m, 6, new double[][] {{0, 0.006}, {0.03, 0.005}}, Xf.move(fx + i * fw / 3, fy - 0.004, 0).mul(Xf.rotX(90)), barMat(M_IRON), true, false);
-        // the crowd round it
-        wallFrame(m, -3.55, 2.3, 0.56, 0.42, 1.2, P_PHOTO1, wood);
-        wallFrame(m, -3.0, 2.28, 0.44, 0.33, -2.6, P_PHOTO2, wood);
-        wallFrame(m, -3.32, 1.8, 0.52, 0.39, -4.4, P_PHOTO3, barMat(M_VARNISH));
         // the calendar on a nail, the plate
         barSheet(m, Xf.move(-2.62, 1.82, 0.008).mul(Xf.rotZ(2)), 0.24, 0.3, 0, 0, 0, 0, barPic(P_CALENDAR));
         barLathe(m, 6, new double[][] {{0, 0.004}, {0.02, 0.004}}, Xf.move(-2.62, 1.96, 0).mul(Xf.rotX(90)), barMat(M_IRON), true, false);
@@ -4349,23 +4056,22 @@ public class MenuGen {
     /** A drift, 1 m in radius and 1 m high: Lua scales it to its place. */
     static void barDrift(String name) throws IOException {
         Mesh m = new Mesh();
-        int n = 32;
-        double[][] h = new double[n + 1][n + 1];
-        for (int i = 0; i <= n; i++) {
-            for (int j = 0; j <= n; j++) {
-                double x = -1 + 2.0 * i / n, z = -1 + 2.0 * j / n, r = Math.sqrt(x * x + z * z);
-                // (the mockup's dome, 2026-10-31: the room's real light showed the facets of a rougher one)
-                h[i][j] = Math.sqrt(Math.max(0, 1 - r * r)) * (1 + 0.25 * Math.sin(x * 6) * Math.cos(z * 5));
-            }
+        // 13 Dec, author. Let the wind-scoured edge run into the boards.
+        // The old square height field left a staircase round each drift.
+        int n = 64, rings = 16;
+        double[][][] p = new double[rings + 1][n][];
+        for (int i = 0; i <= rings; i++) for (int j = 0; j < n; j++) {
+            double a = 2 * Math.PI * j / n, k = i / (double) rings;
+            double r = k * (1 + k * k * (.038 * Math.sin(6 * a) + .022 * Math.cos(11 * a)));
+            double x = r * Math.cos(a), z = r * Math.sin(a);
+            double y = (1 - k * k) * (1 + .21 * Math.sin(x * 6) * Math.cos(z * 5)) - .03 * Math.pow(k, 6);
+            p[i][j] = new double[] {x, y, z};
         }
         double[] uv = barMat(M_SNOW);
-        for (int i = 0; i < n; i++) {
-            for (int j = 0; j < n; j++) {
-                if (h[i][j] + h[i + 1][j] + h[i][j + 1] + h[i + 1][j + 1] <= 0) continue;
-                double x0 = -1 + 2.0 * i / n, x1 = -1 + 2.0 * (i + 1) / n, z0 = -1 + 2.0 * j / n, z1 = -1 + 2.0 * (j + 1) / n;
-                m.quad(new double[] {x0, h[i][j + 1], z1}, new double[] {x1, h[i + 1][j + 1], z1},
-                    new double[] {x1, h[i + 1][j], z0}, new double[] {x0, h[i][j], z0}, uv);
-            }
+        for (int i = 0; i < rings; i++) for (int j = 0; j < n; j++) {
+            int b = (j + 1) % n;
+            if (i == 0) m.tri(p[0][j], p[1][b], p[1][j], uv, uv, uv);
+            else m.quad(p[i][j], p[i][b], p[i+1][b], p[i+1][j], uv);
         }
         barScale(m);
         m.write(name);
@@ -4470,18 +4176,7 @@ public class MenuGen {
         Xf id = Xf.id();
         Mesh m;
         Random rnd = new Random(481);
-
-        // a plain wooden stool at the counter (the author, 2026-11-02, in place of the red padded ones):
-        // a round seat at the same height, four legs splayed, rungs between them
-        m = new Mesh();
-        barLathe(m, 20, new double[][] {{0.79, 0.17}, {0.82, 0.185}, {0.84, 0.17}}, id, barMat(M_VARNISH), true, true);
-        for (int sx = -1; sx <= 1; sx += 2) for (int sz = -1; sz <= 1; sz += 2)
-            barLimb(m, id, new double[] {sx * 0.11, 0.8, sz * 0.11}, new double[] {sx * 0.17, 0, sz * 0.17}, 0.018, 0.021, barMat(M_VARNISH));
-        for (int s = -1; s <= 1; s += 2) {
-            barLimb(m, id, new double[] {-0.148, 0.3, s * 0.148}, new double[] {0.148, 0.3, s * 0.148}, 0.012, 0.012, barMat(M_DARK));
-            barLimb(m, id, new double[] {s * 0.137, 0.45, -0.137}, new double[] {s * 0.137, 0.45, 0.137}, 0.012, 0.012, barMat(M_DARK));
-        }
-        barFinish(m, "bar_stool");
+        // The stool, supper, prints and buck are rebuilt by BarWinter alongside the rest of the walk.
 
         // panels along the counter's face on our side
         m = new Mesh();
@@ -4507,8 +4202,8 @@ public class MenuGen {
 
         // ---- the radio the music comes from (the author, 2026-10-31: no tape on it -
         // knocked about, dented, its insides showing). Bakelite, its front to +z, on the
-        // counter: the right half whole but dented, the left broken open, the speaker
-        // dragged out in front on its wires, the antenna bent; chips of the case round it.
+        // counter: the right half whole but dented, the left broken open, the antenna
+        // bent; chips of the case round it.
         m = new Mesh();
         double[] bake = barMat(M_BAKELITE);
         barShell(m, id, -0.03, 0.17, 0.2, 0.12, bake, 0.08, 0.016);
@@ -4535,21 +4230,9 @@ public class MenuGen {
         }
         barBox(m, lh, 0.03, 0.025, 0.025, 0.045, 0.036, -0.015, M_IRON);                // the transformer
         barLathe(m, 8, new double[][] {{-0.013, 0.008}, {0.013, 0.008}}, lh.mul(Xf.move(-0.01, 0.031, 0.032)).mul(Xf.rotZ(90)), barMat(M_BLACK), true, true);
-        // the speaker, torn out and lying in front of it, its cone up
-        Xf sp = Xf.move(-0.1, 0.03, 0.17).mul(Xf.rotY(-25)).mul(Xf.rotX(62));
-        barLathe(m, 12, new double[][] {{-0.036, 0.021}, {-0.016, 0.021}}, sp, barMat(M_IRON), false, true);
-        barLathe(m, 14, new double[][] {{-0.016, 0.017}, {0.02, 0.058}}, sp, barMat(M_ASH), false, false);
-        barLathe(m, 14, new double[][] {{0.02, 0.058}, {-0.016, 0.017}}, sp, barMat(M_ASH), false, false);
-        barLathe(m, 14, new double[][] {{0.02, 0.058}, {0.024, 0.063}}, sp, barMat(M_METAL), false, false);
-        // its wires and the loose ones, over the counter
-        double[][][] wires = {
-            {{-0.08, 0.05, 0.0}, {-0.11, 0.06, 0.07}, {-0.12, 0.02, 0.12}, {-0.11, 0.02, 0.155}},
-            {{-0.06, 0.06, -0.01}, {-0.06, 0.09, 0.06}, {-0.07, 0.04, 0.13}, {-0.09, 0.025, 0.16}},
-            {{-0.13, 0.08, 0.02}, {-0.19, 0.1, 0.0}, {-0.23, 0.04, -0.02}, {-0.25, 0.004, 0.01}}};
-        int[] wireMat = {M_WRED, M_COPPER, M_WRED};
-        for (int w = 0; w < wires.length; w++) {
-            for (int i = 0; i + 1 < wires[w].length; i++) barLimb(m, id, wires[w][i], wires[w][i + 1], 0.0025, 0.0025, barMat(wireMat[w]));
-        }
+        // The plush takes the speaker's place (author, 2026-12-13). Keep the loose wire to the left.
+        double[][] wire = {{-0.13, 0.08, 0.02}, {-0.19, 0.1, 0.0}, {-0.23, 0.04, -0.02}, {-0.25, 0.004, 0.01}};
+        for (int i = 0; i + 1 < wire.length; i++) barLimb(m, id, wire[i], wire[i + 1], 0.0025, 0.0025, barMat(M_WRED));
         // the antenna, bent where something hit it - back over the case (towards the hero at the
         // counter it went across his face: the author's screenshot, 2026-11-01)
         barLathe(m, 8, new double[][] {{0, 0.008}, {0.012, 0.006}}, Xf.move(0.14, 0.2, -0.04), barMat(M_CHROME), true, false);
@@ -4633,26 +4316,6 @@ public class MenuGen {
         barSheet(m, id, 0.62, 0.413, 0, 0, 0, 0, barPic(P_TALLY));
         barFinish(m, "bar_tally");
 
-        // ---- the fire they kept on a sheet of iron on the floor, gone cold: ash, burnt
-        // sticks, bricks under a pot of something frozen (its soot is in the floor)
-        m = new Mesh();
-        barBox(m, id, 1.16, 0.012, 0.8, 0, 0.006, 0, M_RUST);
-        barLathe(m, 18, new double[][] {{0.012, 0.36}, {0.02, 0.26}, {0.028, 0.08}}, id, barMat(M_ASH), true, false);
-        Random fr = new Random(491);
-        for (int i = 0; i < 7; i++) {
-            double len = 0.3 + fr.nextDouble() * 0.2;
-            m.box(0.045, 0.04, len, Xf.move((fr.nextDouble() - 0.5) * 0.4, 0.034, (fr.nextDouble() - 0.5) * 0.3)
-                .mul(Xf.rotY(fr.nextDouble() * 360)).mul(Xf.rotX((fr.nextDouble() - 0.5) * 12)), barMat(M_COAL), barMat(M_COAL));
-        }
-        for (double[] b : new double[][] {{-0.2, -0.17}, {0.2, -0.17}, {-0.2, 0.17}, {0.2, 0.17}}) {
-            m.box(0.2, 0.068, 0.1, Xf.move(b[0], 0.046, b[1]).mul(Xf.rotY(b[0] * b[1] > 0 ? 45 : -45)), barMat(M_BRICK), barMat(M_BRICK));
-        }
-        Xf pot = Xf.move(0, 0.08, 0);
-        barLathe(m, 20, new double[][] {{0, 0.15}, {0.16, 0.16}, {0.165, 0.17}, {0.165, 0.155}, {0.012, 0.145}}, pot, barMat(M_RUST), false, true);
-        barLathe(m, 18, new double[][] {{0.099, 0.149}, {0.1, 0.149}}, pot, barMat(M_GLOVE), true, false);
-        barFinish(m, "bar_fire");
-
-        barSupplies("bar_supplies");
         barSawSet("bar_saw_set");
 
         // ---- the door, hung at its right post (local x from -1.08 to 0; KnoxMenuSceneBar swings
@@ -4816,18 +4479,6 @@ public class MenuGen {
         barLooseSheet(m, 0.25, 0.19, barPic(P_SHEET));
         barFinish(m, "bar_sheet_missing");
 
-        // ---- on the back wall: the antlers over the jukebox, the clock
-        m = new Mesh();
-        barBox(m, id, 0.3, 0.26, 0.03, 0, 0, 0.015, M_DARK);
-        barLathe(m, 10, new double[][] {{-0.12, 0.03}, {0.0, 0.07}, {0.11, 0.05}}, Xf.move(0, 0, 0.09).mul(Xf.rotX(10)), barMat(M_ANTLER), true, true);
-        for (int s = -1; s <= 1; s += 2) {
-            double[][] beam = {{s * 0.04, 0.09, 0.09}, {s * 0.24, 0.2, 0.15}, {s * 0.42, 0.38, 0.15}, {s * 0.48, 0.62, 0.1}};
-            for (int i = 0; i + 1 < beam.length; i++) barLimb(m, id, beam[i], beam[i + 1], 0.024 - i * 0.005, 0.018 - i * 0.005, barMat(M_ANTLER));
-            double[][][] tines = {{{s * 0.24, 0.2, 0.15}, {s * 0.2, 0.42, 0.18}}, {{s * 0.42, 0.38, 0.15}, {s * 0.32, 0.56, 0.17}}, {{s * 0.34, 0.3, 0.15}, {s * 0.5, 0.36, 0.2}}};
-            for (double[][] t : tines) barLimb(m, id, t[0], t[1], 0.014, 0.005, barMat(M_ANTLER));
-        }
-        barFinish(m, "bar_antlers");
-
         m = new Mesh();
         barLathe(m, 18, new double[][] {{0, 0.15}, {0.03, 0.15}}, Xf.rotX(90), barMat(M_DARK), false, false);
         barSheet(m, id, 0.27, 0.27, 0, 0, 0.031, 0, barPic(P_CLOCK));
@@ -4879,6 +4530,34 @@ public class MenuGen {
     // ones leaving: nothing in the room shines any more - the jukebox and the garland are dead.)
     static final java.util.Set<String> BAR_OWN_LIGHT = java.util.Set.of("WindowGlass");
 
+    // The game can change STB's vertical flip while the bar loads (author, 2026-12-13).
+    // The original files are import sources. Both scenes use the finished bar atlas.
+    static void barRaccoon() throws IOException {
+        Path models = media.resolve("models_X/knoxmenu");
+        List<String> lines = Files.readAllLines(models.resolve("raccoon.x"), StandardCharsets.US_ASCII);
+        int uv = 0;
+        while (uv < lines.size() && !lines.get(uv).trim().startsWith("MeshTextureCoords ")) uv++;
+        if (uv == lines.size()) throw new IOException("Missing raccoon UVs");
+        int count = Integer.parseInt(lines.get(uv + 1).trim().split(";")[0]);
+        for (int i = uv + 2; i < uv + 2 + count; i++) {
+            String line = lines.get(i);
+            int start = line.indexOf(';') + 1, end = line.indexOf(';', start);
+            double v = Double.parseDouble(line.substring(start, end));
+            lines.set(i, line.substring(0, start) + (v * 0.5) + line.substring(end));
+        }
+        BufferedImage cloth = ImageIO.read(media.resolve("textures/knoxmenu/raccoon.png").toFile());
+        int w = cloth.getWidth(), h = cloth.getHeight();
+        BufferedImage atlas = new BufferedImage(w, 2 * h, cloth.getType());
+        Object row = null;
+        for (int y = 0; y < h; y++) {
+            row = cloth.getRaster().getDataElements(0, y, w, 1, row);
+            atlas.getRaster().setDataElements(0, y, w, 1, row);
+            atlas.getRaster().setDataElements(0, 2 * h - 1 - y, w, 1, row);
+        }
+        save(atlas, "textures/knoxmenu/bar_raccoon.png");
+        Files.writeString(models.resolve("bar_raccoon.x"), String.join("\n", lines) + "\n", StandardCharsets.US_ASCII);
+    }
+
     static void barScripts() throws IOException {
         String[][] models = {
             {"WallBack", "bar_wall_back", "bar_wall_back"}, {"WallLeft", "bar_wall_left", "bar_wall_left"},
@@ -4888,6 +4567,12 @@ public class MenuGen {
             {"RearFloor", "bar_rear_floor", "bar_floor"}, {"RearCeiling", "bar_rear_ceiling", "bar_ceiling"},
             {"RearLeft", "bar_rear_left", "bar_wall_left"}, {"RearRight", "bar_rear_right", "bar_wall_right"},
             {"RearWall", "bar_rear_wall", "bar_wall_back"}, {"RearTrim", "bar_rear_trim", "bar_dark"},
+            {"Yard", "bar_yard", "bar_atlas"}, {"Rafters", "bar_rafters", "bar_atlas"},
+            {"Snowfield", "bar_snowfield", "bar_atlas"},
+            {"Runner", "bar_runner", "bar_runner"}, {"Remnants", "bar_remnants", "bar_atlas"},
+            {"Keeper", "bar_keeper", "bar_atlas"}, {"KeeperArt", "bar_keeper_art", "bar_keeper_art"},
+            {"Sides", "bar_sides", "bar_atlas"}, {"SidesArt", "bar_sides_art", "bar_sides_art"},
+            {"Service", "bar_service", "bar_atlas"}, {"ServiceArt", "bar_service_art", "bar_service_art"},
             {"Counter", "bar_counter", "bar_dark"}, {"CounterTop", "bar_counter_top", "bar_varnish"},
             {"Stool", "bar_stool", "bar_atlas"},
             {"CounterPanels", "bar_counter_panels", "bar_atlas"},
@@ -4895,6 +4580,7 @@ public class MenuGen {
             {"JournalPage", "bar_journal_page", "bar_atlas"},
             {"Pencil", "bar_pencil", "bar_atlas"},
             {"Radio", "bar_radio", "bar_atlas"},
+            {"Raccoon", "bar_raccoon", "bar_raccoon"},
             {"RadioNeedle", "bar_radio_needle", "bar_atlas"},
             {"CounterThings", "bar_counter_things", "bar_atlas"},
             {"Whiskey", "bar_whiskey", "bar_atlas"},
@@ -4903,7 +4589,7 @@ public class MenuGen {
             {"Tally", "bar_tally", "bar_atlas"},
             {"TableLeg", "bar_table_leg", "bar_atlas"},
             {"Fire", "bar_fire", "bar_atlas"},
-            {"Supplies", "bar_supplies", "bar_atlas"},
+            {"Supplies", "bar_supplies", "bar_rations"},
             {"SawSet", "bar_saw_set", "bar_atlas"},
             {"Door", "bar_door", "bar_atlas"},
             {"DoorThings", "bar_door_things", "bar_atlas"},
@@ -4914,11 +4600,12 @@ public class MenuGen {
             {"Lamp", "bar_lamp", "bar_atlas"},
             {"Jukebox", "bar_jukebox", "bar_atlas"},
             {"CigMachine", "bar_cig_machine", "bar_atlas"},
-            {"WallThings", "bar_wall_things", "bar_atlas"},
+            {"WallThings", "bar_wall_things", "bar_atlas"}, {"Album", "bar_album", "bar_album"},
+            {"Frames", "bar_frames", "bar_atlas"},
             {"Missing", "bar_missing", "bar_atlas"},
             {"SheetNews", "bar_sheet_news", "bar_atlas"},
             {"SheetMissing", "bar_sheet_missing", "bar_atlas"},
-            {"Antlers", "bar_antlers", "bar_atlas"},
+            {"Antlers", "bar_antlers", "bar_buck"},
             {"Clock", "bar_clock", "bar_atlas"},
             {"Drift", "bar_drift", "bar_atlas"},
             {"Garland", "bar_garland", "bar_atlas"},

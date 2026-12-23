@@ -467,6 +467,7 @@ function KnoxLootPanel:select(container, byUser)
             end
         end
     end
+    KnoxGrid.releaseView(self.view)
     if container then
         self.view = KnoxGridView:new(0, 0, container, self.playerNum)
         self.view:initialise()

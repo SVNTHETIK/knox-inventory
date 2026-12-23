@@ -21,7 +21,7 @@ import zombie.Lua.LuaManager;
 public class KnoxPresetFiles {
     private static final Set<String> PROFILE = Set.of(
         "knox_settings.txt", "knox_sizes.txt", "knox_overrides.txt", "knox_overrides_backup.txt",
-        "knox_dev_item_defaults.txt", "knox_bar_stories.txt", "knox_bar_garland.txt", "knox_bar_walk.txt",
+        "knox_dev_item_defaults.txt", "knox_bar_stories.txt", "knox_bar_garland.txt", "knox_bar_walk.txt", "knox_watch.txt",
         "knox_camp_keepsakes.txt", "knox_menu_place.txt", "knox_menu_layout.txt", "knox_news_seen.txt",
         "knox_saveguard.txt", "knox_snake.txt", "knox_testbench.txt", "knox_testbench_sel.txt",
         "knox_remote_out.txt", "knox_studio.txt", "Knox_selftest.txt");
@@ -62,6 +62,58 @@ public class KnoxPresetFiles {
     @LuaMethod(name = "knoxCommitProfile", global = true)
     public static boolean knoxCommitProfile(String id, String name, String text) {
         return commit(root(id), name, text);
+    }
+
+    // Author, 16 Dec. ModStorage falls back per file. A partly migrated
+    // profile may still have bar preferences only in the former Lua file.
+    // Read just the named numeric controls, never restore deleted bindings,
+    // a DEV flag, a transient action, or another mod's modern profile.
+    static Map<String, String> winterDefaults(Path dir, Path old) {
+        if (dir == null || old == null) return Map.of();
+        Path live = dir.resolve("knox_settings.txt"), prior = old.resolve("knox_settings.txt");
+        Map<String, String> found = new HashMap<>();
+        try {
+            if (Files.isSymbolicLink(dir) || Files.isSymbolicLink(dir.getParent())
+                    || Files.isSymbolicLink(old) || Files.isSymbolicLink(prior) || Files.isSymbolicLink(live)
+                    || !Files.isRegularFile(live) || !Files.isRegularFile(prior)) return Map.of();
+            try (var reader = Files.newBufferedReader(prior)) {
+                for (String line; (line = reader.readLine()) != null;) {
+                    int eq = line.indexOf('=');
+                    if (eq < 1) continue;
+                    String key = line.substring(0, eq).trim();
+                    String value = line.substring(eq + 1).trim();
+                    int max = switch (key) {
+                        case "anim", "anim.bar", "barHigh", "bar.enabled", "bar.draw", "bar.auto" -> 1;
+                        case "bar.watch", "bar.pace" -> 2;
+                        case "bar.blur", "bar.focus" -> 3;
+                        case "bar.aa" -> 6;
+                        case "bar.fg", "bar.light" -> 6;
+                        case "bar.snow", "bar.wind", "bar.litter", "bar.powder", "bar.cover", "bar.cloud" -> 100;
+                        case "bar.oil", "bar.wire" -> 200;
+                        default -> -1;
+                    };
+                    if (max < 0) continue;
+                    try {
+                        double n = Double.parseDouble(value);
+                        if (!(n >= 0 && n <= max && (int) n == n)) continue;
+                        if ("bar.fg".equals(key) && n != 1 && n != 2 && n != 4 && n != 6) continue;
+                        found.put(key, Integer.toString((int) n));
+                    } catch (NumberFormatException ignored) {}
+                }
+            }
+        } catch (Exception ex) {
+            System.out.println("[Knox] could not read previous winter settings: " + ex);
+            return Map.of();
+        }
+        return found;
+    }
+
+    @LuaMethod(name = "knoxWinterLegacy", global = true)
+    public static void knoxWinterLegacy(String id, se.krka.kahlua.vm.KahluaTable settings) {
+        if (settings == null) return;
+        for (var entry : winterDefaults(root(id), Path.of(LuaManager.getLuaCacheDir())).entrySet()) {
+            if (settings.rawget(entry.getKey()) == null) settings.rawset(entry.getKey(), entry.getValue());
+        }
     }
 
     // The new copy wins even when empty: a deleted preset must not reappear

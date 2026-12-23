@@ -48,11 +48,26 @@ public class KnoxRadioFx {
     // They rest while a game loads; the bar's own sound in the menu is as it was.
     static boolean loading;
 
+    static void forgetMixer() {
+        eq = group = attachedTo = noiseCh = dropAt = 0L;
+        groupFx = tried = tunedBroken = false;
+        KnoxBarRadio.forgetMixer();
+    }
+
+    static boolean attach(long group, long eq) {
+        if (group == 0L || eq == 0L) return false;
+        KnoxSoundSystem active = KnoxSoundSystem.active;
+        return (active == null ? javafmodJNI.FMOD_ChannelGroup_AddDSP(group, 0, eq)
+                               : active.attach(group, eq)) == 0;
+    }
+
     static int f(long d, int i, float v) {
+        if (KnoxSoundSystem.active != null) return KnoxSoundSystem.active.number(d, i, v);
         return javafmodJNI.FMOD_DSP_SetParameterFloat(d, i, v);
     }
 
     static int n(long d, int i, int v) {
+        if (KnoxSoundSystem.active != null) return KnoxSoundSystem.active.integer(d, i, v);
         return javafmodJNI.FMOD_DSP_SetParameterInt(d, i, v);
     }
 
@@ -64,6 +79,8 @@ public class KnoxRadioFx {
 
     static long create(int type) {
         try {
+            if (KnoxSoundSystem.unavailable) return 0L;
+            if (KnoxSoundSystem.active != null) return KnoxSoundSystem.active.create(type);
             return javafmodJNI.FMOD_System_CreateDSPByType(type);
         } catch (Throwable t) {
             return 0L;
@@ -72,7 +89,9 @@ public class KnoxRadioFx {
 
     static void release(long d) {
         try {
-            if (d != 0L) javafmodJNI.FMOD_DSP_Release(d);
+            if (d == 0L) return;
+            if (KnoxSoundSystem.active != null) KnoxSoundSystem.active.release(d);
+            else javafmodJNI.FMOD_DSP_Release(d);
         } catch (Throwable t) {
             // gone
         }
@@ -85,6 +104,8 @@ public class KnoxRadioFx {
             if (is.test(d)) return d;
             release(d);
         }
+        // The Viewpoint bridge uses FMOD 2.03. Do not probe arbitrary effects.
+        if (KnoxSoundSystem.active != null || KnoxSoundSystem.unavailable) return 0L;
         for (int t = 1; t <= 40; t++) {
             if (t == guess) continue;
             d = create(t);
@@ -103,6 +124,7 @@ public class KnoxRadioFx {
 
     static void make() {
         if (tried) return;
+        KnoxSoundSystem.ensure();
         tried = true;
         try {
             eq = find(GUESS_EQ, KnoxRadioFx::isEq);
@@ -164,8 +186,7 @@ public class KnoxRadioFx {
         try {
             group = fmod.javafmod.FMOD_System_CreateChannelGroup("KnoxRadio");
             if (group == 0L) return false;
-            if (eq != 0L) javafmodJNI.FMOD_ChannelGroup_AddDSP(group, 0, eq);
-            groupFx = true;
+            groupFx = attach(group, eq);
         } catch (Throwable t) {
             groupFx = false;
         }

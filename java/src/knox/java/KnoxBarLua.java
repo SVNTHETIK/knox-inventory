@@ -2,6 +2,9 @@ package knox.java;
 
 import java.io.File;
 
+import me.zed_0xff.zombie_buddy.Patch;
+import se.krka.kahlua.vm.KahluaTable;
+
 import se.krka.kahlua.integration.annotations.LuaMethod;
 import zombie.ZomboidFileSystem;
 import zombie.core.Core;
@@ -25,12 +28,15 @@ import zombie.vehicles.UI3DScene;
 public final class KnoxBarLua {
     private static KnoxBarFrame frame;
     private static volatile boolean high = true;
-    private static final long START = System.nanoTime();
+    private static WinterMenu menu;
+    private static WinterOptions options = new WinterOptions(null);
+    private static boolean lights, restart, loaded, fallback;
+    private static int gustRequest;
 
     // (the frame's own: they go with it. The camera goes with each frame as Lua had it: the heroes
     // are drawn with that one. More of these than the game can have queued)
-    private static Begin begin;
-    private static Rest rest;
+    private static End queued;
+    private static End open;  // render thread only
     private static End[] ends;
     private static int nextEnd;
 
@@ -40,6 +46,7 @@ public final class KnoxBarLua {
     private static final int HEROES = KnoxBarFrame.HEROES, CAPSULES = KnoxBarFrame.CAPSULES, CAPSULE = KnoxBarFrame.CAPSULE;
     private static final float[] CAPS = new float[HEROES * CAPSULES * CAPSULE];
     private static final int[] COUNT = new int[HEROES];
+    private static final float[] BAGS = new float[HEROES * WinterSeats.BAG];
     // (stage 5) where each breathes from and which way: x y z, then the way; 0 0 0: not there
     private static final float[] MOUTHS = new float[HEROES * 6];
     private static float emberX, emberY, emberZ, emberGlow = -1, emberShown;
@@ -53,78 +60,24 @@ public final class KnoxBarLua {
     private static int photoLastId;
     private static boolean photoLastIdOurs;
 
-    private static File find(String relative) {
-        File f = new File(ZomboidFileSystem.instance.getString(relative));
-        return f.isFile() ? f : packFile(packRoots, relative);
+    @LuaMethod(name = "knoxNewsFilm", global = true)
+    public static void knoxNewsFilm(String name, Texture texture) {
+        NewsPlayer.show(name, texture);
     }
 
-    // The furniture pack (media/knox/bar_vp.txt): media/voxel-studio/<model>/<its revision>/<file>. The
-    // revision's folder is renamed by every update of the pack, the file sometimes too (model.obj,
-    // i0-model.obj), and then the bar went to the camp for everybody, without a word (the author, 2026-11-04:
-    // look for it at the start). Found through the mod's own folder, so it is read wherever it is installed,
-    // whether it is on in the mod list or not. No `require` (its versionMin = versionMax): ROADMAP.
-    private static final String PACK_ID = "PZVoxelStudioViewpoint", PACK_MEDIA = "media/voxel-studio/";
-    private static volatile File[] packRoots = new File[0];
-    private static boolean packAsked, packMoved;
-
-    /** Where the pack's models are. The main thread (the game's list of mods), once: the read ahead has its own. */
-    private static void findPack() {
-        if (packAsked) return;
-        packAsked = true;
-        try {
-            zombie.gameStates.ChooseGameInfo.Mod mod = zombie.gameStates.ChooseGameInfo.getModDetails(PACK_ID);
-            if (mod == null) {
-                System.out.println("[Knox] bar: the furniture pack " + PACK_ID + " isn't installed");
-                return;
-            }
-            java.util.ArrayList<File> roots = new java.util.ArrayList<>();
-            for (String dir : new String[] {mod.getVersionDir(), mod.getCommonDir(), mod.getDir()}) {
-                if (dir == null) continue;
-                File root = new File(dir, PACK_MEDIA);
-                if (root.isDirectory()) roots.add(root);
-            }
-            packRoots = roots.toArray(new File[0]);
-        } catch (RuntimeException | LinkageError e) {
-            System.out.println("[Knox] bar: the furniture pack not looked for: " + e);
-        }
-    }
-
-    /** A file of the pack (`relative`: as bar_vp.txt has it): where it says, or its model's newest revision. */
-    static File packFile(File[] roots, String relative) {
-        if (!relative.startsWith(PACK_MEDIA)) return null;
-        String rest = relative.substring(PACK_MEDIA.length());
-        int a = rest.indexOf('/'), b = rest.lastIndexOf('/');
-        if (a <= 0 || b <= a) return null;
-        String model = rest.substring(0, a), name = rest.substring(b + 1);
-        int dot = name.lastIndexOf('.');
-        String kind = dot < 0 ? name : name.substring(dot);
-        for (File root : roots) {
-            File same = new File(root, rest);
-            if (same.isFile()) return same;
-            File[] revisions = new File(root, model).listFiles(File::isDirectory);
-            if (revisions == null || revisions.length == 0) continue;
-            java.util.Arrays.sort(revisions, (x, y) -> Long.compare(y.lastModified(), x.lastModified()));
-            for (File revision : revisions) {
-                File there = new File(revision, name);
-                if (!there.isFile()) {
-                    // (of the same kind, the shortest name, then by name: the model before its
-                    // variants, model.obj before model-vp2s.obj; i0- before i1- - QA, 2026-11-04)
-                    File[] others = revision.listFiles(f -> f.isFile() && f.getName().endsWith(kind));
-                    if (others == null || others.length == 0) continue;
-                    java.util.Arrays.sort(others, (x, y) -> {
-                        int d = x.getName().length() - y.getName().length();
-                        return d != 0 ? d : x.getName().compareTo(y.getName());
-                    });
-                    there = others[0];
-                }
-                if (!packMoved) {
-                    packMoved = true;
-                    System.out.println("[Knox] bar: the furniture pack's files aren't where bar_vp.txt says, " + relative + " -> " + there);
-                }
-                return there;
-            }
-        }
-        return null;
+    static File find(String relative) {
+        String path = ZomboidFileSystem.instance.getString(relative);
+        File f = path == null ? null : new File(path);
+        if (f != null && f.isFile()) return f;
+        // DEV reload can add a local asset after PZ indexed the mod.
+        // Resolve only the menu's own files beside the loaded manifest.
+        if (!relative.startsWith("media/textures/knoxmenu/") &&
+            !relative.startsWith("media/models_X/knoxmenu/")) return null;
+        File manifest = find("media/knox/bar_models.txt");
+        if (manifest == null) return null;
+        File media = manifest.getAbsoluteFile().getParentFile().getParentFile();
+        File local = new File(media, relative.substring("media/".length()));
+        return local.isFile() ? local : null;
     }
 
     /** The bar's sounds, every frame (KnoxBarSound; stage 6, the author 2026-10-31). */
@@ -290,20 +243,135 @@ public final class KnoxBarLua {
     /** A new frame for the room to be listed into; the one before goes. */
     @LuaMethod(name = "knoxBarStart", global = true)
     public static void knoxBarStart() {
-        knoxBarStop();
-        findPack();
-        frame = new KnoxBarFrame(KnoxBarLua::find);
-        frame.quality(high);
-        // (the dead out in the storm are the game's own models now: knoxBarDead)
-        frame.standInWalkers = false;
-        begin = new Begin(frame);
-        rest = new Rest(frame);
-        ends = new End[] {new End(frame), new End(frame), new End(frame), new End(frame), new End(frame), new End(frame)};
-        nextEnd = 0;
+        if (frame != null) knoxBarStop();
+        lights = restart = fallback = loaded = false;
+        assign(new KnoxBarFrame(KnoxBarLua::find, !options.enabled));
         // (nobody in the room yet)
         java.util.Arrays.fill(COUNT, 0);
+        java.util.Arrays.fill(BAGS, 0f);
         java.util.Arrays.fill(MOUTHS, 0f);
         emberGlow = -1;
+    }
+
+    // 16 Dec. Register only the bags actually placed by addBag. Carry them
+    // through an in-place graphics change, clear on the next room's cast.
+    @LuaMethod(name = "knoxWinterBag", global = true)
+    public static void knoxWinterBag(int slot, double x, double y, double z) {
+        if (slot < 0 || slot >= HEROES) return;
+        int b = slot * WinterSeats.BAG;
+        BAGS[b] = (float)x;
+        BAGS[b+1] = (float)y;
+        BAGS[b+2] = (float)z;
+        BAGS[b+3] = 1f;
+    }
+
+    private static void assign(KnoxBarFrame next) {
+        frame = next;
+        frame.quality(high);
+        frame.standInWalkers = false;
+        menu = new WinterMenu(frame);
+        ends = new End[6];
+        for (int i = 0; i < ends.length; i++) ends[i] = new End(menu);
+        nextEnd = gustRequest = 0;
+        queued = null;
+    }
+
+    // One snapshot per change, never a look-up of all settings in render.
+    @LuaMethod(name = "knoxWinterSet", global = true)
+    public static void knoxWinterSet(KahluaTable prefs) {
+        // The wall switch is saved separately from graphics presets.
+        if (prefs != null && prefs.rawget("garlandProgram") != null) {
+            GarlandProgram.select(prefs.rawget("garlandProgram"));
+            return;
+        }
+        WinterOptions next = new WinterOptions(prefs);
+        if (loaded && next.enabled != options.enabled) {
+            fallback = false;
+            restart = frame.classic == next.enabled;
+        }
+        options = next;
+    }
+
+    @LuaMethod(name = "knoxWinterFocused", global = true)
+    public static boolean knoxWinterFocused() {
+        return org.lwjglx.opengl.Display.isActive() && KnoxMenu.knoxMenuInMenu();
+    }
+
+    @LuaMethod(name = "knoxWinterKit", global = true)
+    public static String knoxWinterKit(boolean install, String prompt) {
+        if (install) {
+            File license = find("media/knox/ngx/LICENSE.txt");
+            if (license == null) return "error";
+            WinterKit.prompt(prompt, license.toPath().getParent());
+        }
+        return WinterKit.status();
+    }
+
+    @LuaMethod(name = "knoxWinterRetry", global = true)
+    public static void knoxWinterRetry(int part) {
+        if (menu == null || !loaded) return;
+        if (part == 0 && fallback && options.enabled) {
+            KnoxBarFrame.forget();
+            fallback = false;
+            restart = true;
+        } else menu.retry(part);
+    }
+
+    @LuaMethod(name = "knoxWinterGust", global = true)
+    public static void knoxWinterGust() {
+        if (menu != null && !frame.classic) gustRequest++;
+    }
+
+    /** The same temporary uncapped comparison as the preview. DEV only. */
+    @LuaMethod(name = "knoxWinterMeasure", global = true)
+    public static boolean knoxWinterMeasure(int seconds) {
+        if (menu == null || !KnoxHot.started()) return false;
+        WinterPace.raw(seconds);
+        return true;
+    }
+
+    @LuaMethod(name = "knoxWinterReload", global = true)
+    public static boolean knoxWinterReload() {
+        if (menu == null || !KnoxHot.started()) return false;
+        KnoxBarFrame.forget();
+        fallback = false;
+        restart = true;
+        return true;
+    }
+
+    @LuaMethod(name = "knoxWinterState", global = true)
+    public static double knoxWinterState(int key) {
+        if (menu == null || !loaded) return -1;
+        if (key == 0 && fallback) return 4;
+        if (key >= 20 && key <= 23) return WinterPace.read(key);
+        return menu.read(key);
+    }
+
+    private static boolean replaceFrame(boolean classic) {
+        KnoxBarFrame next = frame.replace(classic);
+        KnoxBarWalkLua.watchInspect(false);
+        menu.stopped = true;
+        Release retire = new Release(menu, true);
+        retire.successor = next;
+        SpriteRenderer.instance.drawGeneric(retire);
+        KnoxPlushInspection.stop();
+        // Preserve the actual CYCLE phase, including when a modern load falls back.
+        Watch clock = menu.watch;
+        assign(next);
+        if (clock != null && !clock.busy()) menu.watch = clock;
+        restart = loaded = false;
+        return knoxBarLoad();
+    }
+
+    // The preview rounds the metre inputs to float before the unit
+    // conversion. Multiplying in Lua first displaced near silhouettes and
+    // moved the finest texture taps (paired route, 16 Dec 2026).
+    @LuaMethod(name = "knoxBarMetres", global = true)
+    public static void knoxBarMetres(String model, double x, double ym, double z, double y, double rx, double ry, double rz,
+                                     double sx, double sy, double sz, double s, double r, double g, double b, double moves) {
+        float u = KnoxBarFrame.U, scale = (float) s;
+        knoxBarProp(model, (float) x * u, (float) y + (float) ym * u, (float) z * u, rx, ry, rz,
+            (float) sx * scale, (float) sy * scale, (float) sz * scale, r, g, b, moves);
     }
 
     /** Degrees and scene units; moves: KnoxBarFrame.STILL, DOOR, LAMP, PAPER, NEEDLE, PAGE, GARLAND, SWITCH, PENCIL, PINNED, BOTTLE, SWAG. */
@@ -312,19 +380,116 @@ public final class KnoxBarLua {
                                    double sx, double sy, double sz, double r, double g, double b, double moves) {
         if (frame == null) return;
         frame.prop(model, (float) x, (float) y, (float) z, (float) rx, (float) ry, (float) rz,
-            (float) sx, (float) sy, (float) sz, (float) r, (float) g, (float) b, (int) moves);
+            (float) sx, (float) sy, (float) sz, (float) r, (float) g, (float) b, "KnoxMenuBar.Raccoon".equals(model) ? KnoxBarFrame.PLUSH : (int) moves);
     }
 
-    /** All its files read. False: something's not there (another mod's model): the menu has its camp. */
+    /** All its files read. False: a scene file is missing: the menu has its camp. */
     @LuaMethod(name = "knoxBarLoad", global = true)
     public static boolean knoxBarLoad() {
         if (frame == null) return false;
         try {
             frame.load();
+            // Some file maps omit binary sidecars. Keep the rig next to the bar manifest.
+            File manifest = find("media/knox/bar_models.txt");
+            if (manifest != null) KnoxPlushInspection.prepare(frame, new File(manifest.getParentFile(), "bar_arms.bin"));
+            try {
+                menu.arms = new WatchArms(find("media/textures/Body/MaleBody01.png"),
+                        find("media/textures/Clothes/Jacket/Jacket_White.png"));
+            } catch (Exception e) {
+                System.out.println("[Knox] K-92 hands unavailable: " + e);
+            }
+            loaded = true;
             return true;
         } catch (Throwable t) {
             System.out.println("[Knox] the bar's frame: " + t);
+            if (!frame.classic) {
+                fallback = true;
+                return replaceFrame(true);
+            }
             return false;
+        }
+    }
+
+    private static final String[] WATCH_AUDIO = {
+        "media/sound/knox_watch/0.wav", "media/sound/knox_watch/1.wav",
+        "media/sound/knox_watch/2.wav", "media/sound/knox_watch/3.wav"
+    };
+
+    private static void watchSound(int id) {
+        KnoxCamp.play(WATCH_AUDIO[id], KnoxBarSound.sfx(), 1f, false);
+    }
+
+    // 18 Dec, author. One input sample per UI frame, regardless of frame generation.
+    // Return the active mode while the hands own the view, -1 once lowered.
+    @LuaMethod(name = "knoxWinterWatch", global = true)
+    public static double knoxWinterWatch(int command, boolean click, double dt, int saved) {
+        if (menu == null || !loaded || menu.stopped) {
+            KnoxBarWalkLua.watchInspect(false);
+            return -1;
+        }
+        if (menu.watch == null) menu.watch = new Watch(options.watch, saved, KnoxBarLua::watchSound);
+        Watch w = menu.watch;
+        boolean available = !menu.watchFailed && menu.arms != null && menu.read(0) > 0;
+        if (!available && w.opening) w.hide();
+        boolean middle=false;
+        if (available && (command != 0 || w.busy()) && knoxWinterFocused()) {
+            if (command < 0) w.hide();
+            else if (command > 0 && !KnoxPlushInspection.active) w.toggle();
+            if (w.opening) {
+                middle=w.phase>=1 && zombie.input.Mouse.getButtonCount()>2 && zombie.input.Mouse.isButtonDown(2);
+                if (middle) {
+                    w.inspect(true,zombie.input.Mouse.getXA(),zombie.input.Mouse.getYA(),
+                        zombie.core.Core.getInstance().getScreenHeight());
+                } else if (click && w.phase >= 1) {
+                    zombie.core.Core core = zombie.core.Core.getInstance();
+                    float x = 2f * zombie.input.Mouse.getXA() / core.getScreenWidth() - 1f;
+                    float y = 1f - 2f * zombie.input.Mouse.getYA() / core.getScreenHeight();
+                    w.select(w.hit(x, y));
+                }
+                if (!middle) w.scroll(Integer.signum(zombie.input.Mouse.getWheelState()));
+            }
+        }
+        if (!middle) w.inspect(false,0,0,0);
+        w.advance(dt, System.currentTimeMillis());
+        KnoxBarWalkLua.watchCursor(available && w.busy());
+        KnoxBarWalkLua.watchInspect(middle && w.opening);
+        return available && w.busy() ? w.mode : -1;
+    }
+
+    // 13 Dec, author. Run after the ordinary camera, before UI3DScene draws the heroes.
+    @LuaMethod(name = "knoxBarInspect", global = true)
+    public static double knoxBarInspect(UI3DScene scene, double x, double y, boolean start, double keys, double dt) {
+        boolean looking = KnoxPlushInspection.button == 2;
+        if (scene == null || frame == null) {
+            if (looking) {
+                KnoxPlushInspection.button = -1;
+                KnoxCursor.hide(false);
+            }
+            return 0;
+        }
+        try {
+            int buttons = 0, wheel = 0;
+            if (start || KnoxPlushInspection.active) {
+                if (!org.lwjglx.opengl.Display.isActive()) {
+                    KnoxPlushInspection.button = -1;
+                    start = false;
+                    keys = 0;
+                } else {
+                    int count = Math.min(3, zombie.input.Mouse.getButtonCount());
+                    for (int i = 0; i < count; i++) if (zombie.input.Mouse.isButtonDown(i)) buttons |= 1 << i;
+                    wheel = Integer.signum(zombie.input.Mouse.getWheelState());
+                }
+            }
+            int state = KnoxPlushInspection.step(KnoxMenu.CAMERAS.get(scene), scene.getWidth().intValue(),
+                scene.getHeight().intValue(), x, y, start, buttons, (int) keys, wheel, (float) dt);
+            boolean nowLooking = state == 2 && KnoxPlushInspection.held && KnoxPlushInspection.button == 2;
+            if (looking || nowLooking) KnoxCursor.hide(nowLooking);
+            return state;
+        } catch (RuntimeException e) {
+            System.out.println("[Knox] raccoon inspection stopped: " + e);
+            if (looking) KnoxCursor.hide(false);
+            KnoxPlushInspection.stop();
+            return 0;
         }
     }
 
@@ -332,7 +497,6 @@ public final class KnoxBarLua {
     @LuaMethod(name = "knoxBarQuality", global = true)
     public static void knoxBarQuality(boolean value) {
         high = value;
-        if (frame != null) frame.quality(value);
     }
 
     // The bar's frame and the menu's swipe are OpenGL 3.3: shaders of their own, vertex arrays,
@@ -366,39 +530,80 @@ public final class KnoxBarLua {
     /** The video card couldn't do it (see the console): back to the camp. */
     @LuaMethod(name = "knoxBarFailed", global = true)
     public static boolean knoxBarFailed() {
-        return knoxBarCannot() || (frame != null && frame.failure() != null);
+        if (knoxBarCannot()) return true;
+        if (frame == null) return false;
+        if (WinterKit.refresh.getAndSet(false) && options.enabled && !fallback) restart = true;
+        if (restart) return !replaceFrame(!options.enabled);
+        if (frame.failure() == null) return false;
+        if (frame.classic) return true;
+        fallback = true;
+        return !replaceFrame(true);
     }
 
     @LuaMethod(name = "knoxBarBegin", global = true)
-    public static void knoxBarBegin() {
-        if (frame != null) SpriteRenderer.instance.drawGeneric(begin);
+    public static void knoxBarBegin(UI3DScene scene, boolean walking, boolean swipe) {
+        if (frame == null) return;
+        End e = ends[nextEnd];
+        nextEnd = (nextEnd + 1) % ends.length;
+        queued = e;
+        e.walking = walking;
+        e.swipe = swipe;
+        e.options = options;
+        e.lights = lights;
+        e.high = high;
+        e.gust = gustRequest;
+        e.now = System.nanoTime();
+        float[] c = scene == null ? null : KnoxMenu.CAMERAS.get(scene);
+        if (menu.watch != null) {
+            e.pose.capture(menu.watch);
+            if (c != null && !menu.watchFailed) menu.watch.tilt(c);
+        }
+        e.hasCamera = c != null;
+        if (c != null) {
+            c[7] = KnoxBarFrame.NEAR;
+            System.arraycopy(c, 0, e.camera, 0, 7);
+            System.arraycopy(c, 8, e.camera, 7, 3);
+        }
+        SpriteRenderer.instance.drawGeneric(e.begin);
     }
 
     @LuaMethod(name = "knoxBarEnd", global = true)
     public static void knoxBarEnd(UI3DScene scene, boolean animated) {
-        if (frame == null) return;
-        // (always queued, a begun frame must end; without the camera it keeps the one before)
-        float[] c = scene == null ? null : KnoxMenu.CAMERAS.get(scene);
-        End e = ends[nextEnd];
-        nextEnd = (nextEnd + 1) % ends.length;
-        e.hasCamera = c != null;
-        if (c != null) {
-            System.arraycopy(c, 0, e.camera, 0, 7);
-            System.arraycopy(c, 8, e.camera, 7, 3);
-        }
-        // (the heroes' depth must be the frame's: their near plane is its)
-        if (c != null && c.length > 7) c[7] = KnoxBarFrame.NEAR;
+        End e = queued;
+        if (e == null) return;
+        queued = null;
         e.animated = animated;
         System.arraycopy(CAPS, 0, e.caps, 0, CAPS.length);
         System.arraycopy(COUNT, 0, e.count, 0, HEROES);
+        System.arraycopy(BAGS, 0, e.bags, 0, BAGS.length);
         System.arraycopy(MOUTHS, 0, e.mouths, 0, MOUTHS.length);
         e.ember[0] = emberX;
         e.ember[1] = emberY;
         e.ember[2] = emberZ;
         e.ember[3] = emberGlow;
         e.ember[4] = emberShown;
+        System.arraycopy(ATTACH, 0, e.attach, 0, 13);
+        ATTACH[12] = 0;
         System.arraycopy(FOCUS, 0, e.focus, 0, 5);
+        e.inspecting = KnoxPlushInspection.active;
+        WinterPace.update(e.now, !frame.classic && e.options.light == 67108863, e.options.pace == 2,
+                e.walking || e.inspecting || e.pose.phase > 0 || e.swipe, menu.read(2) > 1);
+        if (e.inspecting) KnoxPlushInspection.capture(e.grip, e.focus);
         SpriteRenderer.instance.drawGeneric(e);
+        menu.queueCover(e.swipe);
+    }
+
+    // 21 Dec, author. Skip only the stock movie, never the main-screen
+    // state, the UI, the camp or a frame with no confirmed replacement.
+    public static boolean coveringVideo() {
+        WinterMenu room = menu;
+        return room != null && loaded && !restart && !fallback && room.coversVideo();
+    }
+
+    @Patch(className = "zombie.gameStates.MainScreenState", methodName = "renderVideo")
+    public static class Background {
+        @Patch.OnEnter(skipOn = true)
+        public static boolean enter() { return KnoxBarLua.coveringVideo(); }
     }
 
     // ------------------------------------------------------------------- the heroes
@@ -415,12 +620,31 @@ public final class KnoxBarLua {
     private static final float HEAD_UP = 0.1f, HEAD_RADIUS = 0.095f;   // (skeleton units, scene units)
     // the pack on the back of the one about to go, from the hero's place (poses.py's last line)
     private static final float[] PACK = {0f, 0.75f, -0.14f, 0f, 1.1f, -0.15f, 0.14f};
-    // The lit end of the cigarette in the hand's prop bone (Bip01_Prop2): the game's
-    // Cigarette_Lit sits 0.05 down it (models_items.txt), the mesh 0.07 long along it, the
-    // lit end away from the fingers. Measured on the smoking clip (poses.py's Knox_BarSmoke):
-    // 0.21-0.24 scene units from the head bone at the drag, 0.50 at rest.
-    private static final float[] TIP = {0f, -0.085f, 0.01f};
-    private static final float DRAG_FAR = 0.40f, DRAG_SPAN = 0.15f;
+    // 21 Dec, author. Both ends are in the same bone frame as the fingers.
+    private static final float[] TIP = {.002f, -.052f, .011f}, FILTER = {-.003f, .006f, -.009f};
+    private static final float[] BACK = {0, 0, -.04f}, ATTACH = new float[13];
+
+    private static boolean inspectWrist(UI3DScene scene, String id, double x, double y, double z, double face) {
+        ATTACH[12] = 0;
+        AnimationPlayer player = playerOf(KnoxMenu.modelOf(scene, id));
+        if (player == null) return false;
+        try {
+            SkinningData data = player.getSkinningData();
+            place(x, y, z, face);
+            if (!bone(player, data, "Bip01_L_Hand", null, P) ||
+                !bone(player, data, "Bip01_L_Forearm", null, Q)) return false;
+            System.arraycopy(P, 0, ATTACH, 3, 3);
+            System.arraycopy(Q, 0, ATTACH, 6, 3);
+            if (!bone(player, data, "Bip01_L_Hand", BACK, P)) return false;
+            System.arraycopy(P, 0, ATTACH, 9, 3);
+            ATTACH[12] = 1;
+            return true;
+        } catch (RuntimeException e) {
+            return false;
+        }
+    }
+
+    private static final float DRAG_FAR = .135f, DRAG_SPAN = .095f;
     // The mouth in the head bone's space (its z is the face's way, its x up: Bob_Idle, poses.py),
     // skeleton units: a little ahead of the bone; and a point further on, for the way it faces.
     private static final float[] MOUTH = {0f, 0f, 0.055f}, MOUTH_AHEAD = {0f, 0f, 0.155f};
@@ -490,6 +714,8 @@ public final class KnoxBarLua {
     public static boolean knoxBarHero(UI3DScene scene, String id, double slot, double x, double y, double z,
                                       double face, boolean pack) {
         int h = (int) slot;
+        if (h == -1) return inspectWrist(scene, id, x, y, z, face);
+        if (h == 1) emberGlow = -1;
         if (h < 0 || h >= HEROES) return false;
         COUNT[h] = 0;
         int mouth = h * 6;
@@ -554,10 +780,20 @@ public final class KnoxBarLua {
         try {
             SkinningData data = player.getSkinningData();
             place(x, y, z, face);
-            if (!bone(player, data, "Bip01_Prop2", TIP, P) || !bone(player, data, "Bip01_Head", null, Q)) return -1;
-            float dx = P[0] - Q[0], dy = P[1] - Q[1], dz = P[2] - Q[2];
+            if (!bone(player, data, "Bip01_Prop2", FILTER, P)) return -1;
+            System.arraycopy(P, 0, ATTACH, 0, 3);
+            if (!bone(player, data, "Bip01_Prop2", TIP, P) || !bone(player, data, "Bip01_Head", MOUTH, Q)) return -1;
+            float dx = ATTACH[0] - Q[0], dy = ATTACH[1] - Q[1], dz = ATTACH[2] - Q[2];
             float d = (float) Math.sqrt(dx * dx + dy * dy + dz * dz);
             float glow = Math.max(0f, Math.min(1f, (DRAG_FAR - d) / DRAG_SPAN));
+            // Seat the filter as the lips meet it. Keep a constant length through the drag.
+            float seat = Math.max(0, 1-d/.061f);
+            seat = Math.min(1, seat*1.65f);
+            seat *= seat*(3-2*seat);
+            for (int i=0;i<3;i++) ATTACH[i] += seat*(Q[i]-ATTACH[i]);
+            dx=P[0]-ATTACH[0]; dy=P[1]-ATTACH[1]; dz=P[2]-ATTACH[2];
+            float size=.106f*KnoxBarFrame.U/(float)Math.sqrt(dx*dx+dy*dy+dz*dz+.00000001f);
+            for (int i=0;i<3;i++) P[i]=ATTACH[i]+size*(P[i]-ATTACH[i]);
             emberX = P[0];
             emberY = P[1];
             emberZ = P[2];
@@ -572,6 +808,7 @@ public final class KnoxBarLua {
     /** What scene character `id` holds in its other hand (Bip01_Prop2): set before it is dressed. */
     @LuaMethod(name = "knoxBarHand", global = true)
     public static boolean knoxBarHand(UI3DScene scene, String id, String model) {
+        if ("Base.Cigarette_Lit".equals(model)) return true; // drawn with the coal by the bar
         AnimatedModel m = KnoxMenu.modelOf(scene, id);
         if (m == null) return false;
         // (its script's scale with it, as the screen's model has: the cigarette came out twice its
@@ -620,10 +857,30 @@ public final class KnoxBarLua {
         return frame != null ? frame.bottleBreaks() : 0;
     }
 
+    // 16 Dec 2026. A false result keeps the old light in the legacy bar
+    // and in modes 0-IV, as well as the first frame before the sky is ready.
+    @LuaMethod(name = "knoxWinterActor", global = true)
+    public static boolean knoxWinterActor(UI3DScene scene, String id, double x, double y, double z,
+                                           double fx, double fz, double fill, double exposure, double tint, double ember) {
+        if (frame == null || frame.actorLighting == null || options.light < 33554431) return false;
+        return frame.actorLighting.actor(KnoxMenu.modelOf(scene, id), (float) x, (float) y, (float) z,
+                (float) fx, (float) fz, (float) fill, (float) exposure, (float) tint, (float) ember);
+    }
+
+    static boolean winterProp(zombie.core.skinnedmodel.shader.Shader shader, float x, float y, float z, float scale) {
+        return open != null && open.frame.actorLighting != null && open.options.light >= 33554431
+                && open.frame.actorLighting.prop(shader, x, y, z, scale);
+    }
+
     /** The garland's switch (KnoxBarFrame.garland). */
     @LuaMethod(name = "knoxBarGarland", global = true)
     public static void knoxBarGarland(boolean on, boolean atOnce) {
-        if (frame != null) frame.garland(on, atOnce);
+        lights = on;
+    }
+
+    @LuaMethod(name = "knoxBarWick", global = true)
+    public static void knoxBarWick(boolean low) {
+        if (frame != null) frame.wick(low);
     }
 
     /**
@@ -676,10 +933,37 @@ public final class KnoxBarLua {
     /** A save is loading: the frame's big targets go till the menu is back (the next begin rebuilds them). */
     @LuaMethod(name = "knoxBarRest", global = true)
     public static void knoxBarRest() {
-        if (frame != null) SpriteRenderer.instance.drawGeneric(rest);
+        WinterPace.clear();
+        if (menu != null) SpriteRenderer.instance.drawGeneric(new Release(menu, false));
     }
 
     // ---- the menu's scenes change by a swipe (the author, 2026-11-02): KnoxMenuSwipe, among the menu's drawing
+
+    private static final class Cover extends TextureDraw.GenericDrawer {
+        float alpha;
+        int x, y, w, h;
+
+        @Override public void render() {
+            WinterPresent.settings(alpha, x, y, w, h);
+        }
+    }
+
+    private static final Cover[] COVERS = new Cover[6];
+    private static int nextCover;
+
+    @LuaMethod(name = "knoxWinterModal", global = true)
+    public static void knoxWinterModal(double alpha, int x, int y, int w, int h) {
+        if (menu == null || frame.classic || options.factor <= 1 && (!options.defaultFactor || menu.read(2) <= 1)) return;
+        Cover c = COVERS[nextCover];
+        if (c == null) c = COVERS[nextCover] = new Cover();
+        nextCover = (nextCover + 1) % COVERS.length;
+        c.alpha = (float) alpha;
+        c.x = x;
+        c.y = y;
+        c.w = w;
+        c.h = h;
+        SpriteRenderer.instance.drawGeneric(c);
+    }
 
     private static final class Swipe extends TextureDraw.GenericDrawer {
         float k, blur;
@@ -788,7 +1072,6 @@ public final class KnoxBarLua {
     @LuaMethod(name = "knoxBarPrepare", global = true)
     public static void knoxBarPrepare() {
         if (knoxBarCannot()) return;   // (a bar that can't be drawn: nothing of it into memory)
-        findPack();
         KnoxBarFrame.prepare(KnoxBarLua::find);
     }
 
@@ -796,6 +1079,7 @@ public final class KnoxBarLua {
     @LuaMethod(name = "knoxBarForget", global = true)
     public static void knoxBarForget() {
         KnoxBarFrame.forget();
+        KnoxPlushInspection.forget();
     }
 
     /** The video card refused it: the old dark instead. */
@@ -804,86 +1088,208 @@ public final class KnoxBarLua {
         return knoxBarCannot() || KnoxMenuSwipe.failed();
     }
 
+    /** A swipe to the camp. The room itself is released even on a short visit. */
+    @LuaMethod(name = "knoxWinterTab", global = true)
+    public static void knoxWinterTab() {
+        stop(true);
+    }
+
     /** Everything the frame holds, off the video card: the menu is gone. */
     @LuaMethod(name = "knoxBarStop", global = true)
     public static void knoxBarStop() {
+        stop(false);
+        SpriteRenderer.instance.drawGeneric(new Sure() {
+            @Override void job() { WinterStandby.poll(true); }
+        });
+    }
+
+    private static void stop(boolean tab) {
+        WinterPace.clear();
         KnoxBarWalkLua.knoxBarWalkStop(null);
         if (frame == null) return;
-        SpriteRenderer.instance.drawGeneric(new Release(frame));
+        KnoxPlushInspection.stop();
+        KnoxBarWalkLua.watchInspect(false);
+        menu.stopped = true;
+        SpriteRenderer.instance.drawGeneric(new Release(menu, true, tab));
         frame = null;
-        begin = null;
-        rest = null;
+        menu = null;
+        loaded = false;
+        queued = null;
         ends = null;
     }
 
-    private static final class Begin extends TextureDraw.GenericDrawer {
-        private final KnoxBarFrame frame;
+    // 16 Dec. The UI3DScene draw calls are already in the game's queue
+    // when Tab retires this room on the main thread. They can still bind
+    // textures and change the blend mode even though no bar frame starts.
+    private static final WinterState skipped = new WinterState();
+    private static boolean skipping;
 
-        Begin(KnoxBarFrame frame) {
-            this.frame = frame;
+    private static void interrupted() {
+        if (skipping) {
+            skipping = false;
+            giveBackLastId();
+            skipped.pop();
+        }
+        if (open == null) return;
+        End last = open;
+        open = null;
+        giveBackLastId();
+        last.owner.cancel();
+    }
+
+    private static final class Begin extends TextureDraw.GenericDrawer {
+        private final End e;
+
+        Begin(End e) {
+            this.e = e;
         }
 
         @Override
         public void render() {
-            frame.begin();
-            if (frame.begun() && !lastIdOurs) {
+            interrupted();
+            if (e.hasCamera) e.frame.camera(e.camera);
+            if (e.owner.begin(e.options, e.high, e.walking, e.animated, e.lights, e.gust, e.now, e.swipe, e.pose)) {
+                open = e;
                 lastIdBefore = TextureFBO.lastID;
                 lastIdOurs = true;
-                TextureFBO.lastID = frame.target();
+                TextureFBO.lastID = e.frame.target();
+            } else if (!glTooOld()) {
+                skipped.push(17);
+                lastIdBefore = TextureFBO.lastID;
+                lastIdOurs = true;
+                skipping = true;
             }
         }
     }
 
-    private static final class Rest extends TextureDraw.GenericDrawer {
-        private final KnoxBarFrame frame;
-
-        Rest(KnoxBarFrame frame) {
-            this.frame = frame;
-        }
-
-        @Override
-        public void render() {
-            giveBackLastId();
-            frame.rest();
-        }
-    }
-
     private static final class End extends TextureDraw.GenericDrawer {
-        private final KnoxBarFrame frame;
+        final WinterMenu owner;
+        final KnoxBarFrame frame;
+        final Begin begin;
         final float[] camera = new float[10];
-        boolean hasCamera, animated;
-        final float[] caps = new float[CAPS.length], ember = new float[5];
+        final WatchPose pose = new WatchPose();
+        boolean hasCamera, animated, inspecting, walking, lights, high, swipe;
+        int gust;
+        long now;
+        WinterOptions options;
+        final KnoxBarFrame.Grip grip = new KnoxBarFrame.Grip();
+        final float[] caps = new float[CAPS.length], ember = new float[5], attach = new float[13];
         final int[] count = new int[HEROES];
+        final float[] bags = new float[HEROES * WinterSeats.BAG];
         final float[] mouths = new float[MOUTHS.length];
         final float[] focus = new float[5];
 
-        End(KnoxBarFrame frame) {
-            this.frame = frame;
+        End(WinterMenu owner) {
+            this.owner = owner;
+            this.frame = owner.frame;
+            this.begin = new Begin(this);
         }
 
         @Override
         public void render() {
+            if (open != this) {
+                interrupted();
+                return;
+            }
             giveBackLastId();
-            if (hasCamera) frame.camera(camera);
-            frame.heroes(caps, count);
-            frame.mouths(mouths);
-            frame.ember(ember[0], ember[1], ember[2], ember[3], ember[4]);
-            frame.focus(focus[0], focus[1], focus[2], focus[3], focus[4]);
-            frame.end(animated ? (System.nanoTime() - START) / 1e9f : 12f);
+            open = null;
+            try {
+                frame.grip = inspecting ? grip : null;
+                frame.heroes(caps, count);
+                frame.shelter(bags);
+                frame.mouths(mouths);
+                System.arraycopy(attach, 0, frame.attach, 0, 13);
+                frame.ember(ember[0], ember[1], ember[2], ember[3], ember[4]);
+                frame.focus(focus[0], focus[1], focus[2], focus[3], focus[4]);
+                owner.finish(pose);
+            } catch (Throwable t) {
+                owner.cancel();
+                frame.fail(t);
+            }
         }
     }
 
     private static final class Release extends Sure {
-        private final KnoxBarFrame frame;
+        private final WinterMenu owner;
+        private final boolean destroy, tab;
+        private KnoxBarFrame successor;
 
-        Release(KnoxBarFrame frame) {
-            this.frame = frame;
+        Release(WinterMenu owner, boolean destroy) {
+            this(owner, destroy, false);
+        }
+
+        Release(WinterMenu owner, boolean destroy, boolean tab) {
+            this.owner = owner;
+            this.destroy = destroy;
+            this.tab = tab;
         }
 
         @Override
         void job() {
-            giveBackLastId();
-            frame.release();
+            if (open != null && open.owner == owner) interrupted();
+            if (successor != null) owner.frame.movePhotosTo(successor);
+            owner.rest(destroy, tab);
+        }
+    }
+
+    // The following three bridges are public. Patch bodies are inlined into
+    // the game's own packages and must not reference private members here.
+    public static void characterCamera() {
+        if (open != null) open.frame.actorCamera(Core.getInstance().projectionMatrixStack.peek());
+    }
+
+    public static void beforeSwap() {
+        interrupted();
+        WinterStandby.poll(false);
+        WinterPresent.beforeSwap();
+    }
+
+    public static void afterSwap() {
+        WinterPresent.afterSwap();
+    }
+
+    // The nested UI3DScene camera is package-private and not transformed by
+    // ZombieBuddy. This is the next call after that camera pushes both stacks.
+    @Patch(className = "zombie.core.skinnedmodel.advancedanimation.AnimatedModel", methodName = "StartCharacter")
+    public static class CharacterCamera {
+        @Patch.OnEnter
+        public static void enter() {
+            KnoxBarLua.characterCamera();
+        }
+    }
+
+    public static void capturePose(AnimatedModel.AnimatedModelInstanceRenderData part) {
+        if (open != null && open.frame.actorMotion != null) open.frame.actorMotion.pose(part);
+    }
+
+    @Patch(className = "zombie.core.skinnedmodel.advancedanimation.AnimatedModel", methodName = "DrawChar")
+    public static class ActorPose {
+        @Patch.OnExit
+        public static void exit(@Patch.Argument(0) AnimatedModel.AnimatedModelInstanceRenderData part) {
+            KnoxBarLua.capturePose(part);
+        }
+    }
+
+    // 16 Dec 2026. A bag or a hand prop uses the scene's other drawer. Its
+    // viewport too is reset to the full window just before starting the shader.
+    @Patch(className = "zombie.core.skinnedmodel.shader.Shader", methodName = "Start")
+    public static class PropCamera {
+        @Patch.OnEnter
+        public static void enter() {
+            KnoxBarLua.characterCamera();
+        }
+    }
+
+    @Patch(className = "org.lwjglx.opengl.Display", methodName = "swapBuffers")
+    public static class FrameSwap {
+        @Patch.OnEnter
+        public static void enter() {
+            KnoxBarLua.beforeSwap();
+        }
+
+        @Patch.OnExit
+        public static void exit() {
+            KnoxBarLua.afterSwap();
         }
     }
 }

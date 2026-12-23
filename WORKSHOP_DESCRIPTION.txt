@@ -19,7 +19,7 @@ It is still in testing - back up your saves and tell us what breaks. Played the 
 Not finished yet: the dashboard, some item sizes, bag balance, menu tooltips. No Health tab in 1.0 (it comes in 2.0). Report bugs in the [b]1.0 BETA[/b] discussion with your console.txt and mod list. Full change list: the in-game news and Change Notes.
 [h1]Compatibility[/h1]
 [b]Viewpoint[/b], [b]OldPoint[/b] and [b]Project Viewpoint QOL[/b] are supported: Knox windows give you the cursor, Viewpoint's loot key opens Knox on what you look at (pick the fridge or freezer with the wheel), its Grab goes through Knox's grids.
-The winter bar menu needs "6282 3D models for Viewpoint" (3810302175); else the campfire menu.
+Press Tab for the winter bar. No extra model pack needed. On Windows with a GeForce RTX, hover over the gear and select [b]Install DLSS[/b]. Knox FG works separately.
 Not compatible: Grid Inventory, Inventory Tetris (they replace the same windows).
 
 [h1]Stage 1: Inventory[/h1]

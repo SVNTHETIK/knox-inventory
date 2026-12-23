@@ -13,10 +13,8 @@
 -- heroes (their cards, a save loaded, the right-click menu) the bar does the same way;
 -- what is the camp's alone (the fire, the forest, the night sky, its sounds) the bar has
 -- its own of. Laid out in metres as the mockup is: U turns them into scene units. The
--- room's models are generated (MenuGen.java, "bar"); the tables and chairs are another
--- mod's (media/knox/bar_vp.txt: PZVoxelStudioViewpoint - read where it is installed;
--- without it the menu stays in the camp: not a require in mod.info, the pack is tied to
--- one game version - ROADMAP, for the author to settle at the release).
+-- room includes its own furniture, including tables and chairs. The winter
+-- files are reproducible with tools/winter/bake.py (author, 2026-12-21).
 --
 -- The room isn't the game's to draw: it has its own frame (KnoxBarFrame.java, the plan the
 -- author approved, 2026-10-31): the storm's light with real shadows, shafts of light in
@@ -24,6 +22,7 @@
 
 if not KnoxStorage then require "Knox/KnoxStorage" end
 require "Knox/KnoxMenuScene"
+require "Knox/KnoxBarStories"
 
 KnoxMenuBar = KnoxMenuScene:derive("KnoxMenuBar")
 local B = KnoxMenuBar
@@ -66,14 +65,26 @@ local PROPS = {
     -- (the ceiling on the walls: seen from under it, the sky came through a gap above them - 2026-11-04)
     {id = "kb_ceiling", model = "KnoxMenuBar.Ceiling", tint = {1.6, 1.6, 1.6}},
     {id = "kb_trim", model = "KnoxMenuBar.Trim", y = 0.006, tint = {0.95, 0.9, 0.85}},
-    -- the room closed behind the menu's camera, for the walk about it (a draft: MenuGen's barRear)
+    -- The return behind the camera and the street seen through the openings (author, 13 Dec).
     {id = "kb_rear_floor", model = "KnoxMenuBar.RearFloor", y = 0.004, tint = {1, 1, 1}},
     {id = "kb_rear_ceiling", model = "KnoxMenuBar.RearCeiling", tint = {1.6, 1.6, 1.6}},
     {id = "kb_rear_left", model = "KnoxMenuBar.RearLeft", y = 0.002, tint = {0.6, 0.6, 0.6}},
     {id = "kb_rear_right", model = "KnoxMenuBar.RearRight", y = 0.003, tint = {0.6, 0.6, 0.6}},
     {id = "kb_rear_wall", model = "KnoxMenuBar.RearWall", y = 0.001, tint = {0.6, 0.6, 0.6}},
     {id = "kb_rear_trim", model = "KnoxMenuBar.RearTrim", y = 0.006, tint = {0.95, 0.9, 0.85}},
-    {id = "kb_boards", model = "KnoxMenuBar.Boards", y = 0.007, tint = {0.75, 0.72, 0.72}},
+    {id = "kb_yard", model = "KnoxMenuBar.Yard"},
+    {id = "kb_drift_yard", model = "KnoxMenuBar.Snowfield"},
+    {id = "kb_runner", model = "KnoxMenuBar.Runner", tint = {0.72, 0.72, 0.72}},
+    {id = "kb_remnants", model = "KnoxMenuBar.Remnants", tint = {0.7, 0.7, 0.7}},
+    {id = "kb_rafters", model = "KnoxMenuBar.Rafters", tint = {0.62, 0.62, 0.62}},
+    {id = "kb_keeper", model = "KnoxMenuBar.Keeper", tint = {0.72, 0.72, 0.72}},
+    {id = "kb_keeper_art", model = "KnoxMenuBar.KeeperArt", tint = {0.78, 0.78, 0.78}},
+    {id = "kb_sides", model = "KnoxMenuBar.Sides", tint = {0.78, 0.78, 0.78}},
+    {id = "kb_sides_art", model = "KnoxMenuBar.SidesArt", tint = {0.70, 0.70, 0.70}},
+    {id = "kb_service", model = "KnoxMenuBar.Service", tint = {0.60, 0.60, 0.60}},
+    {id = "kb_workside", model = "KnoxMenuBar.Workside", tint = {0.82, 0.82, 0.82}},
+    {id = "kb_service_art", model = "KnoxMenuBar.ServiceArt", tint = {0.60, 0.60, 0.60}},
+    {id = "kb_boards", model = "KnoxMenuBar.Boards", y = 0.007, tint = {0.61, 0.60, 0.60}},
     -- (the litter lies on the floor's own height: a millimetre aside keeps its place
     -- apart from the floor's)
     {id = "kb_trash", model = "KnoxMenuBar.Trash", x = 0.001, y = 0.004},
@@ -94,6 +105,9 @@ local PROPS = {
     {id = "kb_radio", model = "KnoxMenuBar.Radio", x = -2.315, ym = 1.1, z = 0.82, yaw = -11.5, tint = {0.4, 0.4, 0.4}},
     -- (its needle, moved along the dial: KnoxBarFrame.NEEDLE - the author, 2026-11-01)
     {id = "kb_radio_needle", model = "KnoxMenuBar.RadioNeedle", x = -2.315, ym = 1.1, z = 0.82, yaw = -11.5, tint = {0.4, 0.4, 0.4}, moves = 4},
+    -- In the speaker's place, with the same tint as the journal beside it (author, 2026-12-13).
+    {id = "kb_raccoon", model = "KnoxMenuBar.Raccoon", x = -2.501, ym = 1.1, y = 0.002, z = 0.987, yaw = -42, s = 0.82, tint = {0.6, 0.6, 0.6}},
+    {id = "kb_aid", model = "KnoxMenuBar.Aid", ym = 1.1, z = 0.83, tint = {0.95, 0.95, 0.95}},
     {id = "kb_counter_things", model = "KnoxMenuBar.CounterThings", ym = 1.1, z = 0.83, tint = {0.4, 0.4, 0.4}},
     -- (in the first hero's right hand, its palm against the bottle's side: SEATS, poses.py
     -- prints the place; more to the right than before - the author, 2026-11-01)
@@ -110,19 +124,18 @@ local PROPS = {
     {id = "kb_chair_3", model = "KnoxMenuBarVp.ChairC", x = -1.15, z = -4.35, yaw = 171, s = 0.9},
     -- (on its back, the legs to the room: rx -90 lays it down, rz then turns it about the
     -- floor's up; y lifts its back onto the floor)
-    {id = "kb_chair_down", model = "KnoxMenuBarVp.ChairB", x = -1.25, y = 0.267, z = -6.25, rx = -90, rz = 17.2, s = 0.9},
+    {id = "kb_chair_down", model = "KnoxMenuBarVp.ChairDown", x = -1.25, y = 0.267, z = -6.25, rx = -90, rz = 17.2, s = 0.9},
 
     -- the other table: the map of the way north
-    {id = "kb_table_map", model = "KnoxMenuBarVp.RoundTable", x = 2.25, z = -4.3},
+    {id = "kb_table_map", model = "KnoxMenuBarVp.MapTable", x = 2.25, z = -4.3},
     {id = "kb_table_map_leg", model = "KnoxMenuBar.TableLeg", x = 2.25, z = -4.3},
     {id = "kb_map_things", model = "KnoxMenuBar.MapThings", x = 2.25, y = 0.001, z = -4.3},
-    {id = "kb_chair_map1", model = "KnoxMenuBarVp.ChairA", x = 2.95, z = -4.0, yaw = -108.9, s = 0.9},
+    {id = "kb_chair_map1", model = "KnoxMenuBarVp.ChairD", x = 2.95, z = -4.0, yaw = -108.9, s = 0.9},
     {id = "kb_chair_map2", model = "KnoxMenuBarVp.ChairB", x = 1.6, z = -4.7, yaw = 137.5, s = 0.9},
 
-    -- the tally of days near the smoker (the dead man under his blanket that lay here went - the
-    -- author, 2026-11-01); the stockpile by the flag, for the bucket (the author, 2026-11-02)
-    {id = "kb_tally", model = "KnoxMenuBar.Tally", x = -2.85, ym = 1.35, z = -7.995, tint = {0.9, 0.9, 0.9}},
-    {id = "kb_supplies", model = "KnoxMenuBar.Supplies", x = -4.5, z = -7.0},
+    -- 23 Dec, author. Leave the map cabinet clear. Keep the two crates to the right of the fir.
+    {id = "kb_fir", model = "KnoxMenuBar.HolidayFir", x = -5.02, ym = 0.005, z = -6.94, tint = {0.62, 0.59, 0.56}},
+    {id = "kb_supplies", model = "KnoxMenuBar.Supplies", x = -3.15, z = -6.985},
 
     -- by the counter, where the eyes go when he looks at his arm (the author, 2026-11-04): what he set
     -- out to take it off, on sterile gauze so that it stays clean. There in both endings: he was ready.
@@ -143,15 +156,15 @@ local PROPS = {
     {id = "kb_drift_in", model = "KnoxMenuBar.Drift", x = 3.55, ym = 0.007, z = -6.9, sx = 0.9, sy = 0.12, sz = 1.1, tint = {1.24, 1.16, 0.99}},
     {id = "kb_drift_window", model = "KnoxMenuBar.Drift", x = 1.5, ym = 0.006, z = -7.7, sx = 0.9, sy = 0.16, sz = 0.55, tint = {1.24, 1.16, 0.99}},
 
-    -- on the walls, dead: the lamps, the jukebox, the antlers, the clock stopped, the
+    -- on the walls, dead: the lamps, the jukebox, the antlers, the wall clock, the
     -- garland, the wall of the missing
     {id = "kb_lamp1", model = "KnoxMenuBar.Lamp", x = -1.25, ym = 3.2, z = -5.0, tint = {0.33, 0.33, 0.33}, moves = 2},
-    {id = "kb_lamp2", model = "KnoxMenuBar.Lamp", x = 1.7, ym = 3.2, z = -4.3, rz = 12.6, tint = {0.33, 0.33, 0.33}, moves = 2},
+    {id = "kb_lamp2", model = "KnoxMenuBar.Lamp", x = 1.7, ym = 3.2, z = -4.3, tint = {0.33, 0.33, 0.33}, moves = 2},
     {id = "kb_lamp3", model = "KnoxMenuBar.Lamp", x = -1.75, ym = 3.2, z = 0.2, tint = {0.33, 0.33, 0.33}, moves = 2},
     {id = "kb_jukebox", model = "KnoxMenuBar.Jukebox", x = -0.05, z = -7.62, tint = {0.6, 0.6, 0.6}},
-    -- (knocked over in the empty left of the room, forced, what it held on the floor: the author, 2026-11-02)
-    {id = "kb_cig_machine", model = "KnoxMenuBar.CigMachine", x = -4.2, z = -1.15, yaw = -97, tint = {0.9, 0.9, 0.9}},
-    {id = "kb_antlers", model = "KnoxMenuBar.Antlers", x = -0.05, ym = 2.2, z = -7.99, tint = {0.6, 0.6, 0.6}},
+    -- 21 Dec, author. The two crates by the counter are empty.
+    {id = "kb_empty_crates", model = "KnoxMenuBar.EmptyCrates", x = -4.2, z = -1.15, yaw = -97, tint = {0.9, 0.9, 0.9}},
+    {id = "kb_antlers", model = "KnoxMenuBar.Antlers", x = 0.065, ym = 2.265, z = -7.99, tint = {0.93, 0.88, 0.8}},
     {id = "kb_clock", model = "KnoxMenuBar.Clock", x = 2.85, ym = 2.3, z = -7.98, tint = {0.53, 0.53, 0.53}},
     {id = "kb_garland", model = "KnoxMenuBar.Garland", z = -7.92, tint = {0.24, 0.24, 0.24}, moves = 11},
     {id = "kb_garland_bulbs", model = "KnoxMenuBar.GarlandBulbs", z = -7.92, tint = {0.24, 0.24, 0.24}, moves = 6},
@@ -162,19 +175,21 @@ local PROPS = {
     -- its sheets, each on its pin, trembling in the still air and flapping in a strong gust (the
     -- author, 2026-11-02): SHEETS' (below), at its top edge, in its number's order - the n-th of them
     -- is photo slot n - 1 (KnoxBarFrame.drawPhotos); half a mm nearer the room for each
-    {id = "kb_wall_sheet1", model = "KnoxMenuBar.SheetMissing", x = 4.9049, ym = 1.3219, z = -7.9810, rx = 90, yaw = -80.38, tint = {0.42, 0.42, 0.42}, moves = 9},
-    {id = "kb_wall_sheet2", model = "KnoxMenuBar.SheetMissing", x = 5.1790, ym = 1.3388, z = -7.9805, rx = 90, yaw = -83.70, tint = {0.42, 0.42, 0.42}, moves = 9},
-    {id = "kb_wall_sheet3", model = "KnoxMenuBar.SheetMissing", x = 5.4638, ym = 1.3116, z = -7.9800, rx = 90, yaw = -90.89, tint = {0.42, 0.42, 0.42}, moves = 9},
-    {id = "kb_wall_sheet4", model = "KnoxMenuBar.SheetMissing", x = 5.7087, ym = 1.3247, z = -7.9795, rx = 90, yaw = -86.54, tint = {0.42, 0.42, 0.42}, moves = 9},
-    {id = "kb_wall_sheet5", model = "KnoxMenuBar.SheetMissing", x = 4.9086, ym = 1.6309, z = -7.9790, rx = 90, yaw = -97.34, tint = {0.42, 0.42, 0.42}, moves = 9},
-    {id = "kb_wall_sheet6", model = "KnoxMenuBar.SheetMissing", x = 5.1710, ym = 1.6399, z = -7.9785, rx = 90, yaw = -83.27, tint = {0.42, 0.42, 0.42}, moves = 9},
-    {id = "kb_wall_sheet7", model = "KnoxMenuBar.SheetMissing", x = 5.4437, ym = 1.6187, z = -7.9780, rx = 90, yaw = -97.83, tint = {0.42, 0.42, 0.42}, moves = 9},
-    {id = "kb_wall_sheet8", model = "KnoxMenuBar.SheetMissing", x = 5.7289, ym = 1.6456, z = -7.9775, rx = 90, yaw = -98.90, tint = {0.42, 0.42, 0.42}, moves = 9},
-    {id = "kb_wall_sheet9", model = "KnoxMenuBar.SheetMissing", x = 4.8792, ym = 1.9054, z = -7.9770, rx = 90, yaw = -85.89, tint = {0.42, 0.42, 0.42}, moves = 9},
-    {id = "kb_wall_sheet10", model = "KnoxMenuBar.SheetMissing", x = 5.1744, ym = 1.9067, z = -7.9765, rx = 90, yaw = -93.88, tint = {0.42, 0.42, 0.42}, moves = 9},
-    {id = "kb_wall_sheet11", model = "KnoxMenuBar.SheetMissing", x = 5.4460, ym = 1.9418, z = -7.9760, rx = 90, yaw = -88.19, tint = {0.42, 0.42, 0.42}, moves = 9},
+    {id = "kb_wall_sheet1", model = "KnoxMenuBar.Notice1", x = 4.9049, ym = 1.3219, z = -7.9810, rx = 90, yaw = -80.38, tint = {0.42, 0.42, 0.42}, moves = 9},
+    {id = "kb_wall_sheet2", model = "KnoxMenuBar.Notice2", x = 5.1790, ym = 1.3388, z = -7.9805, rx = 90, yaw = -83.70, tint = {0.42, 0.42, 0.42}, moves = 9},
+    {id = "kb_wall_sheet3", model = "KnoxMenuBar.Notice3", x = 5.4638, ym = 1.3116, z = -7.9800, rx = 90, yaw = -90.89, tint = {0.42, 0.42, 0.42}, moves = 9},
+    {id = "kb_wall_sheet4", model = "KnoxMenuBar.Notice4", x = 5.7087, ym = 1.3247, z = -7.9795, rx = 90, yaw = -86.54, tint = {0.42, 0.42, 0.42}, moves = 9},
+    {id = "kb_wall_sheet5", model = "KnoxMenuBar.Notice5", x = 4.9086, ym = 1.6309, z = -7.9790, rx = 90, yaw = -97.34, tint = {0.42, 0.42, 0.42}, moves = 9},
+    {id = "kb_wall_sheet6", model = "KnoxMenuBar.Notice6", x = 5.1710, ym = 1.6399, z = -7.9785, rx = 90, yaw = -83.27, tint = {0.42, 0.42, 0.42}, moves = 9},
+    {id = "kb_wall_sheet7", model = "KnoxMenuBar.Notice7", x = 5.4437, ym = 1.6187, z = -7.9780, rx = 90, yaw = -97.83, tint = {0.42, 0.42, 0.42}, moves = 9},
+    {id = "kb_wall_sheet8", model = "KnoxMenuBar.Notice8", x = 5.7289, ym = 1.6456, z = -7.9775, rx = 90, yaw = -98.90, tint = {0.42, 0.42, 0.42}, moves = 9},
+    {id = "kb_wall_sheet9", model = "KnoxMenuBar.Notice9", x = 4.8792, ym = 1.9054, z = -7.9770, rx = 90, yaw = -85.89, tint = {0.42, 0.42, 0.42}, moves = 9},
+    {id = "kb_wall_sheet10", model = "KnoxMenuBar.Notice10", x = 5.1744, ym = 1.9067, z = -7.9765, rx = 90, yaw = -93.88, tint = {0.42, 0.42, 0.42}, moves = 9},
+    {id = "kb_wall_sheet11", model = "KnoxMenuBar.Notice11", x = 5.4460, ym = 1.9418, z = -7.9760, rx = 90, yaw = -88.19, tint = {0.42, 0.42, 0.42}, moves = 9},
     -- (the stove went for what a bar hangs on its wall: the author, 2026-11-02)
     {id = "kb_wall_things", model = "KnoxMenuBar.WallThings", z = -7.97, tint = {0.8, 0.8, 0.8}},
+    {id = "kb_frames", model = "KnoxMenuBar.Frames", z = -7.97, tint = {0.82, 0.82, 0.82}},
+    {id = "kb_album", model = "KnoxMenuBar.Album", z = -7.97, tint = {0.86, 0.86, 0.86}},
 
     -- (stage 5, 2026-10-31) what the draft lifts: spread newspapers on the floor in the light from
     -- the door and the window, where the camera sees the floor (QA: behind the heroes and the
@@ -197,6 +212,9 @@ local PROPS = {
     {id = "kb_table_window", model = "KnoxMenuBarVp.LongTable", x = 1.29, y = 1.40, z = -8.12, rx = 180, yaw = -14, rz = -4},
     -- (a solid bottom for it: the author, 2026-11-01, saw the snow through the table's own)
     {id = "kb_table_under", model = "KnoxMenuBar.TableUnder", x = 1.29, y = 1.40, z = -8.12, rx = 180, yaw = -14, rz = -4},
+    {id = "kb_furniture_bench", model = "KnoxMenuBar.Bench", tint = {0.81, 0.81, 0.81}},
+    {id = "kb_furniture_dresser", model = "KnoxMenuBar.Dresser", tint = {0.81, 0.81, 0.81}},
+    {id = "kb_furniture_crate", model = "KnoxMenuBar.Crate", x = 1.35, z = 0.015, tint = {0.81, 0.81, 0.81}},
 }
 
 -- The lamps the game's own shaded models are lit by (KnoxMenu.java: knoxMenuSceneLights; the
@@ -231,7 +249,7 @@ local SEATS = {
 -- counter close by him (the author, 2026-11-02), the smoker's on the floor by the chair; the third keeps the pack on. (The smoker's
 -- by the chair's back, to the room: QA, 2026-11-01 - by the dead man's mattress it was under the
 -- game's menu at 2560x1440, by the chair's side behind the cans on the counter.)
-local BAGS = {{-1.3, 0.78, 20, 1.1 * U}, {-2.55, -4.25, 30, 0}}
+local BAGS = {{-1.18, 0.78, 20, 1.1 * U}, {-2.55, -4.25, 30, 0}}
 -- the journal open on the counter at the empty place, its next page clean: a click on it is a new game
 local NEW_GAME = {x = -2.75, z = -0.12, height = 1.35, halfWidth = 0.4}
 -- what each pose plays (KnoxMenuScene: watchPose), and the clips to be loaded first
@@ -296,19 +314,49 @@ function B:new()
     return o
 end
 
+-- Author, 16 Dec. The room, heroes, storm, walk and reconstruction owner all
+-- survive a resize. The render thread follows the actual framebuffer size.
+function B:resizeBar()
+    if not self.frameLoaded or not self.scene or not self.scene.javaObject or not self.fx then return false end
+    local core = getCore()
+    local w, h = core:getScreenWidth(), core:getScreenHeight()
+    if w < 2 or h < 2 then return true end
+    self:setWidth(w)
+    self:setHeight(h)
+    self.scene:setWidth(w)
+    self.scene:setHeight(h)
+    self.fx:setWidth(w)
+    self.fx:setHeight(h)
+    if self.fader then
+        self.fader:setWidth(w)
+        self.fader:setHeight(h)
+    end
+    self:aimCamera()
+    return true
+end
+
 function B:loadTextures()
     self.tex = {flames = {}, glow = getTexture("media/ui/knoxmenu/glow.png")}
 end
 
---- Built whole: every file of the room read (one not there: another mod's model is not
---- installed - then the menu has its camp).
+--- Only switch from camp after every room file has been read.
 function B:builtOk()
     return self.frameLoaded == true
 end
 
--- The garland as it was left, off the first time (the author, 2026-11-02): Zomboid/Lua/knox_bar_garland.txt
+-- The garland as it was left, off the first time (the author, 2026-11-02): knox_bar_garland.txt
 local GARLAND_FILE = "knox_bar_garland.txt"
-local garlandOn
+local garlandOn, garlandProgram = nil, 0
+-- 0 steady, 1..4 retired, 5..10 red, amber, green, blue, violet, warm white.
+local function lastProgram()
+    local version = knoxWinterSet and knoxJavaVersion and tonumber(knoxJavaVersion()) or 0
+    return version >= 220 and 10 or version >= 219 and 0 or -1
+end
+
+local function applyGarland(atOnce)
+    if lastProgram() >= 0 then knoxWinterSet({garlandProgram = garlandProgram}) end
+    if knoxBarGarland then knoxBarGarland(garlandOn, atOnce) end
+end
 
 function B.garlandSaved()
     if garlandOn == nil then
@@ -316,6 +364,8 @@ function B.garlandSaved()
         local r = KnoxStorage.reader(GARLAND_FILE)
         if r then
             garlandOn = r:readLine() == "on"
+            local saved = tonumber(r:readLine() or "")
+            if saved and saved >= 5 and saved <= 10 and saved == math.floor(saved) then garlandProgram = saved end
             r:close()
         end
     end
@@ -349,14 +399,31 @@ function B:build()
     if KnoxMenuKeep and KnoxMenuKeep.list then
         for _, k in ipairs(KnoxMenuKeep.list) do k.obj, k.skinned = nil, nil end
     end
+    self.watchMinute = -1
+    if T.active and knoxWinterWatch then
+        local r = KnoxStorage.reader("knox_watch.txt")
+        if r then
+            local v = tonumber(r:readLine() or "")
+            r:close()
+            if v and v >= 0 and v < 1440 and v == math.floor(v) then self.watchMinute = v end
+        end
+    end
+    if T.active and knoxWinterSet then knoxWinterSet(T.settings) end
     knoxBarStart()
-    if knoxBarGarland then knoxBarGarland(B.garlandSaved(), true) end
+    B.garlandSaved()
+    applyGarland(true)
     for _, p in ipairs(PROPS) do
         local s = p.s or 1
         local tint = p.tint
-        knoxBarProp(p.model, (p.x or 0) * U, (p.y or 0) + (p.ym or 0) * U, (p.z or 0) * U,
-            p.rx or 0, p.yaw or 0, p.rz or 0, (p.sx or 1) * s, (p.sy or 1) * s, (p.sz or 1) * s,
-            tint and tint[1] or 1, tint and tint[2] or 1, tint and tint[3] or 1, p.moves or 0)
+        local r, g, b = tint and tint[1] or 1, tint and tint[2] or 1, tint and tint[3] or 1
+        if knoxBarMetres then
+            knoxBarMetres(p.model, p.x or 0, p.ym or 0, p.z or 0, p.y or 0, p.rx or 0, p.yaw or 0, p.rz or 0,
+                p.sx or 1, p.sy or 1, p.sz or 1, s, r, g, b, p.moves or 0)
+        else
+            knoxBarProp(p.model, (p.x or 0) * U, (p.y or 0) + (p.ym or 0) * U, (p.z or 0) * U,
+                p.rx or 0, p.yaw or 0, p.rz or 0, (p.sx or 1) * s, (p.sy or 1) * s, (p.sz or 1) * s,
+                r, g, b, p.moves or 0)
+        end
     end
     self.frameLoaded = knoxBarLoad()
     -- (just back from the game: told here, or a later Tab would have the camp's
@@ -416,10 +483,10 @@ function B:updatePhotos()
     end
     local j = p.camera.javaObject
     local last = p.readyAt and now - p.readyAt >= PHOTO_FOR
-    if knoxBarPhotoTake(j, p.slot, last == true) then
-        p.readyAt = p.readyAt or now
-    end
-    if last or now - p.since > PHOTO_GIVE_UP then
+    local ready = knoxBarPhotoTake(j, p.slot, last == true)
+    if ready then p.readyAt = p.readyAt or now end
+    -- Author, 21 Dec. A dropped final take must not consume this save's slot.
+    if (last and ready) or now - p.since > PHOTO_GIVE_UP then
         table.remove(q, 1)
     end
 end
@@ -528,8 +595,13 @@ function B:updateDead()
                 return
             end
             j:fromLua1("getObjectTranslation", c.id):set(c.x, 0, c.z)
+        end
+        if c.shownAt then
             local k = math.min(1, (t - c.shownAt) / HERO_FADE)
-            knoxMenuLight(j, c.id, DEAD_AMB[1], DEAD_AMB[2], DEAD_AMB[3], k, k, k)
+            local a = math.rad(c.faceNow or c.face or 0)
+            if not knoxWinterActor or not knoxWinterActor(j, c.id, c.x, 1, c.z, math.sin(a), math.cos(a), 0, -1, k, 0) then
+                knoxMenuLight(j, c.id, DEAD_AMB[1], DEAD_AMB[2], DEAD_AMB[3], k, k, k)
+            end
         end
     end
 end
@@ -545,13 +617,21 @@ function B:addHeroes()
     for _, save in ipairs(KnoxMenuScene.recentSaves(12)) do
         if not save.dead and #saves < #SEATS then table.insert(saves, save) end
     end
+    -- 23 Dec, author. A new pick per visit, stable across Tab, changes of
+    -- lighting and rebuilds. Only the living heroes inside the bar dress up.
+    KnoxMenuScene.barColours = KnoxMenuScene.barColours or {}
+    local colours = KnoxMenuScene.barColours
     for slot, save in ipairs(saves) do
         local s = SEATS[slot]
         local seat = {x = s.x * U, z = s.z * U, y = s.y, face = s.face, s = s}
         local c = {id = "kb_hero" .. slot, slot = slot, save = save, seat = seat, anim = s.anim, hand = s.hand,
             x = seat.x, y = s.y, z = seat.z, face = s.face, height = s.height, nextAt = 0, lightK = 0}
+        if colours[save.rel] == nil then colours[save.rel] = ZombRand(2) == 1 end
+        c.santaGreen = colours[save.rel]
         -- (the bag off the back before dressing, put down at its place)
         self:addBag(c, slot)
+        local at = c.bagAt
+        if at and knoxWinterBag then knoxWinterBag(slot - 1, at.x, at.y, at.z) end
         c.pack = s.pack == true and c.bag ~= nil and c.bag.back ~= nil
         if self:addCharacter(c) then self.heroAt[slot] = c end
     end
@@ -642,10 +722,16 @@ function B:updateSleeper(c)
             if st.kind == "swat" then c.sleepEmpty = true end
             self:setAnim(c, restState(c))
         end
+    elseif self.story and self.story.target == 1 and not c.answered then
+        -- Reuse the short wake clip once, without rolling the knock-over event.
+        c.answered = true
+        c.stir = {kind = "wake", at = t}
+        self:setAnim(c, "knoxbar_wake_" .. sleepCode(c))
     elseif hovered and not c.wasHovered and t >= (c.stirReady or 0) then
         self:stir(c, t)
     end
     c.wasHovered = hovered
+    if not self.story or self.story.target ~= 1 then c.answered = nil end
     -- (the glass on the floor: when the frame says it got there. The game's own file, played
     -- straight: its FMOD events are kept silent in the menu - the author heard none, 2026-11-02)
     if c.bottleOff and not c.bottleHeard and knoxBarBottleBreaks and knoxBarBottleBreaks() > c.bottleBreaksWas then
@@ -685,15 +771,17 @@ function B:lightCharacter(c, flick)
     if not c.dressed then k = k * 0.25 end
     local s = c.seat and c.seat.s
     local amb = s and s.amb or 0.1
-    knoxMenuLight(j, c.id, HERO_DARK[1] * amb, HERO_DARK[2] * amb, HERO_DARK[3] * amb, k, k, k)
-    if not knoxBarHeroLights then return end
     -- the storm's, towards the openings, in the model's own space (x side, y up, z front)
     local d = COLD.dir
     local a = math.rad(c.faceNow or c.face)
     local fx, fz = math.sin(a), math.cos(a)
     local sky = (s and s.sky or 0.5) * k
     -- (the frame's ember lamp: 40% of it between drags; brighter - the author, 2026-11-01)
-    local e = (c.emberGlow or -1) >= 0 and (0.13 + 0.5 * c.emberGlow) * k or 0
+    local e = (c.emberGlow or -1) >= 0 and (0.007 + 0.095 * c.emberGlow * c.emberGlow) * k or 0
+    if knoxWinterActor and knoxWinterActor(j, c.id, c.x, (c.y or 0) + (s and s.head or 1) * 0.85, c.z,
+        fx, fz, amb, s and s.sky or 0.5, k, e) then return end
+    knoxMenuLight(j, c.id, HERO_DARK[1] * amb, HERO_DARK[2] * amb, HERO_DARK[3] * amb, k, k, k)
+    if not knoxBarHeroLights then return end
     knoxBarHeroLights(j, c.id, d[1] * fz - d[3] * fx, d[2], d[1] * fx + d[3] * fz,
         COLD.light[1] * sky, COLD.light[2] * sky, COLD.light[3] * sky,
         0, -0.35, 0.94, EMBER[1] * e, EMBER[2] * e, EMBER[3] * e,
@@ -731,6 +819,12 @@ function B:updateLooks(dt)
             local ty, tp
             if self.leaving == c then
                 -- (its own head)
+            elseif self.walking and not s.still and self.camEX then
+                -- On foot the menu's old eye is behind the counter (author, 13 Dec).
+                local dx, dz = self.camEX - c.x, self.camEZ - c.z
+                if dx * dx + dz * dz < 2.55 * 2.55 * U * U then
+                    ty, tp = lookAtPoint(c, self.camEX, self.camEY, self.camEZ)
+                end
             elseif self.hover == c and self.mode == "idle" and not s.still then
                 local at = s.hoverLook
                 if at then
@@ -833,6 +927,9 @@ if allForLocation then
     end
 end
 local EYES_UP, EYES_AHEAD = 1.40, -0.32   -- the camera in his body, units: behind him (KnoxBite.EYE_Y, EYE_Z)
+-- Author, 2026-12-21. Keep the narrator's animation running between looks.
+-- Scaling alone still writes a depth sample which DLSS carries into later frames.
+local EYES_WAIT_Y = -256
 local EYES_SEAT = {amb = 0.12, sky = 0.8, head = 1.37}
 local EYES_EVERY_MIN, EYES_EVERY_MAX = 240, 480   -- s between the looks
 local EYES_STILL = 15                    -- s the mouse has been still
@@ -848,7 +945,7 @@ function B:addEyes()
     if marker then marker:close() end
     knoxBiteStop()
     local j = self.scene.javaObject
-    local c = {id = "kb_eyes", x = 0, y = 0, z = 0, face = 0, s = 0.001, anim = "knoxmenu_stand", lightK = 1,
+    local c = {id = "kb_eyes", x = 0, y = EYES_WAIT_Y, z = 0, face = 0, s = 0.001, anim = "knoxmenu_stand", lightK = 1,
         clothesOk = true, seat = {s = EYES_SEAT}}
     c.yaw = self:yawOf(c.face)
     local ok = pcall(function()
@@ -865,7 +962,7 @@ end
 -- The walk about the room in the first person (the author, 2026-11-04): W, A, S or D in the menu,
 -- no hint anywhere, Esc back. The body, the mouse and the camera are the Java part's (KnoxBarWalk).
 -- [ ] choose one of its numbers, - = change it: a plate says which, the numbers are kept.
-local WALK_ON = false               -- parked by the author 2026-11-04, W A S D do nothing; true brings it back
+-- 23 Dec, author. Walking stays in the DEV viewer until the interior is ready.
 local WALK_FILE = "knox_bar_walk.txt"
 local WALK_PLATE_FOR = 6            -- seconds it stays after the last key
 local walkPlateR = {0, 0, 0, 0}
@@ -892,12 +989,12 @@ end
 
 --- Something open over the menu, or the menu busy with itself? The look at the arm waits for that, and
 --- gives way to it in the middle (QA, 2026-11-04).
-function B:menuTaken()
+function B:menuTaken(pointing)
     if self.mode ~= "idle" or self.ctxMenu or self.tuning or self.switchK or self.walking or UIManager.isModalVisible() then return true end
     if (KnoxMenuKeep and KnoxMenuKeep.drag) or (KnoxBagCard and KnoxBagCard.isUp()) then return true end
     -- (the radio's card stays up by itself while the mouse is on it: QA, 2026-11-04)
     local radio = KnoxRadioCard and KnoxRadioCard.instance
-    if radio and radio:getIsVisible() then return true end
+    if not pointing and radio and radio:getIsVisible() then return true end
     if KnoxMenuNewsReader and KnoxMenuNewsReader.instance then return true end
     if KnoxFirstRun and KnoxFirstRun.busy and KnoxFirstRun.busy() then return true end   -- (the first run, 2026-11-17)
     return (KnoxSettings ~= nil and KnoxSettings.instance ~= nil) or (KnoxEditor ~= nil and KnoxEditor.instance ~= nil)
@@ -905,7 +1002,7 @@ end
 
 --- Nothing in the way of it: as for H (and no typing, no card, no look at the arm, no dialog).
 function B:walkFree()
-    if self.frames <= 3 or self.swipeIn or self:menuTaken() then return false end
+    if self.frames <= 3 or self.swipeIn or self.watching or self.inspecting or self:menuTaken() then return false end
     if not self:campShown() or (self.eyes and self.eyes.busy) then return false end
     if isKeyDown(Keyboard.KEY_LMENU) or isKeyDown(Keyboard.KEY_RMENU) or isKeyDown(Keyboard.KEY_LSHIFT)
         or isKeyDown(Keyboard.KEY_RSHIFT) or isKeyDown(Keyboard.KEY_LCONTROL) or isKeyDown(Keyboard.KEY_RCONTROL) then return false end
@@ -918,6 +1015,8 @@ end
 function B:walkOff()
     if not self.walking then return end
     self.walking = false
+    self.walkKeyWas = true   -- wait for the movement keys to be released after Esc
+    self.story, self.walkLeaving = nil, nil
     self.viewFov = nil
     self.walkPlate = nil
     KnoxMenuScene.uiHidden = self.walkHidWas
@@ -944,26 +1043,71 @@ function B:walkTuneKeys()
     walkPlateR[4] = T.fontH(T.fontCaps) + 8
 end
 
+-- Viewer comparisons for the author's DEV profile only (16 Dec).
+-- Never register global shortcuts. A real options change takes priority.
+local function devKeys(s)
+    local f5 = isKeyDown(Keyboard.KEY_F5) == true
+    local f6 = isKeyDown(Keyboard.KEY_F6) == true
+    local f7 = isKeyDown(Keyboard.KEY_F7) == true
+    local load, cycle, base = f5 and not s.dev5, f6 and not s.dev6, f7 and not s.dev7
+    s.dev5, s.dev6, s.dev7 = f5, f6, f7
+    if not (load or cycle or base) or s.walkLeaving or s.watching or s.inspecting or (s.story and s.story.open)
+        or not knoxWinterFocused() or UIManager.isModalVisible() or (KnoxSettings and KnoxSettings.instance)
+        or (not s.walking and not s:walkFree()) then return end
+    if load then knoxWinterReload() return end
+    local v = tonumber(T.settings["bar.light"]) or 6
+    if v < 0 or v > 6 or math.floor(v) ~= v then v = 6 end
+    if v == 0 then v = s.lastStudy or 6
+    elseif base then s.lastStudy, v = v, 0
+    else v = v % 6 + 1 end
+    T.settings["bar.light"] = tostring(v)
+    knoxWinterSet(T.settings)
+end
+
 --- The menu's view as it is now; true while the walk has the camera (then knoxBarWalkView has it).
 function B:updateWalk(ex, ey, ez, tx, ty, tz)
-    if not WALK_ON then return false end
+    if KnoxHot and knoxWinterReload and knoxWinterSet and knoxWinterFocused then devKeys(self) end
+    -- Author, 16 Dec. Record edges even under a panel, so closing it cannot
+    -- switch the light or start a walk with a key that was already held.
+    local g = Keyboard.KEY_G and isKeyDown(Keyboard.KEY_G) == true
+    if g and not self.watching and not self.garlandKey and not self.walkLeaving and not (self.story and self.story.open)
+        and (not knoxWinterFocused or knoxWinterFocused()) and not UIManager.isModalVisible()
+        and (self.walking and not (KnoxSettings and KnoxSettings.instance) or self:walkFree()) then
+        self:flipGarland()
+    end
+    self.garlandKey = g
     if not self.walking then
+        if not KnoxHot then return false end
         local down = isKeyDown(Keyboard.KEY_W) == true or isKeyDown(Keyboard.KEY_A) == true
             or isKeyDown(Keyboard.KEY_S) == true or isKeyDown(Keyboard.KEY_D) == true
         local press = down and not self.walkKeyWas
         self.walkKeyWas = down
-        if not press or not self:walkFree() then return false end
+        if not press or not self:walkFree() or (knoxWinterFocused and not knoxWinterFocused()) then return false end
         walkLoad()
         knoxBarWalkStart(ex, ey, ez, tx, ty, tz)
         self.walking = true
         self.walkHidWas = KnoxMenuScene.uiHidden
         KnoxMenuScene.uiHidden = true
     end
+    -- Also release an existing dialogue if DEV disables it mid-walk.
+    if not KnoxBarStories.walkEnabled then
+        self.story = nil
+    elseif not self.story then
+        KnoxBarStories.enter(self)
+    end
     local esc = isKeyDown(Keyboard.KEY_ESCAPE) == true
-    if esc and not self.walkEscWas then knoxBarWalkLeave() end
+    if esc and not self.watching and not self.walkEscWas then
+        if self.story and self.story.open then
+            KnoxBarStories.close(self)
+        else
+            self.walkLeaving = true
+            knoxBarWalkLeave()
+        end
+    end
     self.walkEscWas = esc
-    self:walkTuneKeys()
-    if knoxBarWalkStep(self.scene.javaObject, self.cfg.fov, ex, ey, ez, tx, ty, tz, not T.animOn("anim.bar")) then
+    local paused = self.watching or self.story and self.story.open or false
+    if not paused then self:walkTuneKeys() end
+    if knoxBarWalkStep(self.scene.javaObject, self.cfg.fov, ex, ey, ez, tx, ty, tz, not T.animOn("anim.bar"), paused) then
         self.viewFov = knoxBarWalkView(9)
         return true
     end
@@ -971,8 +1115,80 @@ function B:updateWalk(ex, ey, ez, tx, ty, tz)
     return false
 end
 
+-- 13 Dec, author. The plush takes the view after the ordinary sway, before the
+-- heroes and the room draw. Keep the hidden-by-H flag independent of the grip.
+local function plushKeys()
+    local k = Keyboard
+    return (isKeyDown(k.KEY_RIGHT) and 1 or 0) + (isKeyDown(k.KEY_LEFT) and 2 or 0)
+        + (isKeyDown(k.KEY_DOWN) and 4 or 0) + (isKeyDown(k.KEY_UP) and 8 or 0)
+        + (isKeyDown(k.KEY_Q) and 16 or 0) + (isKeyDown(k.KEY_E) and 32 or 0)
+        + ((isKeyDown(k.KEY_ESCAPE) or isKeyDown(k.KEY_RETURN)) and 64 or 0)
+        + (isKeyDown(k.KEY_R) and 128 or 0)
+end
+
+-- 18 Dec, author. Pause the walk before it consumes Esc or a mouse delta.
+-- uiAway hides the ordinary menu without changing the state selected by H.
+local function watchInput(self, t, dt)
+    if not knoxWinterWatch or not self.frameLoaded then return end
+    local down = isKeyDown(Keyboard.KEY_T) == true
+    local esc = isKeyDown(Keyboard.KEY_ESCAPE) == true
+    local press, cancel = down and not self.watchKey, esc and not self.watchEsc
+    self.watchKey, self.watchEsc = down, esc
+    local busy, command = self.watching, 0
+    if busy and (cancel or (isMouseButtonDown(1) and not self.wasRDown)) then
+        self.walkEscWas = true
+        command = -1
+    elseif press and not esc and not self.walkLeaving and not self.inspecting and not self.newsHold
+        and not KnoxMenuScene.swipe and not UIManager.isModalVisible() and not (KnoxSettings and KnoxSettings.instance)
+        and not (self.story and self.story.open) and (busy or self.walking or self:walkFree()) then
+        command = 1
+    end
+    local click = busy and isMouseButtonDown(0) and not self.wasDown
+    local mode = knoxWinterWatch(command, click == true, dt, self.watchMinute or -1)
+    self.watching = mode >= 0
+    if self.watching then
+        self.uiAway, self.uiAwayAt = true, self.frames
+        if mode ~= (tonumber(T.settings["bar.watch"]) or 0) then
+            T.settings["bar.watch"] = tostring(mode)
+            knoxWinterSet(T.settings)
+            T.saveSettings()
+        end
+    elseif busy then
+        self.uiAway = false
+        if self.eyes then self.eyes.stillSince = t end
+    end
+end
+
+function B:updateCamera(t, dt)
+    watchInput(self, t, dt)
+    KnoxMenuScene.updateCamera(self, t, dt)
+    self.plushHover = false
+    if self.watching or not knoxBarInspect or not self.frameLoaded or not self.scene or not self.scene.javaObject then return end
+    local busy = self.inspecting
+    if not busy and (self.frames <= 3 or self.swipeIn or self.uiAway or self.newsHold or not self.revealAt
+        or (self.eyes and self.eyes.busy) or not self:campShown() or self:menuTaken(true) or not self:menuIdle()) then return end
+    local clicked = isMouseButtonDown(0) and not self.wasDown
+    local state = knoxBarInspect(self.scene.javaObject, getMouseX(), getMouseY(), clicked == true, busy and plushKeys() or 0, dt)
+    self.plushHover = state == 1
+    self.inspecting = state == 2
+    if self.inspecting then
+        self.uiAway, self.uiAwayAt = true, self.frames
+    elseif busy then
+        self.uiAway = false
+        if self.eyes then self.eyes.stillSince = t end
+    end
+end
+
+function B:menuIdle()
+    return not self.watching and not self.plushHover and not self.inspecting and KnoxMenuScene.menuIdle(self)
+end
+
 function B:updateEyes(t)
     local c = self.eyes
+    if self.watching or self.inspecting then
+        if c then c.stillSince = t end
+        return
+    end
     if not c then return end
     -- (down until it's known again below: a call here failing every frame must not keep the menu away)
     self.uiAway = false
@@ -1034,7 +1250,12 @@ end
 --- way; his head bows and turns from there, the eye going round his neck.
 function B:viewOffset(ex, ey, ez, tx, ty, tz, dt)
     if self:updateWalk(ex, ey, ez, tx, ty, tz) then
-        return knoxBarWalkView(0), knoxBarWalkView(1), knoxBarWalkView(2), knoxBarWalkView(3), knoxBarWalkView(4), knoxBarWalkView(5)
+        ex, ey, ez = knoxBarWalkView(0), knoxBarWalkView(1), knoxBarWalkView(2)
+        tx, ty, tz = knoxBarWalkView(3), knoxBarWalkView(4), knoxBarWalkView(5)
+        if self.story and not self.watching and not self.walkLeaving and not self.walkEscWas then
+            KnoxBarStories.update(self, ex, ey, ez, tx, ty, tz)
+        end
+        return ex, ey, ez, tx, ty, tz
     end
     local c = self.eyes
     if not (c and c.busy) then return ex, ey, ez, tx, ty, tz end
@@ -1051,6 +1272,7 @@ function B:viewOffset(ex, ey, ez, tx, ty, tz, dt)
     c.faceNow = math.deg(face)
     c.yaw = self:yawOf(c.faceNow)
     c.s = c.busy and 1 or 0.001
+    if not c.busy then c.y = EYES_WAIT_Y end
     self:place(c)
     self:lightCharacter(c, 1)
     if not c.busy or not T.animOn("anim.bar") then return ex, ey, ez, tx, ty, tz end
@@ -1067,6 +1289,9 @@ function B:updateHeroes()
     self:updateDead()
     self:updateEyes(self.clock)
     local j = self.scene.javaObject
+    -- Author, 21 Dec. Reserve -1 for the viewer's wrist during the bite inspection.
+    local arm = self.eyes
+    if arm and arm.busy then knoxBarHero(j, arm.id, -1, arm.x, arm.y, arm.z, arm.faceNow or 0, false) end
     for slot = 1, #SEATS do
         local c = self.heroAt and self.heroAt[slot]
         if c and c.shownAt then
@@ -1103,7 +1328,7 @@ function B:updateSounds(t)
 end
 
 -- The radio's card comes up over the broken radio (kb_radio: what is left of its case stands to
--- the right of its place, the smashed half and the speaker torn out to the left).
+-- the right of its place, the smashed half to the left).
 local RADIO_X, RADIO_Y, RADIO_Z = -2.315 * U, 1.1 * U, 0.82 * U
 local METRE_UP = 0.3 * U
 function B:radioRect()
@@ -1142,7 +1367,7 @@ function B:switchRect()
 end
 
 --- The mouse on the switch, and a click on it? (KnoxMenuScene's clicks, a hero's are after it.)
-function B:pressSwitch(clicked)
+function B:pressSwitch(clicked, right)
     local was = self.switchHover
     self.switchHover = false
     if self.mode ~= "idle" or self.frames <= 3 or self.tuning or self.uiAway or not self.revealAt or not self:campShown()
@@ -1152,16 +1377,49 @@ function B:pressSwitch(clicked)
     end
     self.switchHover = T.inRect(getMouseX(), getMouseY(), self:switchRect())
     if self.switchHover ~= (was or false) and knoxBarSwitchLit then knoxBarSwitchLit(self.switchHover) end
-    if not self.switchHover or not clicked then return false end
-    garlandOn = not B.garlandSaved()
-    if knoxBarGarland then knoxBarGarland(garlandOn, false) end
+    if not self.switchHover or not (clicked or right) then return false end
+    if right then self:flipGarland(not B.garlandSaved()) else self:flipGarland() end
+    return true
+end
+
+function B:flipGarland(wanted)
+    local on = B.garlandSaved()
+    -- As in the approved viewer, one press brings back a dark circuit,
+    -- even if the switch was already on. An explicit Off stays off.
+    local reset = wanted ~= false and knoxWinterSet and T.settings and tonumber(T.settings["bar.wire"]) == 0
+        and (tonumber(T.settings["bar.light"]) or 6) >= 5 and T.settings["bar.enabled"] ~= "0"
+    if reset and knoxWinterState then
+        local phase = knoxWinterState(0)
+        reset = phase ~= 3 and phase ~= 4
+    end
+    if not reset and on == wanted then return end
+    -- Short presses cycle from steady through solid colours to off.
+    -- Explicit power commands (right click and settings) retain the program.
+    if wanted == nil and not reset then
+        local last = lastProgram()
+        if last < 0 then
+            wanted = not on
+        elseif not on then
+            garlandProgram, wanted = 0, true
+        elseif garlandProgram < last then
+            garlandProgram, wanted = math.max(5, garlandProgram + 1), true
+        else
+            wanted = false
+        end
+    end
+    garlandOn = reset or wanted
+    if reset then
+        T.settings["bar.wire"] = "100"
+        knoxWinterSet(T.settings)
+        T.saveSettings()
+    end
+    applyGarland(false)
     getSoundManager():playUISound("KnoxGarlandSwitch")
     local w = KnoxStorage.writer(GARLAND_FILE)
     if w then
-        w:write(garlandOn and "on" or "off")
+        w:write((garlandOn and "on" or "off") .. "\n" .. tostring(garlandProgram))
         w:close()
     end
-    return true
 end
 
 -- The journal for a new game on the counter (kb_journal): its own small place
@@ -1228,11 +1486,18 @@ end
 -- for - QA, 2026-11-01.)
 local POINTED = {0.55, 0.72, 0.85}
 local POINTED_ALPHA = 0.16
+-- Centre of the seated plush over the counter (author, 2026-12-13).
+-- Its silhouette alone takes the click. The light follows the camera.
+local PLUSH_X, PLUSH_Y, PLUSH_Z = -2.501 * U, 1.25 * U + 0.002, 0.987 * U
 
 function B:drawPointed(el)
     local cx, cy, size
     local h = self.hover
-    if h and h.empty then
+    if self.plushHover then
+        cx, cy = self:toScreen(PLUSH_X, PLUSH_Y, PLUSH_Z)
+        local _, top = self:toScreen(PLUSH_X, PLUSH_Y + METRE_UP * 0.5, PLUSH_Z)
+        size = math.abs(cy - top) * 3.6
+    elseif h and h.empty then
         local r = self:journalRect()
         cx, cy, size = r[1] + r[3] / 2, r[2] + r[4] / 2, r[3] * 2.7
     elseif h and h.sheet then
@@ -1313,7 +1578,7 @@ function B:drawBackdrop()
     self:updateHeroes()
     self:updatePhotos()
     knoxBarQuality(T.switch("barHigh"))
-    knoxBarBegin()
+    knoxBarBegin(self.scene.javaObject, self.walking == true, KnoxMenuScene.swipe ~= nil)
 end
 
 --- The frame's big targets are not kept through the save's loading (QA, 2026-10-31: ~600 MB
@@ -1341,6 +1606,7 @@ function B:focusPoint()
     local eyes = self.eyes
     if eyes and eyes.busy and T.animOn("anim.bar") then return "arm" end
     if self.mode ~= "idle" or self.ctxMenu or self.tuning then return nil end
+    if self.plushHover then return PLUSH_X, PLUSH_Y, PLUSH_Z end
     local c = self.hover
     if c and c.empty then return JOURNAL_X, JOURNAL_Y, JOURNAL_Z end
     if c and c.sheet then return c.wx * U, c.wy * U, c.wz * U end
@@ -1409,7 +1675,8 @@ function B:drawFx(el)
         -- (a long way back to the menu's place: through the dark, not through the counter)
         local dark = knoxBarWalkDark()
         if dark > 0 then el:drawRect(0, 0, el.width, el.height, dark, 0, 0, 0) end
-        if self.walkPlate and self.clock < self.walkPlateUntil then
+        if self.story and not self.watching and not self.walkLeaving then KnoxBarStories.draw(self, el) end
+        if not self.watching and self.walkPlate and self.clock < self.walkPlateUntil then
             walkPlateR[1], walkPlateR[2] = math.floor((el.width - walkPlateR[3]) / 2), math.floor(el.height * 0.08)
             walkPlateOpts.fill, walkPlateOpts.edge = T.color.screen, T.color.tileEdge
             T.plate(el, walkPlateR, self.walkPlate, walkPlateOpts)

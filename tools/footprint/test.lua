@@ -457,6 +457,7 @@ do
         if not e.reserved and not e.ghost then t2 = e end
     end
     check("merge: the stack stays put while the rest is on its way", t2 and t2.x == 2 and t2.y == 1, t2 and (t2.x .. "," .. t2.y) or "gone")
+    check("merge: room stays reserved after rebuilding", t2 and G.mergeRoom(tile, t2) == 0)
     -- they arrive: in the bag now, with the stack's id, the action over
     ISTimedActionQueue.queues[naked].queue = {}
     for _, it in ipairs(part) do bag.inv:add(it) end
@@ -551,6 +552,49 @@ do
     ISTimedActionQueue.queues[naked].queue = {}
     check("moves: over at once when the queue empties", G.pendingOf(moving[5]) == nil and G.pendingOf(lone) == nil)
     check("moves: none left", #G.pendingList() == 0, #G.pendingList())
+    -- Old moves must not keep an item or number the next single move (audit, 2026-12-13).
+    check("moves: a finished item has left the index", not G.inList(moving[7], fourth))
+    clock = clock + 1
+    local q = ISTimedActionQueue.queues[naked].queue
+    G.track(naked, {lone}, nil, nil, function() q[1] = other end)
+    local single = G.pending[lone]
+    check("moves: no number after the last group finished", G.orderOf(single) == nil)
+    G.track(naked, {moving[1]}, nil, nil, function() q[2] = {maxTime = 2} end)
+    check("moves: another move in the same millisecond", G.orderOf(single) == 1 and G.orderOf(G.pending[moving[1]]) == 2)
+    q[2] = nil
+    check("moves: keep the original first turn", G.pendingOf(moving[1]) == nil and G.orderOf(single) == 1)
+    q[1] = nil
+    check("moves: group removed", #G.pendingList() == 0)
+    -- Removing the player's whole queue can leave the last lookup holding every item.
+    for i = 1, 2 do
+        local v, qs = {}, {}
+        ISTimedActionQueue.queues[naked] = {queue = qs}
+        G.track(naked, {v}, nil, nil, function()
+            qs[1] = {item = v, maxTime = 3, queueList = {{items = {v}}}}
+        end)
+        check("moves: active item reachable", #G.pendingList() == 1 and luaHolds(G, v))
+        ISTimedActionQueue.queues[naked] = nil
+        if i == 1 then
+            check("moves: removed queue, panel open", #G.pendingList() == 0 and not luaHolds(G, v))
+        else
+            check("moves: removed queue, panel closed", not G.pendingOf(v) and not luaHolds(G, v))
+        end
+    end
+    ISTimedActionQueue.queues[naked] = {queue = q}
+    local key = G.containerKey(from)
+    local goal = {kind = "grid", key = "p", container = naked.inv}
+    G.writePending({items = {lone}}, "p", 0, 0, 0)
+    G.track(naked, {lone}, nil, goal, function() end)
+    check("moves: a rejected transfer has no target on the next action", lone.md.knoxP == nil)
+    G.writePending({items = {lone}}, key, 0, 0, 0)
+    G.track(naked, {lone}, nil, {kind = "grid", key = key, container = from}, function() end)
+    check("moves: an immediate transfer keeps its destination", lone.md.knoxP and lone.md.knoxP.k == key)
+    local old, new = {container = from}, {container = from}
+    G.liveGrids[from] = new
+    G.releaseView(old)
+    check("views: closing an old window keeps the newer view", G.liveGrids[from] == new)
+    G.releaseView(new)
+    check("views: closing the last window releases the container", G.liveGrids[from] == nil)
     G.pending = {}
     ISTimedActionQueue = nil
 end

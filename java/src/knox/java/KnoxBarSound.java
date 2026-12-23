@@ -70,6 +70,12 @@ final class KnoxBarSound {
     private KnoxBarSound() {
     }
 
+    static void forgetMixer() {
+        world = trackHeard = 0L;
+        worldParams = worldTried = false;
+        over();
+    }
+
     /** Every frame while the bar is up: the frame tells the gust, the door and its slams. */
     static void tick(KnoxBarFrame frame) {
         // a new track: the needle goes somewhere else on the dial (the author, 2026-11-01)

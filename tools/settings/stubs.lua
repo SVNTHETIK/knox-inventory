@@ -73,6 +73,10 @@ function ISPanel:new(x, y, w, h)
     local o = {x = x, y = y, w = w, h = h, javaObject = {}, mx = 0, my = 0, stencils = 0}
     setmetatable(o, self)
     self.__index = self
+    function o.javaObject:getAbsoluteX() return o:getAbsoluteX() end
+    function o.javaObject:getAbsoluteY() return o:getAbsoluteY() end
+    function o.javaObject:getXScroll() return o:getXScroll() end
+    function o.javaObject:getYScroll() return o:getYScroll() end
     return o
 end
 function ISPanel:initialise() end

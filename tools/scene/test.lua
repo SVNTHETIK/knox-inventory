@@ -25,8 +25,79 @@ local function bar(author)
 end
 local function hurries() return CALLS.hurry or 0 end
 
+-- 23 Dec. Temporary Santa clothes are per save and menu visit. Red (false)
+-- must survive a delayed XML reload and cannot leak into the camp.
+do
+    local roll, ready = ZombRand, knoxMenuSantaReady
+    ZombRand = function(a,b) if a == 2 and not b then return 0 end return roll(a,b) end
+    knoxMenuSantaReady = function() return false end
+    setSaves(THREE)
+    startMenu("bar")
+    seconds(1)
+    local first = KnoxMenuScene.barColours
+    CALLS.santa = {}
+    ZombRand, knoxMenuSantaReady = roll, ready
+    seconds(4)
+    for i, save in ipairs(THREE) do
+        local look = CALLS.santa["kb_hero" .. i]
+        ok("late XML keeps the red suit " .. i, look and look.rel == save.rel and look.green == false)
+    end
+    local nextBar = bar(false)
+    ok("fresh colour selection on re-entry", KnoxMenuScene.barColours ~= first)
+    for i, save in ipairs(THREE) do
+        ok("green suit selected " .. i, nextBar.heroAt[i].santaGreen == true)
+    end
+    CALLS.santa = nil
+    startMenu("camp")
+    seconds(4)
+    ok("camp keeps saved clothes", CALLS.santa == nil)
+end
+
+-- Resting over an element still counts as idle. H is independent.
+do
+    local prev, choice, hoverAlpha = knoxMenuUiAlpha, KnoxTheme.choice, KnoxTheme.menuHoverAlpha
+    local last = 1
+    knoxMenuUiAlpha = function(a) last = a end
+    KnoxTheme.menuHoverAlpha = function() return 1 end
+    for _, place in ipairs({"camp","bar"}) do
+        for _, mode in ipairs({"show","hover","hide"}) do
+            KnoxTheme.choice = function() return mode end
+            startMenu(place)
+            seconds(2)
+            local sc = KnoxMenuScene.instance
+            MX, MY = 35, 930
+            seconds(5.5)
+            ok("idle transition " .. place .. mode, last > 0 and last < 1, last)
+            seconds(1)
+            ok("idle leaves input " .. place .. mode, last == 0 and not sc.uiOff and not KnoxMenuScene.uiHidden, last)
+            if place == "camp" then MX = 36 else fire("OnKeyStartPressed", 42) end
+            seconds(.32)
+            ok("wake " .. place .. mode, last == 1, last)
+            KnoxMenuNewsReader = {instance = {}}
+            seconds(7)
+            ok("reader stays " .. place .. mode, last == 1, last)
+            KnoxMenuNewsReader = nil
+        end
+    end
+    knoxMenuUiAlpha, KnoxTheme.choice, KnoxTheme.menuHoverAlpha = prev, choice, hoverAlpha
+end
+
+-- Applying game settings must invalidate the cache even when Knox's choice is unchanged.
+MainOptions = {apply = function(self, closeAfter) self.called = (self.called or 0) + 1; return closeAfter end}
+local function applied(scene)
+    scene.wmOpacity, scene.wmOff = 0, true
+    ok("Apply keeps options open", MainOptions:apply(false) == false)
+    ok("Apply invalidates both watermark paths", scene.wmOpacity == nil and scene.wmOff == nil)
+    scene.wmOpacity = .4
+    ok("Accept keeps return value", MainOptions:apply(true) == true)
+    ok("Accept invalidates hover", scene.wmOpacity == nil and MainOptions.called == 2)
+end
+
 -- B: the author's PC alone (the author, 2026-11-04)
 s = bar(false)
+applied(s)
+-- Author, 2026-12-21. The miniature must not write a depth sample on the ceiling.
+ok("idle narrator outside the scene", s.eyes.y < -100)
 n = BITE_STARTS
 tap("KEY_B")
 ok("no file of the author's: B does nothing", BITE_STARTS == n and not s.eyes.busy)
@@ -45,6 +116,13 @@ seconds(1)
 ok("over: the menu back", s.uiOff == false and s.uiAway == false and MainScreen.instance.visible == true)
 ok("over: nothing dimmed", s.menuK == 1, s.menuK)
 
+ok("after inspection the narrator is offstage again", s.eyes.y < -100)
+tap("KEY_B")
+seconds(0.7)
+ok("second inspection brings the narrator back", s.eyes.busy and math.abs(s.eyes.y) < 10)
+BITE = false
+seconds(1)
+ok("second inspection ended cleanly", not s.eyes.busy and s.eyes.y < -100 and not s.uiOff)
 -- no hints, and a click only cuts it short
 s = bar(true)
 local h1 = s.heroAt[1]
@@ -103,6 +181,50 @@ ok("in the look: no radio's card", s.radioHover == false and radio.up == false)
 BITE = false
 frame(3)
 ok("over: the radio's card back", s.radioHover == true and radio.up == true)
+-- Bar only, 13 Dec. Substitute a hit on the radio silhouette. The camera, menu
+-- gating and clicks are the real ones. Geometry and skinning run in Java.
+do
+    local old, inHand, starts, lastKeys = knoxBarInspect, false, 0, 0
+    knoxBarInspect = function(scene, x, y, start, keys, dt)
+        lastKeys = keys
+        if start then starts, inHand = starts + 1, true end
+        if keys == 64 then inHand = false end
+        return inHand and 2 or 1
+    end
+    MOUSE_FREE = false
+    clickAt(MX, MY)
+    MOUSE_FREE = true
+    ok("plush: no click through the menu", starts == 0)
+    frame(2)
+    ok("plush: blocks the radio behind it", s.plushHover and not s.radioHover and not radio.up)
+    clickAt(MX, MY)
+    seconds(1)
+    ok("plush: one pickup, away without H", starts == 1 and s.inspecting and s.uiOff and not KnoxMenuScene.uiHidden)
+    tap("KEY_TAB")
+    tap("KEY_H")
+    tap("KEY_B")
+    tap("KEY_W")
+    ok("plush: cannot begin a walk with the toy in hand", not s.walking)
+    ok("plush: keeps camera", s.inspecting and not s.switchK and not s.eyes.busy and not KnoxMenuScene.uiHidden)
+    KEYS.KEY_Q, KEYS.KEY_LEFT = true, true
+    frame()
+    ok("plush: combined rotation", lastKeys == 18)
+    KEYS.KEY_Q, KEYS.KEY_LEFT = nil, nil
+    tap("KEY_ESCAPE")
+    seconds(1)
+    ok("plush: Esc restores the menu", not s.inspecting and not s.uiOff and not s.uiAway and s.menuK == 1)
+    tap("KEY_H")
+    seconds(1)
+    clickAt(MX, MY)
+    ok("plush: available with H", starts == 2 and s.inspecting)
+    tap("KEY_RETURN")
+    seconds(1)
+    ok("plush: Enter preserves H", not s.inspecting and s.uiOff and KnoxMenuScene.uiHidden)
+    knoxBarInspect = old
+    tap("KEY_H")
+    seconds(1)
+    ok("plush: ordinary radio again", s.radioHover and radio.up)
+end
 KnoxRadioCard = nil
 
 -- the garland's switch
@@ -122,6 +244,28 @@ ok("in the look: the switch not lit", s.switchHover == false and lit[#lit] == fa
 BITE = false
 seconds(1)
 ok("over: the switch lit again", s.switchHover == true and lit[#lit] == true)
+do
+    local prevSet, prevVersion, prevPower = knoxWinterSet, knoxJavaVersion, knoxBarGarland
+    local old = s.garlandSaved()
+    local mode, powered
+    knoxJavaVersion = function() return "220" end
+    knoxWinterSet = function(prefs) mode = prefs.garlandProgram end
+    knoxBarGarland = function(on) powered = on end
+    s:flipGarland(false)
+    for _, i in ipairs({0, 5, 6, 7, 8, 9, 10}) do
+        ok("garland switch advances " .. i, s:pressSwitch(true, false) and powered and mode == i)
+        s:pressSwitch(false, true)
+        ok("garland quick off " .. i, powered == false)
+        s:pressSwitch(false, true)
+        ok("garland resumes " .. i, powered and mode == i)
+    end
+    s:pressSwitch(true, false)
+    ok("garland off after final program", not powered)
+    s:pressSwitch(true, false)
+    ok("garland cycle restarts steady", powered and mode == 0)
+    s:flipGarland(old)
+    knoxWinterSet, knoxJavaVersion, knoxBarGarland = prevSet, prevVersion, prevPower
+end
 knoxBarSwitchLit = lit0
 
 -- a keepsake on the floor
@@ -404,21 +548,158 @@ ok("game's start: no scene left", scenes() == 0, scenes())
 ok("game's start: no skin of the menu", SKIN == nil, SKIN)
 
 
--- the walk is parked: no key starts it (the author, 2026-11-04) --------------------------------
+-- 13 Dec, author. WalkTest covers the body and camera. Here the real menu lends them the view.
 setSaves(THREE)
 startMenu("bar")
 seconds(3)
 s = KnoxMenuScene.instance
-local walked = 0
-for _, name in ipairs({"knoxBarWalkStart", "knoxBarWalkStep", "knoxBarWalkLeave", "knoxBarWalkView", "knoxBarWalkDark", "knoxBarWalkTunes", "knoxBarWalkTune"}) do
-    _G[name] = function() walked = walked + 1 end
+do
+    local starts, stops, leaving = 0, 0, false
+    knoxBarWalkStart = function() starts, leaving = starts + 1, false end
+    local locked, view = false, {-1.75,1.65,-1.23,-1.75,1.3,0.61}
+    knoxBarWalkStep = function(obj,fov,x,y,z,tx,ty,tz,still,paused) locked=paused return not leaving end
+    knoxBarWalkLeave = function() leaving = true end
+    knoxBarWalkStop = function() stops = stops + 1 end
+    knoxBarWalkView = function(i) return i == 9 and 60 or view[i+1]/1.22 end
+    knoxBarWalkDark = function() return 0 end
+    KEYS.KEY_LCONTROL = true
+    tap("KEY_W")
+    KEYS.KEY_LCONTROL = nil
+    KnoxMenuNewsReader = {instance = {}}
+    tap("KEY_A")
+    KnoxMenuNewsReader = nil
+    ok("walk: blocked by a modifier or news", starts == 0)
+    -- 18 Dec, author. The real pose is tested separately in WinterTest.
+    local raised, presses = false, 0
+    knoxWinterWatch = function(command, light, dt, minute)
+        if command == 1 then raised, presses = not raised, presses + 1 end
+        if command == -1 then raised = false end
+        return raised and 0 or -1
+    end
+    KnoxSettings = {instance = {}}
+    tap("KEY_T")
+    KnoxSettings = nil
+    ok("watch: no input through settings", presses == 0)
+    tap("KEY_T", 7)
+    seconds(1)
+    tap("KEY_TAB")
+    tap("KEY_W")
+    tap("KEY_H")
+    tap("KEY_B")
+    ok("watch: owns menu input", presses == 1 and s.watching and s.uiOff and not s.switchK
+        and not s.walking and not s.eyes.busy and not KnoxMenuScene.uiHidden)
+    tap("KEY_T")
+    seconds(1)
+    ok("watch: returns menu", presses == 2 and not s.watching and not s.uiOff and not s.uiAway)
+    tap("KEY_T")
+    BUTTONS[1] = true
+    frame(3)
+    BUTTONS[1] = nil
+    seconds(1)
+    ok("watch: RMB dismisses without reopening", not s.watching and not s.uiOff and not s.ctxMenu)
+    local garland = s.garlandSaved()
+    local roomStarts, roomTime = CALLS.barStart, s.clock
+    SCREEN_W, SCREEN_H = 2560, 1440
+    fire("OnResolutionChange")
+    ok("resize in place: keep same cast, weather and room", KnoxMenuScene.instance == s
+        and s.clock == roomTime and CALLS.barStart == roomStarts and s.width == 2560
+        and s.scene.width == 2560 and s.fx.height == 1440)
+    SCREEN_W, SCREEN_H = nil, nil
+    fire("OnResolutionChange")
+    local u, h = KnoxTheme.settings, KnoxHot
+    local refresh, applied = 0, nil
+    KnoxTheme.settings = {}
+    knoxWinterSet = function(prefs) applied = prefs["bar.light"] end
+    knoxWinterReload = function() refresh = refresh + 1 end
+    tap("KEY_F6")
+    ok("viewer shortcuts off outside DEV", not applied)
+    KnoxHot = {}
+    tap("KEY_F5", 6)
+    tap("KEY_F6", 6)
+    ok("viewer reload and cycle once", refresh == 1 and applied == "1")
+    tap("KEY_F7")
+    ok("viewer original", applied == "0")
+    tap("KEY_F7")
+    ok("viewer return to study", applied == "1")
+    KnoxSettings = {instance = {}}
+    tap("KEY_F6")
+    KnoxSettings = nil
+    ok("viewer ignores panel input", applied == "1")
+    local saved = KnoxTheme.saveSettings
+    KnoxTheme.saveSettings = function() end
+    KnoxTheme.settings["bar.light"] = "6"
+    s:flipGarland(true)
+    KnoxTheme.settings["bar.wire"] = "0"
+    tap("KEY_G")
+    ok("G restores zero brightness in one press", s.garlandSaved() and KnoxTheme.settings["bar.wire"] == "100")
+    KnoxTheme.settings["bar.wire"] = "0"
+    s:flipGarland(false)
+    ok("explicit off keeps brightness", not s.garlandSaved() and KnoxTheme.settings["bar.wire"] == "0")
+    s:flipGarland(true)
+    ok("explicit on lights a dark wire", s.garlandSaved() and KnoxTheme.settings["bar.wire"] == "100")
+    s:flipGarland(garland)
+    KnoxTheme.saveSettings = saved
+    knoxWinterSet, knoxWinterReload, KnoxTheme.settings, KnoxHot = nil, nil, u, h
+    KnoxHot = nil
+    tap("KEY_W")
+    ok("public bar keeps the menu camera", starts == 0 and not s.walking)
+    KnoxHot = {}
+    FOCUSED = false
+    tap("KEY_D")
+    tap("KEY_G")
+    FOCUSED = true
+    ok("walk: ignores input while unfocused", starts == 0 and s.garlandSaved() == garland)
+    KnoxSettings = {instance = {}}
+    KEYS.KEY_G, KEYS.KEY_W = true, true
+    frame(2)
+    KnoxSettings = nil
+    frame(2)
+    ok("walk: closing settings doesn't re-use a held key", starts == 0 and s.garlandSaved() == garland)
+    KEYS.KEY_G, KEYS.KEY_W = nil, nil
+    frame(2)
+    tap("KEY_G", 6)
+    ok("walk: G once per press", s.garlandSaved() ~= garland)
+    tap("KEY_G")
+    for i, key in ipairs({"KEY_W", "KEY_A", "KEY_S", "KEY_D"}) do
+        if i == 3 then tap("KEY_H") seconds(1) end
+        tap(key)
+        tap("KEY_TAB")
+        tap("KEY_H")
+        tap("KEY_B")
+        ok("walk: " .. key .. " takes the view once", starts == i and s.walking and s.viewFov == 60
+            and KnoxMenuScene.uiHidden and not s.switchK and not s.eyes.busy)
+        if i == 1 then
+            tap("KEY_T")
+            tap("KEY_E")
+            ok("watch: walk on hold", locked and s.watching and not (s.story and s.story.open))
+            tap("KEY_ESCAPE")
+            ok("watch: Esc leaves walk intact", not s.watching and s.walking and not locked and not leaving)
+            knoxWinterWatch = nil
+        end
+        if i == 1 and KnoxBarStories.walkEnabled then
+            tap("KEY_E")
+            ok("walk: a conversation stops the camera", s.story.open and s.story.target==1 and locked)
+            tap("KEY_ESCAPE")
+            ok("walk: first Escape gives back the walk", s.walking and not s.story.open and not leaving and not locked)
+        elseif not KnoxBarStories.walkEnabled then
+            if i == 2 then view = {1.95,1.65,-6.8,2.4,1.85,-7.9} end -- garland
+            if i == 3 then view = {-1.52,1.65,3.03,-1.52,1.18,4.03} end -- lamp
+            if i == 4 then view = {-3.3,1.65,-6.93,-3.3,2.08,-7.93} end -- album
+            local lights, wick = s.garlandSaved(), s.wickLow
+            tap("KEY_G", 5)
+            ok("walk: G works without E or dialogue " .. key, s.garlandSaved() ~= lights)
+            tap("KEY_G")
+            tap("KEY_E")
+            ok("walk: no prompt or pause " .. key, not s.story and s.walking and locked == false)
+            ok("walk: scenery unchanged " .. key, lights == s.garlandSaved() and wick == s.wickLow)
+        end
+        tap("KEY_ESCAPE")
+        seconds(1)
+        ok("walk: Esc restores the view and H", stops == i and not s.walking and s.viewFov == nil
+            and KnoxMenuScene.uiHidden == (i >= 3))
+    end
+    KnoxHot = h
 end
-for _, k in ipairs({"KEY_W", "KEY_A", "KEY_S", "KEY_D", "KEY_LBRACKET", "KEY_RBRACKET", "KEY_MINUS", "KEY_EQUALS", "KEY_ESCAPE"}) do tap(k) end
-seconds(1)
-ok("no key starts it", not s.walking)
-ok("none of its Java is called", walked == 0, walked)
-ok("the menu is not hidden by it", KnoxMenuScene.uiHidden == false)
-ok("the view stays", s.viewFov == nil)
 
 
 -- the overhaul's stage 2 ----------------------------------------------------------------------------
@@ -636,6 +917,16 @@ ANIM_ON = true
 -- later, the clothes, the save, death; nothing on the game's tick while none is waiting
 do
     local written = 0
+    local previousClock, originalWriter, lastMinute = getGameTime, KnoxStorage.writer, nil
+    getGameTime = function()
+        return {getHour = function() return 5 end, getMinutes = function() return 17 end}
+    end
+    KnoxStorage.writer = function(name, append)
+        if name == "knox_watch.txt" then
+            return {write = function(_, value) lastMinute = tonumber(value) end, close = function() end}
+        end
+        return originalWriter(name, append)
+    end
     if KnoxMenuBag then KnoxMenuBag.write = function() end end
     knoxMenuSnapshot = function() written = written + 1; return true end
     local hero = {isDead = function() return false end, getX = function() return 0 end, getY = function() return 0 end}
@@ -663,7 +954,10 @@ do
     fire("EveryTenMinutes")
     fire("OnTick")
     ok("hero: time alone writes nothing", written == 2, written)
+    ok("watch: no save on load or clothing update", lastMinute == nil)
     fire("OnSave")
+    ok("watch: exit minute", lastMinute == 317)
+    getGameTime, KnoxStorage.writer = previousClock, originalWriter
     ok("hero: written leaving the save", written == 3, written)
     fire("OnPlayerDeath", hero)
     ok("hero: written at death", written == 4, written)

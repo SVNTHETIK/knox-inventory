@@ -57,6 +57,7 @@ vec3 sway(vec3 p, inout vec3 n)
 out vec3 vNormal;
 out vec2 vUv;
 out vec4 vTint;
+out vec3 vClassicEye;
 
 void main()
 {
@@ -86,5 +87,14 @@ void main()
 	vNormal = uNormalMat * n;
 	vUv = aUv;
 	vTint = aTint;
+	// The two glass beads share an atlas patch. Check the local centres
+	// too, so another model with the same UVs never picks up a glint.
+	vClassicEye = vec3(0.);
+	if (abs(aUv.x*2048.-1490.) < 50. && abs(aUv.y*4096.-1878.) < 56.) {
+		vec3 centre = aPos.x < .041 ? vec3(.015886,.248149,.063356) : vec3(.066578,.235811,.052257);
+		vec3 d = aPos - centre;
+		if (dot(d,d) < .000081)
+			vClassicEye = uNormalMat * (d * vec3(.97,.90,1.18));
+	}
 	gl_Position = uViewProj * w;
 }

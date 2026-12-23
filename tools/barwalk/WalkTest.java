@@ -256,14 +256,14 @@ public class WalkTest {
     static int[] slice(File mod, List<String> names) throws Exception {
         String w = "C:/Program Files (x86)/Steam/steamapps/workshop/content/108600/";
         File[] roots = {new File(mod, "42"), new File(mod, "common"), new File("C:/Program Files (x86)/Steam/steamapps/common/ProjectZomboid"),
-            new File(w + "3810302175/mods/PZVoxelStudioViewpoint/common"), new File(w + "3820833348/mods/DGVWindows3D/42")};
+            new File(w + "3820833348/mods/DGVWindows3D/42")};
         Map<String, String> models = new HashMap<>();
         Pattern model = Pattern.compile("model (\\w+)\\s*\\{\\s*mesh = ([^,]+),");
         for (String[] l : new String[][] {{"42/media/knox/bar_models.txt", "KnoxMenuBar."}, {"42/media/knox/bar_vp.txt", "KnoxMenuBarVp."}}) {
             Matcher m = model.matcher(Files.readString(new File(mod, l[0]).toPath(), StandardCharsets.UTF_8));
             while (m.find()) {
                 String me = m.group(2).trim();
-                models.put(l[1] + m.group(1), me.startsWith("media/") ? me : "media/models_X/" + me + ".x");
+                models.put(l[1] + m.group(1), "media/models_X/" + me + ".x");
             }
         }
         String text = Files.readString(new File(mod, "42/media/lua/client/Knox/KnoxMenuSceneBar.lua").toPath(), StandardCharsets.UTF_8);
@@ -279,11 +279,12 @@ public class WalkTest {
         while (m.find()) {
             String id = m.group(1), r = m.group(3), mesh = models.get(m.group(2));
             // (the snow is walked on; the walls are the room's bounds; the floor and the ceiling aren't at this height)
-            if (mesh == null || id.contains("drift") || id.contains("floor") || id.contains("ceiling") || id.contains("rear") || id.contains("wall_")
+            if (mesh == null) throw new IllegalStateException("no mesh registered for " + id);
+            if (id.contains("drift") || id.contains("floor") || id.contains("ceiling") || id.contains("rear") || id.contains("wall_")
                 || id.equals("kb_trim") || id.contains("trash") || id.contains("garland") || id.contains("window") || id.equals("kb_boards")) continue;
             File f = find(roots, mesh);
-            if (f == null) continue;
-            KnoxBarMesh me = mesh.endsWith(".obj") ? KnoxBarMesh.readObj(f) : KnoxBarMesh.readX(f);
+            if (f == null) throw new IllegalStateException("missing mesh: " + mesh);
+            KnoxBarMesh me = KnoxBarMesh.readX(f);
             float s = num(r, "s", 1, fx, fz);
             Matrix4f mat = new Matrix4f().translate(num(r, "x", 0, fx, fz) * U, num(r, "y", 0, fx, fz) + num(r, "ym", 0, fx, fz) * U, num(r, "z", 0, fx, fz) * U)
                 .rotateXYZ((float) Math.toRadians(num(r, "rx", 0, fx, fz)), (float) Math.toRadians(num(r, "yaw", 0, fx, fz)), (float) Math.toRadians(num(r, "rz", 0, fx, fz)))

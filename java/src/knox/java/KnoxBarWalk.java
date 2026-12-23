@@ -33,17 +33,29 @@ public final class KnoxBarWalk {
     // The room's walls and what stands in it, as the models have them at the height of a body
     // (tools\barwalk checks them against the models). The back wall stops at the door's opening:
     // one can go up to the threshold, not out (the author, 2026-11-04).
-    public static final float X0 = -6f, X1 = 6f, Z0 = -8.35f, Z1 = 4.4f;
+    // At the threshold the eye is on top of a snowdrift. Allow for the lintel and the near plane.
+    public static final float X0 = -6f, X1 = 6f, Z0 = -8.10f, Z1 = 4.4f;
     // x, z, half along x, half along z, degrees
     public static final float[][] BOXES = {
         {-1.35f, -8.15f, 4.65f, 0.15f, 0f}, {5.08f, -8.15f, 0.92f, 0.15f, 0f},   // the back wall, either side of the door
-        {0.17f, 0.84f, 3.63f, 0.36f, 0f},                                      // the counter
-        {-4.09f, -1.12f, 0.76f, 0.85f, 101f},                                  // the cigarette machine
+        {0.17f, 0.88f, 3.63f, 0.40f, 0f},                                      // counter, including the cooler
+        // 13 Dec, author. Follow the setbacks either side of the door: the menu eye at
+        // (-3.4, 3.9) still has room to settle without a jump when the walk begins.
+        {-5.24f, 4.195f, .37f, .205f, 0f},                                     // pail and broom
+        {-3.86f, 4.305f, 1.01f, .095f, 0f},                                    // fuse box and store room
+        {-1.72f, 4.14f, .60f, .26f, 0f}, {0f, 4.225f, 1.12f, .175f, 0f},       // back bar and mirror
+        {2.26f, 4.14f, 1.14f, .26f, 0f}, {4.12f, 4.3f, .48f, .1f, 0f},         // sink and chalkboard
+        {5.025f, 4.125f, .645f, .275f, 0f},                                    // cases
+        {-5.79f, -4.75f, .21f, 1.20f, 0f}, {-5.88f, 1.49f, .12f, .95f, 0f},    // map cabinet, darts
+        {-5.925f, -.53f, .075f, .27f, 0f},                                      // utility box
+        {5.78f, -5.35f, .22f, 1.17f, 0f}, {5.895f, -2.625f, .105f, 1.025f, 0f}, // bench, radiator
+        {5.87f, 1.115f, .13f, .465f, 0f},                                       // payphone
+        {-4.68f, -1.18f, .25f, .65f, 7f},                                     // two empty crates
         {-2.27f, -5.01f, 0.27f, 0.27f, 0f},                                    // the smoker on his chair
         {-1.35f, -6.5f, 0.31f, 0.32f, 0f},                                     // the chair on its back
         {4.88f, -4.82f, 0.26f, 0.21f, -142f},                                  // the cardboard box
         {-0.04f, -7.58f, 0.48f, 0.38f, 0f},                                    // the jukebox
-        {-4.58f, -7.28f, 1.42f, 0.67f, 0f},                                    // what lies by the flag
+        {-3.80f,-7.375f,.43f,.31f,9f}, {-2.96f,-7.155f,.395f,.25f,-13f},        // including the towel hanging over the crate
         {1.34f, -7.86f, 0.72f, 0.14f, 0f},                                     // the table in the window
     };
     // x, z, radius
@@ -54,9 +66,8 @@ public final class KnoxBarWalk {
         {2.7f, -6.95f, 0.3f},                                                   // the one by the door
         {-2.55f, -4.25f, 0.18f},                                                // the smoker's bag
         {4.42f, -7.93f, 0.1f},                                                  // the door on its hinge
+        {-5.02f, -6.94f, 0.86f},                                                // holiday fir, including the lowest boughs and gifts
     };
-    // The snow one walks up: x, z, half along x, half along z, height (the room's drifts)
-    private static final float[][] DRIFTS = {{3.85f, -7.75f, 1.3f, 1.0f, 0.48f}, {3.55f, -6.9f, 0.9f, 1.1f, 0.14f}, {1.5f, -7.7f, 0.9f, 0.55f, 0.18f}};
 
     // the body
     public float x, z;
@@ -289,12 +300,7 @@ public final class KnoxBarWalk {
 
     /** How high the snow is here. */
     public static float groundAt(float x, float z) {
-        float most = 0f;
-        for (float[] d : DRIFTS) {
-            float a = (x - d[0]) / d[2], b = (z - d[1]) / d[3], q = 1f - a * a - b * b;
-            if (q > 0f) most = Math.max(most, d[4] * q * (2f - q));
-        }
-        return most;
+        return SnowBanks.ground(x,z);
     }
 
     /**

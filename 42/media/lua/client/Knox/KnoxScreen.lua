@@ -1898,6 +1898,8 @@ function KnoxScreen:close()
     self:removeFromUIManager()
     if self.dragLayer then self.dragLayer:removeFromUIManager() end
     KnoxScreen.instance = nil
+    KnoxGrid.liveGrids = {}
+    T.releaseLists()
     KnoxScreen.closedAt = getTimestampMs()
     knoxSetScreenOpen(false)
 end

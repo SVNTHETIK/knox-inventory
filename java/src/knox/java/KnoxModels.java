@@ -120,8 +120,18 @@ public class KnoxModels {
     /** Version of the Java part, for the Lua side to check it is loaded. */
     @LuaMethod(name = "knoxJavaVersion", global = true)
     public static String knoxJavaVersion() {
-        return "190";   // Workshop: verified ModStorage saves on the 181 base (2026-12-15)
-                          // 181: DEV reload and profiler source metadata on B42.23 (2026-12-12)
+        return "231";   // Viewpoint panel scroll during action refresh
+                        // 218: Bar lighting, wrist and Tab continuity (author, 2026-12-21)
+                        // 216: Winter bar 06.8 and FG timing (author, 2026-12-21)
+                        // 214: Triple exposure at full lift during plush inspection (author, 2026-12-19)
+                        // 189: ModStorage: verified saves and preset folders (author, 2026-12-14)
+                          // 188: DEV item defaults writer for B42.23 (author, 2026-12-14)
+                        // 186: release closed inventory windows (audit, 2026-12-13)
+                        // 185: turn down the oil lamp on foot (2026-12-13)
+                        // 184: hold the walking camera during bar conversations (2026-12-13)
+                        // 183: the winter bar on foot, lighting and collisions (2026-12-13)
+                        // 182: interactive raccoon in the winter bar (2026-12-13)
+                        // 181: DEV reload and profiler source metadata on B42.23 (2026-12-12)
                         // 180: center and shorten the inventory search caret (2026-12-12)
                         // 179: layered clothing meshes on the avatar (2026-12-11)
                         // 176: the equipment model fades behind the Transparency card (2026-12-11)
