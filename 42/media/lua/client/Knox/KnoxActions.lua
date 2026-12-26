@@ -830,14 +830,16 @@ local function watchWear(action, player, item)
     return action
 end
 
+-- MP report, Jesus, 2026-12-26: NetTimedAction reads the named parameters
+-- of new as action field keys, in order. Keep the game's exact names here.
 local newWear = ISWearClothing.new
-function ISWearClothing:new(player, item, ...)
-    return watchWear(newWear(self, player, item, ...), player, item)
+function ISWearClothing:new(character, item, ...)
+    return watchWear(newWear(self, character, item, ...), character, item)
 end
 
 local newVariant = ISClothingExtraAction.new
-function ISClothingExtraAction:new(player, item, ...)
-    return watchWear(newVariant(self, player, item, ...), player, item)
+function ISClothingExtraAction:new(character, item, extra, ...)
+    return watchWear(newVariant(self, character, item, extra, ...), character, item)
 end
 
 --- Alt+click and drops onto equipment slots return displaced items to the source grid.

@@ -1,0 +1,4 @@
+[h1]Knox Inventory 1.0 BETA: a small fix[/h1]
+Fixed a multiplayer bug that prevented players from putting on clothes or switching how they wear them. Thanks to Jesus for reporting it!
+
+Join us on [url=https://discord.gg/HKpREqdDqD]Discord[/url].

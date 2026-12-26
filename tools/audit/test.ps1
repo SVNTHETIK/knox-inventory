@@ -25,6 +25,23 @@ if ($LASTEXITCODE -ne 0) { throw 'Jar check failed' }
 
 $shared = Join-Path $root '42\media\lua\shared\Knox'
 $client = Join-Path $root '42\media\lua\client\Knox'
+# NetTimedAction sends action fields by the named parameters of :new, in order.
+# A renamed parameter or one hidden in ... works in solo but breaks MP.
+function Get-ActionParameters($path, $action) {
+    $pattern = "(?m)^\s*function\s+$([regex]::Escape($action)):new\s*\(([^)]*)\)"
+    $signature = [regex]::Match([IO.File]::ReadAllText($path), $pattern)
+    if (-not $signature.Success) { throw "Missing $action constructor in $path" }
+    return ($signature.Groups[1].Value -replace '\s', '' -replace ',\.\.\.$', '')
+}
+$wrappers = @{
+    ISWearClothing = 'KnoxActions'
+    ISClothingExtraAction = 'KnoxActions'
+}
+foreach ($action in $wrappers.Keys) {
+    $expected = Get-ActionParameters "$game\media\lua\shared\TimedActions\$action.lua" $action
+    $actual = Get-ActionParameters "$client\$($wrappers[$action]).lua" $action
+    if ($actual -cne $expected) { throw "$action MP parameters ($actual) differ from game ($expected)" }
+}
 $lua = "$out;$game\projectzomboid.jar"
 $files = @(
     "$root\tools\settings\stubs.lua", "$client\KnoxTheme.lua", "$root\tools\lists\dragmag_pre.lua",
