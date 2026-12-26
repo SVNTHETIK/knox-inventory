@@ -116,6 +116,15 @@ function D.explain(player, why)
     end
 end
 
+-- A toolbox and the hammer inside it already count towards the shelf's
+-- weight. Only the server-backed nested move handles this (Ryen, 2026-12-26).
+local function unpacking(item, dest)
+    if not (KnoxNestedTransfer and isClient and isClient()) then return false end
+    local src = item:getContainer()
+    return src and KnoxNestedTransfer.unpackFits(src, dest, item)
+        and KnoxNestedTransfer.furniture(src:getOutermostContainer()) ~= nil
+end
+
 --- May `item` go into container `dest` at all (not counting grid space)?
 --- @return boolean ok, string|nil why  (a translation key when there is something to tell)
 function D.allowedIn(item, dest, player)
@@ -140,7 +149,7 @@ function D.allowedIn(item, dest, player)
     local why = KnoxGrid.nestRefusal(item, dest, player)         -- bags in bags: the bag outside grows
     if why then return false, why end
     if not dest:isItemAllowed(item) then return false end
-    if player and not dest:hasRoomFor(player, item) then return false end
+    if player and not dest:hasRoomFor(player, item) and not unpacking(item, dest) then return false end
     return true
 end
 
@@ -184,6 +193,7 @@ end
 function D.weightRoom(layout, e, player)
     local more = layout.inKg
     if not (layout.free and player and more and more > 0) then return true end
+    if unpacking(e.items[1], layout.container) then return true end
     local ok, room = pcall(function() return layout.container:hasRoomFor(player, more + tileKg(e)) end)
     return not ok or room == true
 end
@@ -641,10 +651,17 @@ function D.moveTo(player, e, source, layout, x, y, r)
         if KnoxUISound then KnoxUISound.place(e.item) end
         return
     end
-    KnoxGrid.writePending(e, layout.key, x, y, r)
-    if layout.free then layout.inKg = (layout.inKg or 0) + tileKg(e) end   -- (D.weightRoom)
+    -- For world bags the server receives the cell and stack with the move.
+    -- Sending them first can replace a half-split stack on both clients.
+    local nested = KnoxNestedTransfer and KnoxNestedTransfer.route
+        and KnoxNestedTransfer.route(player, fromContainer, layout.container) ~= nil
+    KnoxGrid.writePending(e, layout.key, x, y, r, nested)
+    if layout.free and not unpacking(e.item, layout.container) then
+        layout.inKg = (layout.inKg or 0) + tileKg(e)   -- (D.weightRoom)
+    end
     local playerNum = player:getPlayerNum()
-    local target = {kind = "grid", key = layout.key, container = layout.container, x = x, y = y, r = r, stackUndo = undo}
+    local target = {kind = "grid", key = layout.key, container = layout.container, x = x, y = y, r = r,
+        stackUndo = undo, nested = nested}
     KnoxGrid.track(player, e.items, source, target, function()
         for _, item in ipairs(e.items) do
             if e.fromBody then

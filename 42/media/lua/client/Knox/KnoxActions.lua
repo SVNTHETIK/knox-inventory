@@ -685,6 +685,12 @@ end
 --- Put a displaced item in the grid the new one came from (the author, 2026-12-26).
 local function returnDisplacedItem(player, item, incoming, source)
     local dest = source.container
+    -- In MP picking up the new jacket replaces its whole bag on this
+    -- client. Return the old one only to that same path (Ryen, 2026-12-26).
+    if source.nestedRoot then
+        dest = KnoxNestedTransfer.resolve(source.nestedRoot, source.nestedPath)
+        if not dest then return end
+    end
     local from = item:getContainer()
     if from ~= player:getInventory() or KnoxGrid.isEquippedNow(item, player) or KnoxGrid.pendingOf(item) then return end
     if not KnoxGrid.onCharacter(dest, player) then
@@ -740,6 +746,9 @@ end
 
 --- In solo B42 calls perform before complete. Only complete changes the slots.
 local function watchEquipReturn(action, player, item, source, wear)
+    if isClient() and KnoxNestedTransfer and KnoxNestedTransfer.trackBag then
+        KnoxNestedTransfer.trackBag(source, source.container, player)
+    end
     -- An explicit grid drop has the exact cell, including an unsaved rotation.
     if action.knoxReturnSource then
         action.knoxReturnSource(source)

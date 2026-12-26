@@ -809,6 +809,12 @@ if ISInventoryTransferAction then
     local new = ISInventoryTransferAction.new
     function ISInventoryTransferAction:new(character, item, src, dst, time, ...)
         local o = new(self, character, item, src, dst, time, ...)
+        -- One hook for all inventory transfers, including transfers queued
+        -- by the game's Wear, Equip and context menus (Ryen, 2026-12-26).
+        if o and self == ISInventoryTransferAction and isClient and isClient()
+                and KnoxNestedTransfer and KnoxNestedTransfer.wrap then
+            KnoxNestedTransfer.wrap(o)
+        end
         if L.ctx > 0 and time == nil and o and item and src and dst and (o.maxTime or 0) > 1 then
             pcall(function()
                 if not T.on("inventory") or not instanceof(character, "IsoPlayer") then return end

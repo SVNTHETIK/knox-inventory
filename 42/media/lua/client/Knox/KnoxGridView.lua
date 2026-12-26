@@ -1580,33 +1580,40 @@ local function drawPartialGrid(ui, W, H, cols, cs, limit, base)
     local c, la = T.color.line, T.gridLineAlpha()
     local lw = T.gridLine()
     local lo = math.floor((lw - 1) / 2)
+    -- Centre the 3 px step on the same cell axes as the dividers it
+    -- continues. Keep the outside edges at their usual outset (author, 2026-12-26).
+    local edge = w - 1
+    local stepY = y - 1
+    local stepEnd = endY < H and endY - 1 or endY
     for i = 1, cols - 1 do
         local x = i * cs - lo
-        local h = i < part and endY or y
+        local h = i < part and endY or stepY
         if h > 0 then ui:drawRect(x, 0, lw, h, la, c.r, c.g, c.b) end
-        if endY < H then ui:drawRect(x, endY, lw, H - endY, la, c.r, c.g, c.b) end
+        if endY < H then
+            local start = i < part and endY or stepEnd + 3
+            ui:drawRect(x, start, lw, H - start, la, c.r, c.g, c.b)
+        end
     end
     for dy = cs, y - cs, cs do ui:drawRect(0, dy - lo, W, lw, la, c.r, c.g, c.b) end
-    if y > 0 then ui:drawRect(0, y - lo, w, lw, la, c.r, c.g, c.b) end
+    if y > 0 then ui:drawRect(0, y - lo, edge, lw, la, c.r, c.g, c.b) end
     if endY < H then
-        ui:drawRect(0, endY - lo, w, lw, la, c.r, c.g, c.b)
+        ui:drawRect(0, endY - lo, edge, lw, la, c.r, c.g, c.b)
         for dy = endY + cs, H - cs, cs do ui:drawRect(0, dy - lo, W, lw, la, c.r, c.g, c.b) end
     end
 
-    ui:drawRect(-2, -2, (y > 0 and W or w) + 5, 3, la, c.r, c.g, c.b)
+    ui:drawRect(-2, -2, (y > 0 and W or edge) + 5, 3, la, c.r, c.g, c.b)
     ui:drawRect(-2, 1, 3, H - 1, la, c.r, c.g, c.b)
     if y > 0 then
-        ui:drawRect(W, 1, 3, y - 1, la, c.r, c.g, c.b)
-        ui:drawRect(w, y, W - w + 3, 3, la, c.r, c.g, c.b)
+        ui:drawRect(W, 1, 3, stepY - 1, la, c.r, c.g, c.b)
+        ui:drawRect(edge, stepY, W - edge + 3, 3, la, c.r, c.g, c.b)
     end
-    local stepTop = y + (y > 0 and 3 or 1)
-    local stepEnd = endY < H and endY - 2 or endY
-    ui:drawRect(w, stepTop, 3, stepEnd - stepTop, la, c.r, c.g, c.b)
+    local stepTop = y > 0 and stepY + 3 or 1
+    ui:drawRect(edge, stepTop, 3, stepEnd - stepTop, la, c.r, c.g, c.b)
     if endY < H then
-        ui:drawRect(w, endY - 2, W - w + 3, 3, la, c.r, c.g, c.b)
-        ui:drawRect(W, endY + 1, 3, H - endY - 1, la, c.r, c.g, c.b)
+        ui:drawRect(edge, stepEnd, W - edge + 3, 3, la, c.r, c.g, c.b)
+        ui:drawRect(W, stepEnd + 3, 3, H - stepEnd - 3, la, c.r, c.g, c.b)
     end
-    ui:drawRect(-2, H, (endY < H and W or w) + 5, 3, la, c.r, c.g, c.b)
+    ui:drawRect(-2, H, (endY < H and W or edge) + 5, 3, la, c.r, c.g, c.b)
 end
 
 local function drawDropRect(ui, x, y, w, h, color)

@@ -36,6 +36,8 @@ function Get-ActionParameters($path, $action) {
 $wrappers = @{
     ISWearClothing = 'KnoxActions'
     ISClothingExtraAction = 'KnoxActions'
+    ISGrabCorpseAction = 'KnoxHotbarSwap'
+    ISGrabCorpseItem = 'KnoxHotbarSwap'
 }
 foreach ($action in $wrappers.Keys) {
     $expected = Get-ActionParameters "$game\media\lua\shared\TimedActions\$action.lua" $action

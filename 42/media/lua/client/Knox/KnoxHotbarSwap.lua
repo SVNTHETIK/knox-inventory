@@ -6,6 +6,8 @@
 -- its equip of the slot's thing, then its attach of the held one to the slot just freed.
 
 require "Hotbar/ISHotbar"
+require "TimedActions/ISGrabCorpseAction"
+require "TimedActions/ISGrabCorpseItem"
 
 KnoxHotbarSwap = KnoxHotbarSwap or {}
 local S = KnoxHotbarSwap
@@ -158,6 +160,51 @@ local function hang(hb, held, at, name, def)
     if was then S.memo = { chr = chr, item = was, at = at, gun = held } end
 end
 
+-- The author 2026-12-26: grabbing a body queues an unequip BEFORE the grab.
+-- Capture the pair when the grab is queued, while the gun is still in hand.
+-- Only a finished grab commits it; cancelling the walk or grab discards it.
+function S.corpsePair(action)
+    local chr = action.character
+    local body = action.corpse or action.item
+    if not body or body:getFullType() == "Base.CorpseAnimal" then return end
+    local held = chr:getPrimaryHandItem()
+    if not held or not instanceof(held, "HandWeapon") then return end
+    local hb = getPlayerHotbar(chr:getPlayerNum())
+    if not hb or hb.chr ~= chr or not hb.availableSlot then return end
+    for i, slot in pairs(hb.availableSlot) do
+        if slot.def and slot.def.name == "Back" and S.swapOf(hb, i) == held then
+            action.knoxBackPair = {chr = chr, item = held, at = i, gun = hb.attachedItems[i], corpse = true}
+            return
+        end
+    end
+end
+
+-- NetTimedAction needs the original named arguments of each constructor.
+local function watchGrab(action)
+    if action then pcall(S.corpsePair, action) end
+    return action
+end
+
+local newBody = ISGrabCorpseAction.new
+function ISGrabCorpseAction:new(character, corpseBody, ...)
+    return watchGrab(newBody(self, character, corpseBody, ...))
+end
+
+local newItem = ISGrabCorpseItem.new
+function ISGrabCorpseItem:new(character, item, ...)
+    return watchGrab(newItem(self, character, item, ...))
+end
+
+local function hookGrab(cls)
+    local perform = cls.perform
+    function cls:perform(...)
+        if self.knoxBackPair then S.memo = self.knoxBackPair end
+        return perform(self, ...)
+    end
+end
+hookGrab(ISGrabCorpseAction)
+hookGrab(ISGrabCorpseItem)
+
 --- The set back on the back's key (the author 2026-11-14: "персонаж снимает со спины
 --- дробовик, а на его место вешает топор"): the thing put away to hang there again; nil when
 --- the set is gone (the axe dropped or hung elsewhere, the shotgun off the back, the hands
@@ -180,12 +227,16 @@ function S.backOf(hb, index)
     local name = slot and kind and slot.def.attachments[kind]
     S.memo = nil
     if not name then return nil end
+    if m.corpse and (slot.def.name ~= "Back" or not hb:canBeAttached(slot, item)
+            or p == m.gun or q == m.gun) then return nil end
     return item, name, slot.def
 end
 
 --- The hotbar key's work: the held thing hung on its slot, the swap or the hands emptied,
 --- then the game's own taking.
 function S.activate(hb, index, activate)
+    -- The game rejects the equip while dragging. Keep the pair for after release.
+    if S.memo and S.memo.chr == hb.chr and hb.chr:isDraggingCorpse() then return activate(hb, index) end
     local okB, bItem, bName, bDef = pcall(S.backOf, hb, index)
     if not okB then S.memo = nil end
     if okB and bItem then

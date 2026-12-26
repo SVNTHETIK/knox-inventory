@@ -138,8 +138,11 @@ function KnoxContainerWindow.updateAll()
     for _, w in ipairs(copy) do
         local player = w:player()
         local inv = w.item:getInventory()
-        if not inv or not player or not KnoxActions.isReachable(inv, player)
-            or KnoxGrid.isEquippedNow(w.item, player) then
+        local reachable = inv and player and KnoxActions.isReachable(inv, player)
+        if not reachable and player and w.nestedRoot then
+            reachable = KnoxNestedTransfer.refreshWindow(w, player)
+        end
+        if not reachable or KnoxGrid.isEquippedNow(w.item, player) then
             w:close()
         elseif w.raise then
             w.raise = false
@@ -300,6 +303,9 @@ function KnoxContainerWindow.toggle(item, playerNum)
     local host = KnoxScreen and KnoxScreen.instance
     if not host or not item:getInventory() then return end
     local w = KnoxContainerWindow:new(host, item, playerNum)
+    if isClient and isClient() and KnoxNestedTransfer and KnoxNestedTransfer.trackWindow then
+        KnoxNestedTransfer.trackWindow(w)
+    end
     w:initialise()
     w:instantiate()
     -- next to the cursor, kept on screen

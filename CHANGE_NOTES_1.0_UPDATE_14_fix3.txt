@@ -1,0 +1,14 @@
+[h1]Knox Inventory 1.0 BETA: a small fix[/h1]
+[b]Multiplayer[/b]
+You can now take a tool out of a toolbox on a shelf, put it back or move it straight into another bag without dropping either bag on the floor. This also works with bags inside other bags. Thanks to Ryen_ for the report!
+
+Please make sure the server and everyone joining it are running the same version of Knox. I tested these transfers offline with two simulated players. I haven't tested them on a live server yet.
+
+[b]Equipment and inventory[/b]
+[list]
+[*]If you put your gun away to drag a body, selecting the bat on your back afterwards puts the gun on your back, provided it fits that slot.
+[*]Fixed the uneven border on the last row of pockets and the highlight around the weight preview when dragging an item.
+[*]Adjusted the grid sizes of several tools, the black umbrella, fish fillets, the white horse saddle and the puffy vest. Respirator filters now stack in fours.
+[/list]
+
+Join us on [url=https://discord.gg/HKpREqdDqD]Discord[/url].

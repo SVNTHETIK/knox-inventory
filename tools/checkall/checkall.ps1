@@ -29,7 +29,7 @@ try { & (Join-Path $here 'translations.ps1') }
 catch { "JSON: BROKEN $_"; $problems += 'JSON' }
 # One .ps1 can invoke several JVMs. A later successful process must not
 # hide an earlier crash or a missing summary (audit, 2026-12-13).
-$multiple = @{settings=2; carradio=2; menu=2; perf=2; lists=10; scene=2; storage=6; audit=9}
+$multiple = @{net=2; settings=2; carradio=2; menu=2; perf=2; lists=10; scene=2; storage=6; audit=9}
 foreach ($s in 'footprint', 'order', 'home', 'search', 'saveguard', 'net', 'carradio', 'dash', 'menu', 'gen', 'perf', 'crosshair', 'vpscreen', 'settings', 'editor', 'pinned', 'newslive', 'lists', 'place', 'freegrid', 'bar', 'barwalk', 'winter', 'scene', 'health', 'snake', 'storage', 'audit') {
     try {
         $out = & (Join-Path $mod "tools\$s\test.ps1") 2>&1 | Out-String

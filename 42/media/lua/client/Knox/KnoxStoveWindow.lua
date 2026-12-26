@@ -302,7 +302,8 @@ local function settingsDuringTransfer(oven, playerNum, microwave)
     if not queue then return false end
     local n = #queue.queue
     for i = 1, n do
-        if queue.queue[i].Type == "ISInventoryTransferAction" then
+        local kind = queue.queue[i].Type
+        if kind == "ISInventoryTransferAction" or kind == "KnoxNestedTransfer" then
             if luautils.walkAdj(player, oven:getSquare(), true) then
                 if #queue.queue == n then
                     W.open(player, oven, microwave)

@@ -649,19 +649,56 @@ local function dropWanted(item, t)
     local md = item:getModData()
     if type(md.knoxP) == "table" and md.knoxP.k == t.key then
         md.knoxP = nil
-        told(item, "knoxP")
+        if not t.nested then told(item, "knoxP") end
         -- Only restore this item's original stack if the transfer did
         -- not happen and no later edit has superseded it.
         local undo = t.stackUndo
         if undo and md.knoxS == undo.id and actual == undo.from and md.knoxS ~= undo[item] then
             md.knoxS = undo[item]
-            told(item, "knoxS")
+            if not t.nested then told(item, "knoxS") end
         end
     end
 end
 
 local qi = {stamp = 0, ms = -1, n = -1}
 local last = {frame = -1}
+
+-- A server snapshot replaces the whole bag, including children still queued
+-- for transfer (Ryen, 2026-12-26). Keep the same reservations, only for the
+-- same direct item IDs in that bag. Never re-key the table inside pairs().
+function KnoxGrid.rebindNested(old, current)
+    if not old or old == current then return end
+    local replacements, records = {}, {}
+    for item, rec in pairs(KnoxGrid.pending) do
+        if rec.source and rec.source.container == old then rec.source.container = current end
+        local target = rec.target
+        if target and target.container == old then target.container = current end
+        local undo = target and target.stackUndo
+        if undo and undo.from == old then undo.from = current end
+        if item:getContainer() == old then
+            local fresh = current:getItemWithID(item:getID())
+            if fresh and item:getFullType() == fresh:getFullType() then
+                replacements[item], records[rec] = fresh, true
+                if undo then undo[fresh], undo[item] = undo[item], nil end
+            end
+        end
+    end
+    for item, fresh in pairs(replacements) do
+        KnoxGrid.pending[fresh], KnoxGrid.pending[item], entryOf[item] = KnoxGrid.pending[item], nil, nil
+    end
+    for rec in pairs(records) do
+        for i, it in ipairs(rec.items) do rec.items[i] = replacements[it] or it end
+        for _, step in ipairs(rec.steps) do
+            local action = step.action
+            if step.item then step.item = replacements[step.item] or step.item end
+            if action.item then action.item = replacements[action.item] or action.item end
+            for _, group in ipairs(action.queueList or {}) do
+                for i, it in ipairs(group.items) do group.items[i] = replacements[it] or it end
+            end
+        end
+    end
+    KnoxGrid.pendingEpoch = KnoxGrid.pendingEpoch + 1
+end
 
 local function finish(item)
     local rec = KnoxGrid.pending[item]
@@ -1275,12 +1312,16 @@ function KnoxGrid.writePlace(entity, key, x, y, r, auto)
     end
 end
 
-function KnoxGrid.writePending(entity, key, x, y, r)
+function KnoxGrid.writePending(entity, key, x, y, r, nested)
     for i = 1, #entity.items do
         local md = entity.items[i]:getModData()
         md.knoxP = {k = key, x = x, y = y, r = r}
-        told(entity.items[i], "knoxP")
-        homeForgotten(entity.items[i], md)
+        if nested then
+            KnoxNet.stackWithMove(entity.items[i])
+        else
+            told(entity.items[i], "knoxP")
+            homeForgotten(entity.items[i], md)
+        end
     end
 end
 

@@ -181,6 +181,7 @@ function N.itemChanged(item, key, auto)
         table.insert(N.outOrder, slot)
     end
     e.id, e.k, e.p, e.x, e.y, e.z = id, key, ref.p, ref.x, ref.y, ref.z
+    e.withMove = nil
     e.v = wire(key, item:getModData()[key])
     -- (a place the player picked, waiting with one the grid found: the player's goes)
     if not auto then e.manual = true end
@@ -188,6 +189,14 @@ function N.itemChanged(item, key, auto)
     -- the place a thing is dropped at must be on the server before the thing is
     -- moved there: at once, not with the next tick
     if key == "knoxP" then N.flush() end
+end
+
+-- KnoxGrid.setStackId queues a change before the player drops the tile.
+-- An addressed nested transfer carries it atomically, including a split
+-- across several batches. A later manual change can still reuse the slot.
+function N.stackWithMove(item)
+    local e = N.out[item:getID() .. "|knoxS"]
+    if e then e.withMove = true end
 end
 
 --- Send what is waiting (in parts of N.MAX_ITEMS).
@@ -201,7 +210,7 @@ function N.flush()
     local batch = {}
     for _, slot in ipairs(N.outOrder) do
         local e = N.out[slot]
-        if e then
+        if e and not e.withMove then
             table.insert(batch, {id = e.id, k = e.k, v = e.v, p = e.p and 1 or nil, x = e.x, y = e.y, z = e.z, a = e.a})
             if #batch >= N.MAX_ITEMS then
                 sendClientCommand(player, N.MODULE, "items", {list = batch})
@@ -453,20 +462,40 @@ end
 function N.serverItems(player, args)
     local list = type(args) == "table" and args.list
     if type(list) ~= "table" then return 0 end
-    local touched, done = {}, 0
+    local touched, bags, done = {}, {}, 0
     for i, e in ipairs(list) do
         if i > N.MAX_ITEMS then break end
         if type(e) == "table" then
             local item = N.findItem(player, e)
             local v = item and N.accept(e.k, e.v)
             if item and v ~= false then
+                -- A child of a world bag has no network container index
+                -- (Ryen, 2026-12-26). Never sync its modData at index -1.
+                local root, top
+                local c = item:getContainer()
+                if KnoxNestedTransfer and c and c:getContainingItem() then
+                    local outer = c:getOutermostContainer()
+                    if outer and outer ~= player:getInventory() and KnoxNestedTransfer.furniture(outer) then
+                        local path
+                        root, path, top = KnoxNestedTransfer.address(c, player:getInventory())
+                        if not root or not top or not KnoxNestedTransfer.accessible(player, root)
+                                or KnoxNestedTransfer.resolve(root, path) ~= c then v = false end
+                    end
+                end
                 local md = item:getModData()
                 local cur = md[e.k]
                 -- a place found by the grid: only where the thing had none in that container
                 local keep = e.a and e.k == "knox" and type(cur) == "table" and v and cur.k == v.k
-                if not keep then
+                if v ~= false and not keep then
                     md[e.k] = v
-                    touched[item] = true
+                    if top then
+                        -- The move publishes the pending cell and stack with
+                        -- the item. Publish manual rearrangements once per
+                        -- bag, never echo a grid rebuild back to itself.
+                        if not e.a and e.k ~= "knoxP" then bags[item] = {root, top, e.k} end
+                    else
+                        touched[item] = true
+                    end
                     done = done + 1
                 end
             end
@@ -474,6 +503,15 @@ function N.serverItems(player, args)
     end
     if syncItemModData then
         for item in pairs(touched) do syncItemModData(player, item) end
+    end
+    local sent = {}
+    for item, entry in pairs(bags) do
+        local root, top, key = entry[1], entry[2], entry[3]
+        if not sent[top] and not (key == "knoxS" and item:getModData().knoxP) then
+            sent[top] = true
+            root:getParent():flagForHotSave()
+            sendReplaceItemInContainer(root, top, top)
+        end
     end
     return done
 end

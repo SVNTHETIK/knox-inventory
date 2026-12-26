@@ -490,8 +490,16 @@ function KnoxInventoryPanel.capacityMeters(ui, st, L, player, right, y, n, h, us
     local frac = cap > 0 and wt / cap or 0
     local c = frac >= 0.8 and T.color.bad or (frac >= 0.5 and T.color.capacityMid or T.color.good)
     if ink then c = ink == T.color.badText and T.color.bad or ink end
-    local x = meter(ui, right, y, frac, round1(wt) .. "/" .. round1(cap) .. " " .. T.upper(getText("IGUI_Knox_Kg")), c, n, st, "w", h, ink)
-    if ui then st.previewLeft, st.previewRight = ink and x, right end
+    local text = round1(wt) .. "/" .. round1(cap) .. " " .. T.upper(getText("IGUI_Knox_Kg"))
+    local weightUI = ui
+    -- Author, 2026-12-26: draw only the forecast over the dimmed header.
+    -- Leaving a hole in the mask also lit up the background and the frame.
+    if ui and ink and st.deferWeight then
+        st.previewInk, st.previewRight, st.previewText = ink, right, text
+        st.previewFrac, st.previewColor, st.previewCubes = frac, c, n
+        weightUI = nil
+    end
+    local x = meter(weightUI, right, y, frac, text, c, n, st, "w", h, ink)
     -- no limit (KnoxGrid.free): the weight alone - the cells have no end to count to (the author 2026-11-15)
     if L.free then return x end
     x = x - 12
@@ -500,7 +508,6 @@ function KnoxInventoryPanel.capacityMeters(ui, st, L, player, right, y, n, h, us
 end
 
 local function meters(ui, s, L, player, right, y, n)
-    s.meterSt = s.meterSt or {}
     return KnoxInventoryPanel.capacityMeters(ui, s.meterSt, L, player, right, y, n, headerHeight(), s.cellsUsed or 0, not s.collapsed and s.view)
 end
 
@@ -631,7 +638,10 @@ local function drawSectionHeader(self, s, headerH, player, isActive, hover, box,
         KnoxOrder.drawEye(self, er, eHover and T.color.accent or T.color.text, KnoxOrder.ghostK(), 1, true)
     end
     local infoRight = (er or cr or sr)[1] - 6
-    if s.meterSt then s.meterSt.previewLeft = nil end
+    if not s.pockets then
+        s.meterSt = s.meterSt or {}
+        s.meterSt.previewInk, s.meterSt.deferWeight = nil, not transitioning
+    end
     if not searching then
         infoRight = drawMeters(self, s, L, player, infoRight, sy) - (info and 10 or 0)
     end
@@ -1055,15 +1065,15 @@ function KnoxInventoryPanel:drawNoRoom()
                 -- the header plate here; the grid darkens itself, on its own cells
                 -- and compartments (KnoxGridView:drawNoRoomMask)
                 local x, w = KnoxInventoryPanel.headerX(), KnoxInventoryPanel.headerW()
-                local st = s.meterSt
-                if st and st.previewLeft then
-                    self:drawRect(x, s.y, st.previewLeft - x, headerHeight(), 0.55, 0.03, 0.03, 0.03)
-                    self:drawRect(st.previewRight, s.y, x + w - st.previewRight, headerHeight(), 0.55, 0.03, 0.03, 0.03)
-                else
-                    self:drawRect(x, s.y, w, headerHeight(), 0.55, 0.03, 0.03, 0.03)
-                end
+                self:drawRect(x, s.y, w, headerHeight(), 0.55, 0.03, 0.03, 0.03)
                 if not s.collapsed then s.view.knoxNoRoom = true end
             end
+        end
+        local st = s.meterSt
+        if st and st.previewInk then
+            meter(self, st.previewRight, s.y, st.previewFrac, st.previewText, st.previewColor,
+                st.previewCubes, st, "w", headerHeight(), st.previewInk)
+            st.previewInk = nil
         end
     end
 end
