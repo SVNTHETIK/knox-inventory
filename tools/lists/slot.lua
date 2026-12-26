@@ -29,7 +29,8 @@ KnoxGrid.arrivingSlot = function() return moving.arriving end
 KnoxGrid.useOf = function() return moving.use end
 KnoxGrid.pendingList = function() return {} end
 KnoxDrag = {isActive = function() return moving.drag == true end, entity = {}}
-KnoxSlotPicker = {isOpenFor = function() return moving.picker == true end, want = function() end}
+KnoxSlotPicker = {isOpenFor = function() return moving.picker == true end, want = function() end,
+    close = function() moving.picker = false end}
 KnoxTooltip = {want = function() end}
 ISInventoryItem = {renderItemIcon = function(ui) ui:drawRect() end}
 T.categoryOf = function() return "misc" end

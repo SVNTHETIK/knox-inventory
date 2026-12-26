@@ -38,7 +38,8 @@ F.NEST_CAPACITY = 5          -- bags up to this capacity may lie in a bag with t
 -- (KnoxGrid.bagFootprint), a box, a case, a kit does not. By the name of its type.
 local RIGID = {"box", "case", "kit", "cooler", "jar", "humidor", "basket", "bucket", "hollowbook",
     "photoalbum", "parcel", "present"}
-local rigidOf = {}
+-- Author, 2026-12-26: both handbag styles keep their configured footprint.
+local rigidOf = {["Base.Handbag"] = true, ["Base.Purse"] = true}
 function F.isRigid(fullType)
     local r = rigidOf[fullType]
     if r == nil then

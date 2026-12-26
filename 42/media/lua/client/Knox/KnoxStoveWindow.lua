@@ -6,10 +6,11 @@
 -- stays the game's.
 
 require "ISUI/ISPanel"
+require "ISUI/ISWorldObjectContextMenu"
 require "Knox/KnoxTheme"
 require "Knox/KnoxWindowDrag"
 
-KnoxStoveWindow = ISPanel:derive("KnoxStoveWindow")
+KnoxStoveWindow = KnoxStoveWindow or ISPanel:derive("KnoxStoveWindow")
 local W = KnoxStoveWindow
 local T = KnoxTheme
 local inRect = T.inRect
@@ -290,6 +291,43 @@ function W.open(character, oven, microwave)
     w:setAlwaysOnTop(true)   -- over the Knox screen, which comes to the top on a click
     W.instance = w
     return w
+end
+
+-- Author, 2026-12-26: vanilla walkAdj clears transfers even at arm's reach.
+-- Keep the queue, and open immediately if walkAdj didn't need to add a walk.
+local function settingsDuringTransfer(oven, playerNum, microwave)
+    if not (Knox and Knox.forPlayer(playerNum, "stove") and oven and oven:getSquare()) then return false end
+    local player = getSpecificPlayer(playerNum)
+    local queue = ISTimedActionQueue.queues[player]
+    if not queue then return false end
+    local n = #queue.queue
+    for i = 1, n do
+        if queue.queue[i].Type == "ISInventoryTransferAction" then
+            if luautils.walkAdj(player, oven:getSquare(), true) then
+                if #queue.queue == n then
+                    W.open(player, oven, microwave)
+                elseif microwave then
+                    ISTimedActionQueue.add(ISOvenUITimedAction:new(player, nil, oven))
+                else
+                    ISTimedActionQueue.add(ISOvenUITimedAction:new(player, oven, nil))
+                end
+            end
+            return true
+        end
+    end
+    return false
+end
+
+local stoveSetting = ISWorldObjectContextMenu.onStoveSetting
+function ISWorldObjectContextMenu.onStoveSetting(objects, oven, playerNum)
+    if settingsDuringTransfer(oven, playerNum, false) then return end
+    return stoveSetting(objects, oven, playerNum)
+end
+
+local microwaveSetting = ISWorldObjectContextMenu.onMicrowaveSetting
+function ISWorldObjectContextMenu.onMicrowaveSetting(objects, oven, playerNum)
+    if settingsDuringTransfer(oven, playerNum, true) then return end
+    return microwaveSetting(objects, oven, playerNum)
 end
 
 -- The game's action opens its own window when the character has walked up:

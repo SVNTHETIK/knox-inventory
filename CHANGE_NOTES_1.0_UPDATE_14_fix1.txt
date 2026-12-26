@@ -1,0 +1,29 @@
+[h1]Knox Inventory 1.0 BETA: a small fix[/h1]
+[b]Inventory and equipment[/b]
+[list]
+[*]Fixed a bug that could hide a sleeping bag, tent or other item inside a worn backpack if the game remembered its old hotbar slot. Thanks to SA_AS from Knox Packs for tracking this down!
+[*]When you swap clothes, the old item goes back to the spot the new one came from if it fits. This also works with Alt + left click, the right-click menu and quick selection.
+[*]Transfers queued while eating should now finish afterwards. Opening the stove or microwave controls no longer cancels a transfer.
+[*]You can drag an item from the hotbar and open your inventory without letting go. Hold it over a bag to see how much it would weigh.
+[*]Middle-click clothing slots, items in your hands or hotbar slots to inspect them.
+[*]Improved the animation when equipping bags, stack outlines, sorting in open bags and placement when dropping items on the floor. Handbags and purses keep their grid size when filled.
+[*]Sharpened enlarged icons for modded items and broken gear. Fixed tooltip errors on modded clothing with an unrecognized body slot.
+[/list]
+
+[b]Everyday actions[/b]
+[list]
+[*]Drag a battery from your inventory onto a radio or walkie-talkie to insert or replace it. In single-player, you can also use the Shift panel to change batteries in radios and flashlights instantly.
+[*]You can set an alarm without taking the clock out of its container. Liquid containers now show the category and description for their contents.
+[*]Fixed an error when returning cookware to its original spot after eating. Improved stacking after washing items.
+[*]Right-clicking in the world puts available interactions first. Device controls and sheet actions are easier to find. In a sheet's crafting menu, making a sling bag comes first and ripping the sheet is marked in red.
+[/list]
+
+[b]Winter bar[/b]
+[list]
+[*]Changed how the bar releases DLSS textures to avoid a crash in the NVIDIA driver when leaving the scene.
+[*]If you already installed the previous Knox DLSS kit, Knox will download the new bridge in the background when you enter the main menu (about 52 KB). It reuses your NVIDIA library and keeps your graphics settings. If you're offline, it will try again next launch. DLSS stays optional.
+[/list]
+
+[b]ZombieBuddy may ask for permission again. Choose Yes for Knox Inventory and click OK.[/b]
+
+Join us on [url=https://discord.gg/HKpREqdDqD]Discord[/url].

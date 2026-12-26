@@ -10,6 +10,7 @@ require "Knox/KnoxInventoryPanel"
 require "Knox/KnoxActions"
 require "Knox/KnoxWindowDrag"
 require "Knox/KnoxThread"
+require "Knox/KnoxLootPanel"
 
 KnoxContainerWindow = ISPanel:derive("KnoxContainerWindow")
 KnoxContainerWindow.list = {}
@@ -22,6 +23,7 @@ KnoxContainerWindow.active = nil
 local FADE_MS = 500
 local ACTIVE_DIM = 0.5
 local FRAME_PX = KnoxThread.FRAME
+local sortIconRect = {0, 0, 0, 0}
 local METER_CUBES = 5
 local infoRect = {0, FRAME_PX, 0, 0}
 local infoLabel = {align = "right"}
@@ -90,7 +92,7 @@ function KnoxContainerWindow:capacityMeters(ui, player, right)
     local L = self.view.layout
     self.meterSt = self.meterSt or {}
     return KnoxInventoryPanel.capacityMeters(ui, self.meterSt, L, player, right, FRAME_PX,
-        METER_CUBES, self.headerH - FRAME_PX, L.free and 0 or KnoxGrid.cellsOf(L))
+        METER_CUBES, self.headerH - FRAME_PX, L.free and 0 or KnoxGrid.cellsOf(L), not self.previewOnly and self.view)
 end
 
 function KnoxContainerWindow:fitToView(infoW)
@@ -98,7 +100,9 @@ function KnoxContainerWindow:fitToView(infoW)
     infoW = infoW or -self:capacityMeters(nil, self:player(), 0)
     self.headerInfoW = math.max(infoW, self.headerInfoW or 0)
     local titleW = T.measure(T.fontCaps, T.upper(self.item:getDisplayName()))
-    local controlsW = self.headerH + self.headerInfoW + 24
+    local _, _, buttonW = self:closeRect()
+    local controlsW = self.headerH + buttonW + 4 + self.headerInfoW + 24
+    self.headerSortSpace = true
     local nameW = math.min(titleW, math.max(T.cell * 2, T.cell * 5 - controlsW))
     self:setWidth(math.max(self.view:getWidth() + T.pad * 2, controlsW + nameW))
     self:setHeight(self.headerH + self.view:getHeight() + T.pad * 2)
@@ -117,6 +121,11 @@ end
 
 function KnoxContainerWindow:closeRect()
     return KnoxThread.closeRect(self:getWidth(), self.headerH)
+end
+
+function KnoxContainerWindow:sortRect()
+    local x, y, w, h = self:closeRect()
+    return x - w - 4, y, w, h
 end
 
 --- Called by the screen before it draws its children (changing the children
@@ -158,7 +167,7 @@ function KnoxContainerWindow:prerender()
     if KnoxSearch and KnoxSearch.busy(inv) then info = getText("IGUI_Knox_Searching", KnoxSearch.found(), inv:getItems():size()) end
     local infoW = -self:capacityMeters(nil, player, 0)
     if info then infoW = infoW + 10 + T.measure(T.fontText, info) end
-    if infoW > (self.headerInfoW or 0) or self.view:getX() ~= self:centredX()
+    if not self.headerSortSpace or infoW > (self.headerInfoW or 0) or self.view:getX() ~= self:centredX()
         or self.view:getHeight() + self.headerH + T.pad * 2 ~= self:getHeight()
         or self.view:getWidth() + T.pad * 2 > self:getWidth() then
         self:fitToView(infoW)
@@ -174,9 +183,10 @@ function KnoxContainerWindow:prerender()
     KnoxThread.drawWindow(self, w, h, self.headerH, hl)
 
     local cx, cy, cw, ch = self:closeRect()
+    local sx, sy, sw, sh = self:sortRect()
     -- Centre both labels in the visible header, below the top frame.
     local headerInkH = self.headerH - FRAME_PX
-    local infoLeft = self:capacityMeters(self, player, cx - 8)
+    local infoLeft = self:capacityMeters(self, player, sx - 8)
     if info then
         infoRect[1], infoRect[4] = infoLeft - 10, headerInkH
         infoLabel.font = T.fontText
@@ -190,6 +200,12 @@ function KnoxContainerWindow:prerender()
 
     local closeHover = self:isMouseOver() and T.inRect(self:getMouseX(), self:getMouseY(), {cx, cy, cw, ch})
     T.closeButton(self, cx, cy, cw, closeHover, FRAME_PX)
+    local mx, my = self:getMouseX(), self:getMouseY()
+    local sortHover = not self.previewOnly and self:isMouseOver() and mx >= sx and mx < sx + sw and my >= sy and my < sy + sh
+    sortIconRect[1], sortIconRect[2], sortIconRect[3], sortIconRect[4] = sx, sy, sw, sh
+    T.tileFrame(self, sx, sy, sw, sh, sortHover and T.color.accent or T.color.tileEdge, 1, FRAME_PX)
+    KnoxLootPanel.drawIcon(self, sortIconRect, "sort", sortHover and T.color.accent or T.color.text, 1, true)
+    if sortHover then KnoxLootPanel.drawHeaderHint(self, getText("IGUI_Knox_SortFull"), 0, sx, sy, sw) end
 end
 
 -- Settings preview, 2026-11-23: render the bag and its grid with no input,
@@ -229,6 +245,11 @@ function KnoxContainerWindow:onMouseDown(x, y)
         return true
     end
     self:activate()
+    local sx, sy, sw, sh = self:sortRect()
+    if x >= sx and x < sx + sw and y >= sy and y < sy + sh then
+        if not KnoxDrag.isActive() then KnoxOrder.sort(self.view) end
+        return true
+    end
     if y < self.headerH then
         KnoxWindowDrag.begin(self, x, y, self.headerH)
     elseif self.host.startSelectionBand then

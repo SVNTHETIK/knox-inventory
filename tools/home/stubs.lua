@@ -30,6 +30,8 @@ Events = {OnTick = event("OnTick"), OnEquipPrimary = event("OnEquipPrimary"), On
 
 ISTimedActionQueue = {queues = {}}
 ISBaseTimedAction = {perform = function() end, stop = function() end}
+function ISBaseTimedAction:derive(name) return setmetatable({ Type = name }, { __index = self }) end
+ISCraftingUI = {ReturnItemToOriginalContainer = function() end}
 
 TEST_CLOCK = 1000
 function getTimestampMs() return TEST_CLOCK end

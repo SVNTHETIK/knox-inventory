@@ -812,7 +812,8 @@ do
     same("cells: stacks, a bat, a hidden thing", L, bag.inv)
     check("cells: kept on the build", G.cellsOf(L) == L.used and L.used ~= nil)
 
-    -- the player's own: a hammer in the hand, a knife on the hotbar in a bag on the back
+    -- The hotbar scans only the main inventory. A stale slot in a pack
+    -- must not hide loot (SA_AS, Knox Packs, 26 Dec 2026).
     local p = player({})
     local hammer = p.inv:add(item("Base.Hammer"))
     function p:getPrimaryHandItem() return hammer end
@@ -821,14 +822,30 @@ do
     local knife = pack.inv:add(item("Base.HuntingKnife"))
     function knife:getAttachedSlot() return 2 end
     pack.inv:add(item("Base.Pen"))
+    local belt = p.inv:add(item("Base.HuntingKnife"))
+    function belt:getAttachedSlot() return 2 end
     local PL = G.build(p.inv, p)
-    local inHand = false
-    for _, e in ipairs(PL.placed) do if e.item == hammer then inHand = true end end
-    check("cells: the hammer in the hand has no tile", not inHand)
+    local function visible(layout, it)
+        for _, e in ipairs(layout.placed) do if e.item == it then return true end end
+        return false
+    end
+    check("cells: the hammer in the hand has no tile", not visible(PL, hammer))
+    check("cells: actual hotbar item has no tile", G.isEquippedNow(belt, p) and not visible(PL, belt))
     same("cells: what is in the hand counted all the same", PL, p.inv)
     local BL = G.build(pack.inv, p)
-    check("cells: the knife on the hotbar has no tile", #BL.placed == 1, #BL.placed .. " tiles")
-    same("cells: in a bag on the player, what is on the hotbar counted", BL, pack.inv)
+    check("cells: stale slot in a carried bag", visible(BL, knife) and not G.isEquippedNow(knife, p))
+    same("cells: carried bag with stale slot counted once", BL, pack.inv)
+    local inner = pack.inv:add(item("Base.Bag_Schoolbag", {capacity = 15}))
+    local roll = inner.inv:add(item("Base.SleepingBag_Camo_Packed"))
+    function roll:getAttachedSlot() return 5 end
+    check("cells: sleeping bag in nested pack", visible(G.build(inner.inv, p), roll))
+    table.remove(pack.inv.items)
+    container("floor", 100):add(inner)
+    check("cells: sleeping bag in dropped pack", visible(G.build(inner.inv, p), roll))
+    p.inv:add(inner)
+    function p:isEquipped(it) return it == inner end
+    check("cells: worn pack stays off the grid", not visible(G.build(p.inv, p), inner))
+    check("cells: sleeping bag in worn pack", visible(G.build(inner.inv, p), roll) and roll:getAttachedSlot() == 5)
     -- (a dead one's knife on its belt is loot: a tile, as before)
     local body = container("corpse", 30)
     local loot = body:add(item("Base.HuntingKnife"))

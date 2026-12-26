@@ -27,6 +27,11 @@
 require "Knox/KnoxTheme"
 require "Knox/KnoxGrid"
 require "Knox/KnoxDrag"
+require "TimedActions/ISInventoryTransferAction"
+require "TimedActions/ISDropWorldItemAction"
+require "ISUI/ISCraftingUI"
+require "TimedActions/ISWashClothing"
+require "Entity/TimedActions/ISHandcraftAction"
 
 KnoxHome = KnoxHome or {}
 local H = KnoxHome
@@ -408,6 +413,277 @@ end
 
 local function mine(character)
     return character ~= nil and instanceof(character, "IsoPlayer") and character:isLocalPlayer()
+end
+
+-- Author, 2026-12-26: a floor transfer loses the surface and offset. Wait
+-- until Eat.complete has run (after perform in solo), then use Place Item.
+-- An empty optional step must finish normally so later transfers survive.
+local WorldMeal = ISBaseTimedAction:derive("KnoxWorldMealReturn")
+
+function WorldMeal:isValid() return true end
+
+local function mealResult(step, inv)
+    local food = inv:getItemById(step.foodId)
+    if food then return food end
+    if not step.emptyType or not step.before then return nil end
+    local items, found = inv:getItems(), nil
+    for i = 0, items:size() - 1 do
+        local it = items:get(i)
+        if it:getFullType() == step.emptyType and not step.before[it:getID()] then
+            if found then return nil end
+            found = it
+        end
+    end
+    return found
+end
+
+function WorldMeal:perform()
+    local player = self.character
+    local sq = getCell():getGridSquare(self.x, self.y, self.z)
+    local here = player:getCurrentSquare()
+    if sq and here and not player:getVehicle() and not player:isDead()
+            and (sq == here or (sq:isAdjacentTo(here) and not sq:isBlockedTo(here))) then
+        local inv = player:getInventory()
+        local item = mealResult(self, inv)
+        -- Author's error, 2026-12-26: only Moveable has CanBeDroppedOnFloor.
+        if item and item:getContainer() == inv
+                and (not instanceof(item, "Moveable") or item:CanBeDroppedOnFloor())
+                and not KnoxGrid.isEquippedNow(item, player) and not KnoxGrid.pendingOf(item) then
+            local place = ISDropWorldItemAction:new(player, item, sq, self.ox, self.oy, self.oz, self.rz, false)
+            place.isPlaceItem = sq ~= here
+            if place:isValid() then
+                if not isClient() and self.extended then
+                    local complete = place.complete
+                    local rx, ry = self.rx, self.ry
+                    function place:complete()
+                        local ok = complete(self)
+                        local wi = ok and self.item:getWorldItem()
+                        if wi then
+                            self.item:setWorldXRotation(rx)
+                            self.item:setWorldYRotation(ry)
+                            wi:setExtendedPlacement(true)
+                        end
+                        return ok
+                    end
+                end
+                self:addAfter(place)
+            end
+        end
+    end
+    ISBaseTimedAction.perform(self)
+end
+
+local function queueWorldMeal(player, item, wi, eat)
+    local sq = wi:getSquare()
+    local step = ISBaseTimedAction.new(WorldMeal, player)
+    step.maxTime = 1
+    step.stopOnWalk, step.stopOnRun, step.stopOnAim = false, false, false
+    step.foodId = item:getID()
+    step.x, step.y, step.z = sq:getX(), sq:getY(), sq:getZ()
+    step.ox, step.oy, step.oz = wi:getOffX(), wi:getOffY(), wi:getOffZ()
+    step.extended = wi:isExtendedPlacement()
+    step.rx, step.ry, step.rz = item:getWorldXRotation(), item:getWorldYRotation(), item:getWorldZRotation()
+    local empty = item:getReplaceOnUse()
+    if empty and empty ~= "" then
+        step.emptyType = moduleDotType(item:getModule(), empty)
+        -- Snapshot at the meal, not at menu click: earlier meals may leave
+        -- other identical pots in the inventory.
+        local start = eat.start
+        function eat:start()
+            local items = player:getInventory():getItems()
+            step.before = {}
+            for i = 0, items:size() - 1 do
+                local it = items:get(i)
+                if it:getFullType() == step.emptyType then step.before[it:getID()] = true end
+            end
+            return start(self)
+        end
+    end
+    return ISTimedActionQueue.add(step)
+end
+
+local originalReturn = ISCraftingUI.ReturnItemToOriginalContainer
+function ISCraftingUI.ReturnItemToOriginalContainer(player, item)
+    local wi = item and item.getWorldItem and item:getWorldItem()
+    if wi and instanceof(wi, "IsoWorldInventoryObject") and wi:getSquare()
+            and mine(player) and on() and instanceof(item, "Food") then
+        local q = ISTimedActionQueue.queues[player]
+        for i = q and #q.queue or 0, 1, -1 do
+            local a = q.queue[i]
+            if a.Type == "ISEatFoodAction" and a.item == item then
+                if queueWorldMeal(player, item, wi, a) then return end
+                break
+            end
+        end
+    end
+    return originalReturn(player, item)
+end
+
+-- The author, 2026-12-26: B42 can start putting food back before Eat
+-- consumes it. On the next validity check the game marks it dontAdd,
+-- but update would forceStop and clear every transfer behind it. Finish
+-- just this optional return as an empty step, as start does for dontAdd.
+if ISInventoryTransferAction then
+    local valid = ISInventoryTransferAction.isValid
+    function ISInventoryTransferAction:isValid()
+        local ok = valid(self)
+        if not self.allowMissingItems or (ok and not self.dontAdd) then return ok end
+        if not self.item or not self.action or isClient()
+                or not mine(self.character) or not T.on("inventory") then return ok end
+        if self.srcContainer ~= self.character:getInventory() or not self.destContainer then return ok end
+        -- A consumed crafting ingredient fails even before vanilla sets dontAdd.
+        if (ok and self.dontAdd) or (not ok and self.item:getIsCraftingConsumed()
+                and not self.srcContainer:contains(self.item)) then
+            self.dontAdd = true
+            self.action:setTime(0)
+            return true
+        end
+        return ok
+    end
+end
+
+-- The author, 2026-12-25: a successful wash joins an existing stack.
+-- Washing can clean the original item or replace it with a new one.
+function H.noteWash(action)
+    if not T.on("inventory") or not mine(action.character) then return end
+    if instanceof(action.item, "Clothing") or instanceof(action.item, "InventoryContainer") then return end
+    local ft = action.item:getItemAfterCleaning()
+    if not ft then return end
+    local before = {}
+    local items = action.character:getInventory():getItems()
+    for i = 0, items:size() - 1 do
+        local it = items:get(i)
+        if it:getFullType() == ft then before[it:getID()] = true end
+    end
+    action.knoxWashType, action.knoxWashBefore = ft, before
+end
+
+function H.washResult(action)
+    if action.knoxWashHandled or not T.on("inventory") or not mine(action.character) then return nil end
+    -- In solo the old DEV perform hook can still ask before complete cleans the item.
+    local queue = ISTimedActionQueue.queues[action.character]
+    if not isClient() and queue and queue.queue[1] == action then return nil end
+    local inv, original = action.character:getInventory(), action.item
+    local ft, before = action.knoxWashType, action.knoxWashBefore
+    if inv:contains(original) then
+        if not before then return original end
+        return nil
+    end
+    if not before then return nil end
+    local result
+    local items = inv:getItems()
+    for i = 0, items:size() - 1 do
+        local it = items:get(i)
+        if it:getFullType() == ft and not before[it:getID()] then
+            if result then return nil end   -- cannot distinguish the wash result from another arrival
+            result = it
+        end
+    end
+    return result
+end
+
+function H.stackWashed(player, item)
+    if not item or not KnoxGrid.isStackable(item) or KnoxGrid.isEquippedNow(item, player)
+            or KnoxGrid.pendingOf(item) then return end
+    local inv = player:getInventory()
+    if item:getContainer() ~= inv then return end
+    local w, h = KnoxFootprint.get(item)
+    local e = {item = item, items = {item}, w = w, h = h}
+    if KnoxActions.isLocked(e) then return end
+
+    local function join(container, layout)
+        local onto = KnoxDrag.joinTarget(layout, e)
+        if not onto then return false end
+        KnoxGrid.setStackId(e.items, onto.item:getModData().knoxS, container ~= inv and e or nil)
+        if container == inv then
+            KnoxGrid.writePlace(e, layout.key, onto.x, onto.y, onto.r)
+        else
+            KnoxDrag.moveTo(player, e, sourceIn(item, inv), layout, onto.x, onto.y, onto.r)
+        end
+        markViews()
+        return true
+    end
+
+    local pockets = KnoxGrid.build(inv, player, true)
+    for _, tile in ipairs(pockets.placed) do
+        if #tile.items > 1 then
+            for _, member in ipairs(tile.items) do
+                if member == item then return end   -- already in a compatible stack
+            end
+        end
+    end
+    if join(inv, pockets) then return end
+
+    local items = inv:getItems()
+    for i = 0, items:size() - 1 do
+        local bag = items:get(i)
+        if instanceof(bag, "InventoryContainer") and KnoxGrid.isEquippedNow(bag, player) then
+            local container = bag:getInventory()
+            if container and KnoxDrag.allowedIn(item, container, player)
+                    and join(container, KnoxGrid.build(container, player, true)) then return end
+        end
+    end
+end
+
+if ISWashClothing and not ISWashClothing.knoxStackHooked then
+    ISWashClothing.knoxStackHooked = true
+    local start, perform = ISWashClothing.start, ISWashClothing.perform
+    ISWashClothing.start = function(self, ...)
+        if isClient() then H.noteWash(self) end
+        return start(self, ...)
+    end
+    ISWashClothing.perform = function(self, ...)
+        if not isClient() then return perform(self, ...) end
+        local item = H.washResult(self)
+        local result = perform(self, ...)
+        H.stackWashed(self.character, item)
+        return result
+    end
+end
+
+if ISWashClothing and not ISWashClothing.knoxStackCompleteHooked then
+    ISWashClothing.knoxStackCompleteHooked = true
+    local complete = ISWashClothing.complete
+    ISWashClothing.complete = function(self, ...)
+        -- In solo play the successful completion adds the replacement
+        -- synchronously. Take the snapshot here, next to the actual change.
+        H.noteWash(self)
+        local result = complete(self, ...)
+        if result then
+            local clean = H.washResult(self)
+            if clean then
+                self.knoxWashHandled = true
+                H.stackWashed(self.character, clean)
+            end
+        end
+        return result
+    end
+end
+
+if ISHandcraftAction and not ISHandcraftAction.knoxStackCleaningHooked then
+    ISHandcraftAction.knoxStackCleaningHooked = true
+    local performRecipe = ISHandcraftAction.performRecipe
+    ISHandcraftAction.performRecipe = function(self, ...)
+        -- Cleaning with carried water is a recipe, not ISWashClothing.
+        -- Snapshot the inventory so an earlier output from the same craft
+        -- cannot be mistaken for this result during a batch.
+        local player = self.character
+        if not (T.on("inventory") and mine(player) and self.craftRecipe
+                and self.craftRecipe:getName() == "CleanBandage" and self.logic) then
+            return performRecipe(self, ...)
+        end
+        local items = player:getInventory():getItems()
+        local before = {}
+        for i = 0, items:size() - 1 do before[items:get(i):getID()] = true end
+        local result = performRecipe(self, ...)
+        local outputs = ArrayList.new()
+        self.logic:getCreatedOutputItems(outputs)
+        for i = 0, outputs:size() - 1 do
+            local clean = outputs:get(i)
+            if not before[clean:getID()] then H.stackWashed(player, clean) end
+        end
+        return result
+    end
 end
 
 -- every timed action of the character that ends (done or stopped): taking into a hand,

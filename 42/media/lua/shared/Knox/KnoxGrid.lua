@@ -636,18 +636,26 @@ local function dropWanted(item, t)
     -- wanted place there is let go of. Left, it waited on the thing for good, and the thing
     -- the game took out of its bag later lay down there as if the player had put it there -
     -- not going back (the author's bench, 2026-11-07: the flashlight's silhouette in the pockets)
-    if t and t.kind == "grid" and t.container and item:getContainer() ~= t.container then
-        local md = item:getModData()
-        if type(md.knoxP) == "table" and md.knoxP.k == t.key then
-            md.knoxP = nil
-            told(item, "knoxP")
-            -- Only restore this item's original stack if the transfer did
-            -- not happen and no later edit has superseded it.
-            local undo = t.stackUndo
-            if undo and md.knoxS == undo.id and item:getContainer() == undo.from and md.knoxS ~= undo[item] then
-                md.knoxS = undo[item]
-                told(item, "knoxS")
-            end
+    if not t or t.kind ~= "grid" or not t.container then return end
+    local actual = item:getContainer()
+    if actual == t.container then return end
+    -- The author, 2026-12-25: a successful drop lives on a world square
+    -- before the game's floor list is filled again. Keep the requested cell
+    -- until the floor grid reads it, even with no ItemContainer on the item.
+    if t.container:getType() == "floor" and (not actual or actual:getType() == "floor") then
+        local worldItem = item.getWorldItem and item:getWorldItem()
+        if worldItem and worldItem:getSquare() then return end
+    end
+    local md = item:getModData()
+    if type(md.knoxP) == "table" and md.knoxP.k == t.key then
+        md.knoxP = nil
+        told(item, "knoxP")
+        -- Only restore this item's original stack if the transfer did
+        -- not happen and no later edit has superseded it.
+        local undo = t.stackUndo
+        if undo and md.knoxS == undo.id and actual == undo.from and md.knoxS ~= undo[item] then
+            md.knoxS = undo[item]
+            told(item, "knoxS")
         end
     end
 end
@@ -1178,13 +1186,20 @@ local function lieOnPlayer(item, player)
     return inPlayers(item:getContainer(), player)
 end
 
+-- ISHotbar:reloadIcons only scans the main inventory. An item in a pack
+-- can still carry its old slot number (SA_AS, Knox Packs, 2026-12-26).
+function KnoxGrid.hotbarSlot(item, player)
+    local slot = item:getAttachedSlot()
+    if slot and slot > -1 and item:getContainer() == player:getInventory() then return slot end
+    return nil
+end
+
 -- (`hand1`, `hand2`: the player's hands, looked at once for a whole grid's build)
 local function equippedOn(item, player, hand1, hand2)
     -- items in hands stay in the main inventory; isEquipped() doesn't count them in B42
     if item == hand1 or item == hand2 then return true end
     if player:isEquipped(item) or item:isEquipped() then return true end
-    local slot = item:getAttachedSlot()
-    return slot ~= nil and slot > -1
+    return KnoxGrid.hotbarSlot(item, player) ~= nil
 end
 
 --- Is `container` on the character: its inventory, or (deep) in it? A news post's pretend

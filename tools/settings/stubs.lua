@@ -3,6 +3,9 @@
 -- (a letter is 7 px, a capital's line 16), ISPanel as far as a window goes, a
 -- screen whose height the test sets, the mouse the test moves.
 require = function() end
+ISWearClothing = {}
+ISClothingExtraAction = {}
+ISWorldObjectContextMenu = {}
 
 clock = 1000
 function getTimestampMs() return clock end

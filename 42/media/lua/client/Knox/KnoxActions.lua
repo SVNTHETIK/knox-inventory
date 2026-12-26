@@ -1,6 +1,8 @@
 -- Actions on tiles that aren't plain drags: quick transfer (Shift+click),
 -- take all, sort, split a stack, Alt+click on a single item.
 
+require "TimedActions/ISWearClothing"
+require "TimedActions/ISClothingExtraAction"
 require "Knox/KnoxGrid"
 require "Knox/KnoxDrag"
 require "Knox/KnoxSelect"
@@ -25,8 +27,6 @@ end
 -- "Grab" options use it too. Kept in the save (the author, 2026-10-29: after a
 -- load it was the pockets again): its container key, as the sections' order -
 -- in the character's modData, in a game with others by the server (KnoxNet).
-A.active = nil
-
 local AGAIN_MS = 1000   -- a bag remembered and not worn (yet): looked for again after this
 
 local function savedKey(player)
@@ -89,6 +89,74 @@ function A.setActive(container, playerNum)
         if page.inventoryPane then page.inventoryPane.inventory = container end
     end
 end
+
+-- The author, 2026-12-25: auto-select the first worn bag when all the player
+-- had was pockets. Remember the transition even with the Knox screen closed.
+local hadBags = setmetatable({}, {__mode = "k"})
+
+local function equipmentChanged(player, initialise)
+    if not player or not instanceof(player, "IsoPlayer") or not player:isLocalPlayer() then return end
+    local inv = player:getInventory()
+    if not inv then return end
+    local items = inv:getItems()
+    local bag, container
+    for i = 0, items:size() - 1 do
+        local item = items:get(i)
+        if instanceof(item, "InventoryContainer") and KnoxGrid.isEquippedNow(item, player) then
+            local contents = item:getInventory()
+            if contents then
+                if bag then
+                    hadBags[player] = true
+                    return
+                end
+                bag, container = item, contents
+            end
+        end
+    end
+    local first = hadBags[player] == false and bag ~= nil
+    hadBags[player] = bag ~= nil
+    if not initialise and first and KnoxTheme.on("inventory") and player:getWornItems():contains(bag) then
+        A.setActive(container, player:getPlayerNum())
+        local s = screen()
+        if s and s.inventory and s:player() == player then s.inventory.lastCheckMs = 0 end
+    end
+end
+
+-- B42 raises OnClothingUpdated in perform, before complete sets the worn bag.
+-- Read the settled slots once, including when the inventory UI is closed.
+local changedPlayers = {}
+local function readChangedEquipment()
+    Events.OnTick.Remove(readChangedEquipment)
+    for _, player in ipairs(changedPlayers) do equipmentChanged(player, false) end
+    table.wipe(changedPlayers)
+end
+
+local function onEquipmentChanged(player)
+    if not player or not instanceof(player, "IsoPlayer") or not player:isLocalPlayer() then return end
+    for _, changed in ipairs(changedPlayers) do
+        if changed == player then return end
+    end
+    if #changedPlayers == 0 then Events.OnTick.Add(readChangedEquipment) end
+    table.insert(changedPlayers, player)
+end
+
+local function onCreatePlayer(_, player)
+    equipmentChanged(player, true)
+end
+
+function A.knoxHotReload()
+    for pn = 0, getNumActivePlayers() - 1 do equipmentChanged(getSpecificPlayer(pn), true) end
+end
+
+Events.OnCreatePlayer.Add(onCreatePlayer)
+Events.OnGameStart.Add(A.knoxHotReload)
+Events.OnClothingUpdated.Add(onEquipmentChanged)
+Events.OnEquipPrimary.Add(onEquipmentChanged)
+Events.OnEquipSecondary.Add(onEquipmentChanged)
+KnoxTheme.offInGame(Events.OnCreatePlayer, onCreatePlayer, "inventory")
+KnoxTheme.offInGame(Events.OnClothingUpdated, onEquipmentChanged, "inventory")
+KnoxTheme.offInGame(Events.OnEquipPrimary, onEquipmentChanged, "inventory")
+KnoxTheme.offInGame(Events.OnEquipSecondary, onEquipmentChanged, "inventory")
 
 --- Grid views of the character (pockets, bags), the active container first.
 function A.playerViews()
@@ -600,6 +668,203 @@ function A.takeOut(entity, part, view, player)
     view:markDirty()
 end
 
+-- Wear can finish after the inventory has closed. Reuse the game's live
+-- list of reachable containers then, never a saved list from the old screen.
+local function canReturnTo(dest, player)
+    if screen() then return A.isReachable(dest, player) end
+    local page = getPlayerLoot(player:getPlayerNum())
+    if not page then return false end
+    page:refreshBackpacks()
+    local root = dest:getOutermostContainer() or dest
+    for _, b in ipairs(page.backpacks or {}) do
+        if b.inventory == root then return true end
+    end
+    return false
+end
+
+--- Put a displaced item in the grid the new one came from (the author, 2026-12-26).
+local function returnDisplacedItem(player, item, incoming, source)
+    local dest = source.container
+    local from = item:getContainer()
+    if from ~= player:getInventory() or KnoxGrid.isEquippedNow(item, player) or KnoxGrid.pendingOf(item) then return end
+    if not KnoxGrid.onCharacter(dest, player) then
+        if item:isFavorite() or not canReturnTo(dest, player) then return end
+        local root = dest:getOutermostContainer() or dest
+        local parent = root:getParent()
+        if parent and instanceof(parent, "IsoThumpable") and parent:isLockedToCharacter(player) then return end
+        if dest:getType() == "floor" and player:getVehicle() then return end
+    end
+    if not KnoxDrag.allowedIn(item, dest, player) then return end
+
+    local layout = KnoxGrid.build(dest, player, true)
+    if layout.key ~= source.key then return end
+    local w, h = KnoxFootprint.get(item)
+    local e = {item = item, items = {item}, w = w, h = h}
+    local x, y, r = source.x, source.y, source.r
+    local at = layout:cellAt(x, y)
+    local ignore
+    if at and at.held and at.item == incoming then
+        ignore = at
+    elseif from == dest then
+        -- The pockets may have already placed the old item across some of
+        -- the target cells, even when its top-left cell is elsewhere.
+        for _, placed in ipairs(layout.placed) do
+            if placed.item == item and #placed.items == 1 then
+                ignore = placed
+                break
+            end
+        end
+    end
+    local dw, dh = KnoxGrid.dims(e, r)
+    local function fits(width, height)
+        return (layout.free or y + height <= layout.baseRows) and layout:fits(x, y, width, height, ignore)
+    end
+    if not fits(dw, dh) then
+        if not fits(dh, dw) then
+            if from == dest then return end   -- already in this container
+            x, y, r = layout:findFree(e, ignore)
+        else
+            r = 1 - r
+        end
+    end
+    if not x then return end
+    KnoxDrag.ownTile(e)
+    KnoxDrag.moveTo(player, e, nil, layout, x, y, r)
+    if from == dest then
+        for _, v in ipairs(A.allViews()) do
+            if v.layout and v.layout.container == dest then v:markDirty() end
+        end
+    end
+    return true
+end
+
+--- In solo B42 calls perform before complete. Only complete changes the slots.
+local function watchEquipReturn(action, player, item, source, wear)
+    -- An explicit grid drop has the exact cell, including an unsaved rotation.
+    if action.knoxReturnSource then
+        action.knoxReturnSource(source)
+        return
+    end
+    action.knoxReturnSource = function(origin) source = origin end
+    local variant = action.Type == "ISClothingExtraAction"
+    local displaced, primary, secondary
+    local function remember()
+        if variant then
+            -- A variant can go on a different body location (e.g. the other wrist).
+            local worn = player:getWornItems()
+            displaced = {}
+            for i = 0, worn:size() - 1 do displaced[i + 1] = worn:get(i):getItem() end
+        elseif wear then
+            displaced = KnoxEquip.replacedBy(player, item, true)
+        end
+        if not wear or variant or item:hasTag(ItemTag.REPLACE_PRIMARY) then
+            primary = player:getPrimaryHandItem()
+            if not wear then secondary = player:getSecondaryHandItem() end
+        end
+    end
+    local function returnItems(incoming)
+        if variant then
+            -- The game replaces the original object. Match only a newly worn
+            -- instance of the requested type, not a second copy already worn.
+            incoming = nil
+            local worn = player:getWornItems()
+            for i = 0, worn:size() - 1 do
+                local it = worn:get(i):getItem()
+                if it:getFullType() == action.extra or it:getType() == action.extra then
+                    local known = false
+                    for _, old in ipairs(displaced) do
+                        if old == it then known = true break end
+                    end
+                    if not known then incoming = it break end
+                end
+            end
+            if incoming and not incoming:hasTag(ItemTag.REPLACE_PRIMARY) then primary = nil end
+        end
+        if not incoming or not KnoxGrid.isEquippedNow(incoming, player) then return end
+        if displaced then
+            for _, other in ipairs(displaced) do
+                if not variant or not player:isEquippedClothing(other) then
+                    if returnDisplacedItem(player, other, incoming, source) then incoming = nil end
+                    if primary == other then primary = nil end
+                end
+            end
+        end
+        -- A held silhouette can cover the first transfer's reservation.
+        -- Only one of the two displaced hand items may reuse those cells.
+        if primary and returnDisplacedItem(player, primary, incoming, source) then incoming = nil end
+        if secondary and secondary ~= primary then returnDisplacedItem(player, secondary, incoming, source) end
+    end
+    if not isClient() then
+        local complete = action.complete
+        function action:complete()
+            remember()
+            local result = complete(self)
+            if result then returnItems(self.item) end
+            return result
+        end
+        return
+    end
+    -- On a client the server owns complete and start may rebind the item.
+    remember()
+    local start, perform = action.start, action.perform
+    function action:start()
+        remember()
+        return start(self)
+    end
+    function action:perform()
+        local result = perform(self)
+        returnItems(self.item)
+        return result
+    end
+end
+
+-- Author, 2026-12-26: catch both B42 wear actions at construction, before
+-- queued transfers run. A change to an already worn item frees no grid cell.
+local function watchWear(action, player, item)
+    if action and item and item:getContainer() and instanceof(player, "IsoPlayer")
+            and Knox and Knox.forPlayer(player:getPlayerNum()) and player == getSpecificPlayer(player:getPlayerNum())
+            and KnoxEquip and KnoxEquip.wearSourceOf and not KnoxGrid.isEquippedNow(item, player) then
+        local source = KnoxEquip.wearSourceOf(item, player)
+        if source then watchEquipReturn(action, player, item, source, true) end
+    end
+    return action
+end
+
+local newWear = ISWearClothing.new
+function ISWearClothing:new(player, item, ...)
+    return watchWear(newWear(self, player, item, ...), player, item)
+end
+
+local newVariant = ISClothingExtraAction.new
+function ISClothingExtraAction:new(player, item, ...)
+    return watchWear(newVariant(self, player, item, ...), player, item)
+end
+
+--- Alt+click and drops onto equipment slots return displaced items to the source grid.
+function A.equipWithReturn(player, item, source, kind, primary)
+    local queues = ISTimedActionQueue and ISTimedActionQueue.queues
+    local before = queues and queues[player]
+    local n0 = before and #before.queue or 0
+    local wear = kind == "wear"
+    if wear then
+        KnoxEquip.wearItem(player, item, source)
+    elseif kind == "both" then
+        KnoxEquip.equipBoth(player, item, source)
+    else
+        KnoxEquip.equipHand(player, item, primary, source)
+    end
+    -- Move sources use `key`; saved grid places use `k`.
+    if queues and source and source.kind == "grid" and source.container
+        and KnoxGrid.validPlace({k = source.key, x = source.x, y = source.y}) then
+        local queued = queues[player]
+        local q = queued and queued.queue
+        local action = q and #q > n0 and q[#q]
+        if action and action.item == item and action.Type == (wear and "ISWearClothing" or "ISEquipWeaponAction") then
+            watchEquipReturn(action, player, item, source, wear)
+        end
+    end
+end
+
 --- Alt+click: a stack opens the split dialog (a stack of two has nothing to
 --- choose and splits 1 + 1 at once); a single item is put on or taken in hand
 --- when it can be.
@@ -615,13 +880,10 @@ function A.alt(entity, view, player)
     local item = entity.item
     local source = KnoxDrag.sourceOf(entity, view)
     if KnoxEquip.wearLoc(item) ~= "" then
-        KnoxEquip.wearItem(player, item, source)
+        A.equipWithReturn(player, item, source, "wear")
     elseif instanceof(item, "HandWeapon") then
-        if item:isTwoHandWeapon() or item:isRequiresEquippedBothHands() then
-            KnoxEquip.equipBoth(player, item, source)
-        else
-            KnoxEquip.equipHand(player, item, true, source)
-        end
+        local kind = (item:isTwoHandWeapon() or item:isRequiresEquippedBothHands()) and "both" or "hand"
+        A.equipWithReturn(player, item, source, kind, true)
     end
 end
 

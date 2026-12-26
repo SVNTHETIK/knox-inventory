@@ -169,7 +169,7 @@ end
 --- One pass of the game's tooltip code (measure or draw), in Knox's style when
 --- available; `noTitle`: leave the game's name line out.
 --- The item's description (its prose, not its stats), or nil.
-local function descriptionOf(item)
+local function originalDescription(item)
     local key = item.getTooltip and item:getTooltip()
     local text = key and key ~= "" and getTextOrNull(key)
     if not text or text == "" then return nil end
@@ -186,7 +186,10 @@ end
 
 local function doTooltip(tip, noTitle, wrapWidth, fade)
     if not tip.item then return false end
-    if worldless(tip.item, tip.knoxModuleSample) then
+    -- Author, 2026-12-26: B42 Clothing.DoTooltip calls equals on a missing
+    -- body location (Spongie tweed jacket). Even pcall logs it every frame.
+    tip.knoxMissingLocation = instanceof(tip.item, "Clothing") and tip.item:getBodyLocation() == nil
+    if tip.knoxMissingLocation or worldless(tip.item, tip.knoxModuleSample) then
         -- the header only from the game: its lines come from worldRows
         local styled = T.javaFonts and isItem(tip.item) and knoxTooltipBegin("body", "title", fontSize(), itemName(tip))
         if styled then
@@ -210,7 +213,7 @@ local function doTooltip(tip, noTitle, wrapWidth, fade)
             local inv = instanceof(tip.item, "InventoryContainer") and tip.item:getInventory()
             if inv and knoxTooltipKnownOnly and KnoxSearch and KnoxSearch.needs(inv) then knoxTooltipKnownOnly(true) end
             -- the description gets its own block under the stats (drawn here)
-            local desc = descriptionOf(tip.item)
+            local desc = originalDescription(tip.item)
             if desc then knoxTooltipDropLine(desc) end
         end
         if styled and wrapWidth then knoxTooltipWrapWidth(wrapWidth) end
@@ -239,7 +242,7 @@ local function round2(v) return math.floor(v * 100 + 0.5) / 100 end
 --- `nameW` px (nil: one line).
 local function headerFor(item, name, nameW, sample)
     local h = {name = name, nameF = T.fontHeader, subF = T.fontText}
-    local cat = item:getDisplayCategory() or ""
+    local cat = T.displayCategory(item) or ""
     local catName = getTextOrNull("IGUI_ItemCat_" .. cat) or cat
     local fw, fh = KnoxFootprint.get(item)
     if sample then fw, fh = sample.w, sample.h end
@@ -560,6 +563,30 @@ local function worldRows(item, rows, sample)
     end
 end
 
+-- Use the same stats as Inspect without asking the game to compare slots.
+local function clothingRows(tip)
+    local item, now = tip.item, getTimestampMs()
+    if tip.knoxStatsItem == item and now - tip.knoxStatsMs < 250 then return tip.knoxStatsRows end
+    local rows = {}
+    local function stat(key, fraction)
+        if fraction and fraction > 0 then
+            table.insert(rows, {label = getText("IGUI_Knox_Stat_" .. key), frac = fraction})
+        end
+    end
+    local max = item:getConditionMax()
+    if max > 0 then
+        table.insert(rows, {label = getText("IGUI_Knox_Stat_Condition"), frac = item:getCondition() / max})
+    end
+    stat("Insulation", item:getInsulation())
+    stat("Wind", item:getWindresistance())
+    stat("Water", item:getWaterResistance())
+    stat("Bite", item:getBiteDefense() / 100)
+    stat("Scratch", item:getScratchDefense() / 100)
+    if item.getBulletDefense then stat("Bullet", item:getBulletDefense() / 100) end
+    tip.knoxStatsItem, tip.knoxStatsMs, tip.knoxStatsRows = item, now, rows
+    return rows
+end
+
 local function extraRows(item, sample)
     local rows = {}
     if isItem(item) then
@@ -677,7 +704,7 @@ local function renderTip(self, fold)
         end
         -- meter rows of other mods, right under the game's lines
         local sample = self.knoxModuleSample
-        rows = extraRows(self.item, sample)
+        rows = self.knoxMissingLocation and clothingRows(self) or extraRows(self.item, sample)
         if #rows > 0 then
             local leading = descLineH - T.fontH(T.fontText)
             rowsH = #rows * descLineH - leading
@@ -713,12 +740,16 @@ local function renderTip(self, fold)
                 addLines(text, c, bullet, true)
             end
         end
-        local text = descriptionOf(self.item)
+        local text, hint = T.itemDescription(self.item)
         if text then
             -- one block (its line breaks fall mid-sentence), the same sand
             -- marker as the notes on its first line
             if notesN > 0 then table.insert(desc, {sep = true}) end
             addLines(text, T.color.text, bullet, true)
+            if hint then
+                table.insert(desc, {gap = true})
+                addLines(hint, T.color.text, bullet, true)
+            end
         end
         if #desc > 0 then
             for _, l in ipairs(desc) do
@@ -802,7 +833,7 @@ local function renderTip(self, fold)
         local ry = GAP + hd.h + GAP + bodyH
         if bodyH > 0 then ry = ry + descLineH - T.fontH(T.fontText) end
         local meterStart
-        if self.knoxModuleSample then
+        if self.knoxModuleSample or self.knoxMissingLocation then
             for _, row in ipairs(rows) do
                 if row.frac then meterStart = math.max(meterStart or 0, T.measure(T.fontText, row.label) + 12) end
             end

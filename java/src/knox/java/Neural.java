@@ -39,7 +39,8 @@ public final class Neural implements AutoCloseable {
     final long window;
     boolean waitForOwner;
     private final boolean interactive;
-    private boolean allowSR,allowFG;
+    private boolean allowSR,allowFG,waitingForKit;
+    private int savedAA=MSAA;
     private int wanted=MSAA,selected=-1,requested=1,maximum=2;
     private String message="";
     private Reconstructor sr;
@@ -81,7 +82,11 @@ public final class Neural implements AutoCloseable {
         nativeDir=KnoxNGX.directory();
         String gpu=glGetString(GL_RENDERER);
         allowFG=GL.getCapabilities().OpenGL43;
-        allowSR=allowFG && gpu!=null && gpu.toUpperCase(Locale.ROOT).contains("RTX") && KnoxNGX.available(nativeDir);
+        var caps=GL.getCapabilities();
+        boolean supported=allowFG && caps.GL_EXT_memory_object && caps.GL_EXT_memory_object_win32
+            && caps.GL_EXT_win32_keyed_mutex && gpu!=null && gpu.toUpperCase(Locale.ROOT).contains("RTX");
+        allowSR=supported && KnoxNGX.available(nativeDir);
+        waitingForKit=supported && !allowSR;
         wanted=MSAA;
         System.out.printf("[Knox] winter %s, DLSS %s, Knox FG %s%n",gpu,allowSR,allowFG);
     }
@@ -91,7 +96,7 @@ public final class Neural implements AutoCloseable {
     public void requestAA(int next){
         message="";
         srError=false;
-        wanted=range(next);
+        savedAA=wanted=range(next);
         if(wanted>=DLAA&&!allowSR){wanted=MSAA;message="DLSS недоступен";}
         dirty=true;
     }
@@ -271,6 +276,13 @@ public final class Neural implements AutoCloseable {
         return loaded!=null&&loaded.w()==ow&&loaded.h()==oh&&loaded.inputW()==iw&&loaded.inputH()==ih;
     }
     private void configure(int width,int height,boolean focus,long now){
+        // An automatic upgrade may finish with the bar already open. Keep the
+        // scene and respect any newer AA selection made during the download.
+        if(waitingForKit && WinterKit.upgraded){
+            waitingForKit=false;
+            allowSR=true;
+            if(savedAA>=DLAA)requestAA(savedAA);
+        }
         collect(false);
         if(badFG)closeFG();
         boolean size=ow!=width||oh!=height;

@@ -28,6 +28,7 @@ local bagCache, farCache, placeCache = {}, {}, {}
 
 function D.start(entity, view, grabX, grabY, extras)
     D.entity = entity
+    D.dragBattery = entity.item.getFullType and entity.item:getFullType() == "Base.Battery"
     D.source = view
     D.extras = extras or {}
     D.r = entity.r or 0
@@ -48,6 +49,7 @@ function D.cancel()
     farCache.item, farCache.dest = nil, nil
     placeCache.item, placeCache.layout = nil, nil
     D.entity = nil
+    D.dragBattery = nil
     D.source = nil
     D.extras = {}
 end
@@ -267,6 +269,20 @@ function D.partTarget(view)
         if D.partFits(e.item, w, player) then return t, w end
     end
     return nil
+end
+
+-- Author, 2026-12-26: drop a carried battery onto the radio itself.
+-- Use the same item as a single pick, even when dragging a whole stack.
+function D.radioTarget(view)
+    if not D.dragBattery or not D.entity or #D.extras > 0 or not view:isMouseOver() then return nil end
+    local t = view:entityUnderMouse()
+    if not t or t.ghost or t.reserved or not instanceof(t.item, "Radio") then return nil end
+    local device = t.item:getDeviceData()
+    if device and device:getIsBatteryPowered() and not KnoxGrid.pendingOf(t.item)
+            and not KnoxGrid.pendingOf(D.entity.item)
+            and D.entity.item:getOutermostContainer() == view:player():getInventory() then
+        return t, t.item
+    end
 end
 
 --- Put the part on the gun.
@@ -655,6 +671,18 @@ end
 --- Put the dragged tile(s) at x,y of the target view's container.
 function D.drop(view, x, y, player)
     local e = D.entity
+    local radioTile, radio = D.radioTarget(view)
+    if radioTile then
+        local far = outOfReach(player, e, radio:getContainer())
+        D.cancel()
+        if far then
+            D.explain(player, "IGUI_Knox_TooFar")
+            return false
+        end
+        local ok = KnoxGridView.batteryAct(player, radio, false, e.item)
+        view:markDirty()
+        return ok == true
+    end
     local magTile, mag = D.magTarget(view)
     if magTile then
         local far = outOfReach(player, e, mag:getContainer())

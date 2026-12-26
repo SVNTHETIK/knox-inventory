@@ -170,11 +170,11 @@ local function add(set, id) if id then set[id] = true end end
 -- into the game per worn item - kept a moment for the same thing and the same clothes)
 local replaced = {ms = -1000}
 
-function E.replacedBy(player, item)
+function E.replacedBy(player, item, fresh)
     local worn = player:getWornItems()
     local now = getTimestampMs()
     local r = replaced
-    if r.item == item and r.player == player and r.n == worn:size() and now - r.ms < 250 then return r.list end
+    if not fresh and r.item == item and r.player == player and r.n == worn:size() and now - r.ms < 250 then return r.list end
     local out = {}
     replaced = {item = item, player = player, n = worn:size(), ms = now, list = out}
     local group = worn:getBodyLocationGroup()
@@ -281,7 +281,9 @@ local function targetOfAction(a, set, player)
     if t == "ISAttachItemHotbar" then
         add(set, "quick:" .. tostring(a.slotIndex))
     elseif t == "ISWearClothing" and a.item then
-        add(set, E.wearTarget(a.item))
+        local id = E.wearTarget(a.item)
+        add(set, id)
+        return id
     elseif t == "ISEquipWeaponAction" then
         add(set, a.twoHands and "hands" or (a.primary and "hand1" or "hand2"))
     elseif t == "ISUnequipAction" and a.fromHotbar and a.item and a.reason ~= "drop" and a.reason ~= "place" then
@@ -294,7 +296,9 @@ local function targetOfAction(a, set, player)
     end
 end
 
---- Called once a frame by the screen.
+local wearProgressSlot, wearProgress, wearPreview
+
+--- Called once a frame by the screen, after KnoxGrid.updateUse.
 function E.updateHints(player)
     local hint, arriving, replace = {}, {}, {}
     if KnoxContextMenu then
@@ -309,8 +313,7 @@ function E.updateHints(player)
         addWearTargets(hint, {item}, player, replace)
         local primary = item == player:getPrimaryHandItem()
         local secondary = item == player:getSecondaryHandItem()
-        local slot = item:getAttachedSlot()
-        local attached = slot and slot > -1 and slot or nil
+        local attached = KnoxGrid.hotbarSlot(item, player)
         -- A worn item is not a hand or hotbar source. Held and attached items can move between slots.
         if primary or secondary or attached or not KnoxGrid.isEquippedNow(item, player) then
             addAttachTargets(hint, item, player, replace, attached)
@@ -324,7 +327,18 @@ function E.updateHints(player)
     end
     local queues = ISTimedActionQueue.queues
     local q = queues and queues[player] and queues[player].queue
-    for _, a in ipairs(q or {}) do targetOfAction(a, arriving, player) end
+    -- The author, 2026-12-25: a wearable being put on fills its destination slot.
+    -- Read the running wear action, including Wear from the game's context menu.
+    wearProgressSlot, wearProgress, wearPreview = nil, nil, nil
+    if q then
+        for i, a in ipairs(q) do
+            local wearSlot = targetOfAction(a, arriving, player)
+            if i == 1 and wearSlot and a.action then
+                wearProgressSlot, wearPreview = wearSlot, a.item
+                wearProgress = KnoxGrid.useNow[a.item] or KnoxGrid.useDelta(a)
+            end
+        end
+    end
     E.hint, E.arriving, E.replace = hint, arriving, replace
 end
 
@@ -354,7 +368,7 @@ local function slotHintColor(id, color)
 end
 
 -- Picking an item for an empty slot ---------------------------------------------
--- Hovering an empty slot shows how many carried items fit it; a click opens
+-- Hovering an empty slot shows how many available items fit it and opens
 -- the quick pick panel (KnoxSlotPicker) with them; the choice is put on /
 -- taken in hand / attached as a tracked move.
 
@@ -381,17 +395,74 @@ function E.carried(player)
     return out
 end
 
---- Carried items passing `fits`, by name; cached on `holder` for a moment.
-function E.candidates(holder, player, fits)
+local function nearbyContainers(player)
+    if KnoxNet and KnoxNet.mp() and not KnoxNet.ready and T.switch("search") then return nil end
+    local s = KnoxScreen and KnoxScreen.instance
+    if s and s.loot and s.playerNum == player:getPlayerNum() then return s.loot.containers end
+    return nil
+end
+
+local function seenForQuickPick(item)
+    return not item:isHidden() and not (KnoxSearch and KnoxSearch.unseen(item))
+end
+
+-- Only containers listed as reachable by the loot panel, or bags inside
+-- those containers. Never descend into a bag that has not been discovered.
+local function addNearby(list, roots, player, fits)
+    local visited = {}
+    local function walk(container, depth)
+        if visited[container] then return end
+        visited[container] = true
+        local items = container:getItems()
+        for i = 0, items:size() - 1 do
+            local it = items:get(i)
+            if it:getContainer() == container and seenForQuickPick(it) then
+                if fits(it) then table.insert(list, it) end
+                if depth < 4 and instanceof(it, "InventoryContainer") and it:getInventory() then
+                    walk(it:getInventory(), depth + 1)
+                end
+            end
+        end
+    end
+    for _, c in ipairs(roots) do
+        if c.container and not c.locked and not KnoxGrid.onCharacter(c.container, player) then walk(c.container, 0) end
+    end
+end
+
+local function canPick(player, item)
+    local container = item:getContainer()
+    if not container or not container:contains(item) or not seenForQuickPick(item) or KnoxGrid.pendingOf(item)
+            or KnoxGrid.isEquippedNow(item, player) then return false end
+    if KnoxGrid.onCharacter(container, player) then return true end
+    local roots = nearbyContainers(player)
+    if not roots then return false end
+    -- The picker can outlive a move into another (still undiscovered) bag.
+    for depth = 0, 4 do
+        for _, c in ipairs(roots) do
+            if c.container == container then return not c.locked end
+        end
+        local bag = container:getContainingItem()
+        if not bag or not seenForQuickPick(bag) or KnoxGrid.pendingOf(bag) then return false end
+        container = bag:getContainer()
+        if not container then return false end
+    end
+    return false
+end
+
+--- Available items passing `fits`, by name; cached on `holder` for a moment.
+function E.candidates(holder, player, fits, includeNearby)
     local now = getTimestampMs()
     local c = holder.knoxCandidates
-    if c and now - c.ms < CANDIDATES_MS then return c.list end
+    local roots = includeNearby and nearbyContainers(player)
+    local searching = KnoxSearch and KnoxSearch.on()
+    if c and c.roots == roots and c.searching == searching and now - c.ms < CANDIDATES_MS then return c.list end
     local list = {}
     for _, it in ipairs(E.carried(player)) do
         if fits(it) then table.insert(list, it) end
     end
+    if roots then addNearby(list, roots, player, fits) end
     table.sort(list, function(a, b) return a:getDisplayName() < b:getDisplayName() end)
-    holder.knoxCandidates = {ms = now, list = list}
+    holder.knoxCandidates = {ms = now, list = list, roots = roots, searching = searching}
     return list
 end
 
@@ -401,10 +472,27 @@ function E.gridSourceOf(item, player)
     if not c then return nil end
     local key = KnoxGrid.containerKey(c, player)
     local p = item:getModData().knox
-    if p and p.k == key then return {kind = "grid", key = key, x = p.x, y = p.y, r = p.r or 0} end
+    if KnoxGrid.validPlace(p) and p.k == key then
+        return {kind = "grid", key = key, container = c, x = p.x, y = p.y, r = p.r or 0}
+    end
     return nil
 end
 
+
+-- Quick picks and Wear can reach bags whose grid has never been opened.
+function E.wearSourceOf(item, player)
+    local source = E.gridSourceOf(item, player)
+    local container = item:getContainer()
+    if source or not container then return source end
+    local layout = KnoxGrid.build(container, player, true)
+    for _, tile in ipairs(layout.placed) do
+        if tile.item == item and not tile.ghost and not tile.reserved then
+            return {kind = "grid", key = layout.key, container = container,
+                x = tile.x, y = tile.y, r = tile.r or 0}
+        end
+    end
+    return nil
+end
 
 --- On an empty slot under the mouse: the number of items that fit it.
 function E.drawAvailable(ui, w, h, n, small)
@@ -565,13 +653,7 @@ function KnoxEquipSlot:swapHands(item, source)
 end
 
 function KnoxEquipSlot:equip(item, source)
-    if self.kind == "both" then
-        E.equipBoth(self:player(), item, source)
-    elseif self.kind == "hand" then
-        E.equipHand(self:player(), item, self.arg, source)
-    else
-        E.wearItem(self:player(), item, source)
-    end
+    KnoxActions.equipWithReturn(self:player(), item, source, self.kind, self.arg)
 end
 
 --- Take off / put away what's in this slot (double click).
@@ -704,6 +786,10 @@ end
 function KnoxEquipSlot:render()
     local w, h = self:getWidth(), self:getHeight()
     local items, leaving, progress = self:contents()
+    local id = self:targetId()
+    local arriving = wearProgressSlot == id and wearPreview
+    local preview = arriving or leaving
+    if arriving then progress = wearProgress end
     local idx = self:shownIndex(items)
     local item = items[idx]
     local over = self:isMouseOver()
@@ -711,8 +797,8 @@ function KnoxEquipSlot:render()
     local alpha = 1
     local twoHandGhost = false
     local dragged = false
-    if leaving then
-        item, alpha = leaving, 0.4
+    if preview then
+        item, alpha = preview, 0.4
     elseif self.kind == "hand" and inBoth(player, item) then
         -- The shared slot owns the item's picture (the author, 2026-12-11).
         twoHandGhost = true
@@ -720,13 +806,13 @@ function KnoxEquipSlot:render()
         dragged, alpha = true, 0.3          -- being dragged out: faded, as a tile in a bag (the author 2026-11-14)
     end
     local shownItem = not twoHandGhost and item
-    local live = shownItem and not leaving
+    local live = shownItem and not preview
     local dragging = KnoxDrag.isActive()
     local dy, da = 0, 1
     if shownItem then dy, da = T.settleIn(self, live and item or nil) end   -- just put here: it settles in
     local frac = meterFrac(self, shownItem)
     local cat = shownItem and T.category[T.categoryOf(item)] or false
-    local open = not dragging and not leaving and not twoHandGhost and KnoxSlotPicker.isOpenFor(self)
+    local open = not dragging and not preview and not twoHandGhost and KnoxSlotPicker.isOpenFor(self)
     local windowOpen = live and not twoHandGhost and KnoxThread.isOpenFor(item)
 
     -- (from the ready list while the slot is not under the mouse and its pick panel is
@@ -741,15 +827,15 @@ function KnoxEquipSlot:render()
             slotLists[key], self.readyList = L, L
         end
         local count = #items
-        local layers = (count > 1 and not leaving) and count * (count - 1) / 2 + idx or 0
-        local flags = (leaving and 1 or 0) + (twoHandGhost and 2 or 0) + (windowOpen and 4 or 0) + (dragged and 8 or 0)
+        local layers = (count > 1 and not preview) and count * (count - 1) / 2 + idx or 0
+        local flags = (preview and 1 or 0) + (twoHandGhost and 2 or 0) + (windowOpen and 4 or 0) + (dragged and 8 or 0)
         -- (a gun's part put on or taken off: drawn anew - the cells stayed as they were, the
         -- author 2026-11-14)
             + (KnoxGridView and KnoxGridView.partsEpoch or 0) * 16
         if T.listDraw(self, L, item or false, w * 10000 + h, flags, dy, da, T.levelKey(item, h, frac), layers, cat) then L = false end
     end
     if L ~= false then
-        drawSlotBody(self, w, h, items, idx, shownItem, alpha, cat, over and not dragging and live, dy, da, frac, leaving)
+        drawSlotBody(self, w, h, items, idx, shownItem, alpha, cat, over and not dragging and live, dy, da, frac, preview)
         if twoHandGhost then
             -- Mark a hand occupied by the shared slot without repeating the item icon.
             local inset = E.SLOT_FRAME
@@ -767,14 +853,18 @@ function KnoxEquipSlot:render()
         local showOffer = false
         -- under the mouse: the quick pick panel with the carried items that fit
         -- (an empty slot also shows their number and breathes in sand when some do)
-        if not dragging and not leaving and not twoHandGhost then
+        if not dragging and not preview and not twoHandGhost then
             local canAdd = not item or self.kind == "wear"   -- a worn zone takes another layer
             if canAdd and (over or open) then
                 local cands = self:candidates()
                 if over and not item then E.drawAvailable(self, w, h, #cands, false) end
                 if #cands > 0 then
                     showOffer = not item
-                    if over then KnoxSlotPicker.want(self, self.label, cands, self:pickFn()) end
+                    if over or (open and KnoxSlotPicker.instance:isMouseOver()) then
+                        KnoxSlotPicker.want(self, self.label, cands, self:pickFn())
+                    end
+                elseif open then
+                    KnoxSlotPicker.close()
                 end
             end
         end
@@ -791,13 +881,12 @@ function KnoxEquipSlot:render()
         elseif over then
             edge = live and T.color.tileHover or T.color.hoverEdge
         end
-        E.drawSlotFrame(self, w, h, edge, leaving)
+        E.drawSlotFrame(self, w, h, edge, preview)
         if showOffer then T.target(self, 0, 0, w, h, nil, nil, E.SLOT_FRAME) end
         if L then T.listEnd(L) end
     end
     -- what the hinted move would take off: red frame
-    local id = self:targetId()
-    if not leaving and E.isReplaced(items) then
+    if not preview and E.isReplaced(items) then
         T.replaceMark(self, 0, 0, w, h, E.SLOT_FRAME, slotHintColor(id, T.color.bad))
     end
     if live and KnoxContextMenu and KnoxContextMenu.isTarget(item) then
@@ -834,6 +923,7 @@ end
 
 --- The item a click or drag on this slot works with: the layer shown (not one in a move).
 function KnoxEquipSlot:liveItem()
+    if wearProgressSlot == self:targetId() then return nil end
     local items, leaving = self:contents()
     if leaving then return nil end
     local item = items[self:shownIndex(items)]
@@ -888,22 +978,22 @@ function KnoxEquipSlot:onMouseWheel(del)
     return true
 end
 
---- Carried items that fit this slot (for a worn zone: another layer for it).
+--- Available items that fit this slot (for a worn zone: another layer for it).
 function KnoxEquipSlot:candidates()
     local player = self:player()
     if self.kind == "wear" then
         local id = "wear:" .. self.arg
         return E.candidates(self, player, function(it)
             return E.wearLoc(it) ~= "" and E.wearTarget(it) == id
-        end)
+        end, true)
     elseif self.kind == "both" then
         return E.candidates(self, player, function(it)
             return instanceof(it, "HandWeapon") and canEquipBoth(it)
-        end)
+        end, true)
     elseif self.kind == "hand" then
         return E.candidates(self, player, function(it)
             return E.holdable(it) and not it:isRequiresEquippedBothHands()
-        end)
+        end, true)
     end
     return {}
 end
@@ -912,10 +1002,14 @@ end
 function KnoxEquipSlot:pickFn()
     local player, slot = self:player(), self
     return function(it)
+        if not canPick(player, it) then return end
+        if slot.kind == "wear" then
+            slot:equip(it, E.wearSourceOf(it, player))
+            return
+        end
         local source = E.gridSourceOf(it, player)
         if slot.kind == "both" then E.equipBoth(player, it, source)
-        elseif slot.kind == "hand" then E.equipHand(player, it, slot.arg, source)
-        else E.wearItem(player, it, source) end
+        elseif slot.kind == "hand" then E.equipHand(player, it, slot.arg, source) end
     end
 end
 
@@ -1007,6 +1101,7 @@ function KnoxEquipmentPanel:new(x, y, w, h, playerNum)
     o.background = false
     o.worn = {}
     o.slots = {}
+    o.mmbWas = isMouseButtonDown(2)
     o.pendingNow = {}
     return o
 end
@@ -1072,7 +1167,9 @@ function KnoxEquipmentPanel:createChildren()
             local fromBody = KnoxDrag.entity.fromBody
             local source = KnoxDrag.sourceInfo()
             KnoxDrag.cancel()
-            if not fromBody and E.wearLoc(item) ~= "" then E.wearItem(panel:player(), item, source) end
+            if not fromBody and E.wearLoc(item) ~= "" then
+                KnoxActions.equipWithReturn(panel:player(), item, source, "wear")
+            end
             return true
         end
         return ISUI3DModel.onMouseUp(model, x, y)
@@ -1156,6 +1253,20 @@ function KnoxEquipmentPanel:prerender()
     local player = self:player()
     self.worn = E.collect(player, self.worn)
     self.pendingNow = KnoxGrid.pendingList()   -- read by the slots while they draw
+
+    -- Author, 2026-12-26: poll once for the panel, inspect the displayed layer.
+    local mmb = isMouseButtonDown(2)
+    if mmb and not self.mmbWas and not KnoxDrag.isActive() and not KnoxQuickSlot.moving
+            and KnoxControls.actionFor("mouse", KnoxControls.mods() .. "mmb") == "inspect" then
+        for _, slot in ipairs(self.slots) do
+            if slot:isMouseOver() then
+                local item = slot:liveItem()
+                if item then KnoxInspectWindow.openFor(item, self.playerNum) end
+                break
+            end
+        end
+    end
+    self.mmbWas = mmb
 
     self:updateModel(player)
 

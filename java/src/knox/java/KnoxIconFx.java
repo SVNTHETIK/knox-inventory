@@ -98,6 +98,9 @@ public class KnoxIconFx {
             page = null;
             pageId = -1;
         }
+        // Author, 2026-12-26: B42 restores the copy's own filter on bind.
+        // Include grey copies already cached before a DEV reload.
+        grey.getTextureId().setMagFilter(GL11.GL_NEAREST);
         return grey;
     }
 
@@ -109,7 +112,7 @@ public class KnoxIconFx {
         if (w <= 0 || h <= 0 || x0 < 0 || y0 < 0 || x0 + w > hwW || y0 + h > hwH) throw new IllegalStateException("place " + x0 + "," + y0 + " " + w + "x" + h);
         final int outW = powerOfTwo(w), outH = powerOfTwo(h);
         final ByteBuffer out = BufferUtils.createByteBuffer(outW * outH * 4);
-        final int[] filters = new int[2];
+        final int[] filters = new int[1];
         RenderThread.invokeOnRenderContext(() -> {
             if (pageId != icon.getID() || page == null || page.capacity() != hwW * hwH * 4) {
                 page = BufferUtils.createByteBuffer(hwW * hwH * 4);
@@ -119,7 +122,6 @@ public class KnoxIconFx {
             int prev = GL11.glGetInteger(GL11.GL_TEXTURE_BINDING_2D);
             GL11.glBindTexture(GL11.GL_TEXTURE_2D, icon.getID());
             filters[0] = GL11.glGetTexParameteri(GL11.GL_TEXTURE_2D, GL11.GL_TEXTURE_MIN_FILTER);
-            filters[1] = GL11.glGetTexParameteri(GL11.GL_TEXTURE_2D, GL11.GL_TEXTURE_MAG_FILTER);
             GL11.glBindTexture(GL11.GL_TEXTURE_2D, prev);
             Texture.lastTextureID = -1;
         });
@@ -164,8 +166,7 @@ public class KnoxIconFx {
         final TextureID id = new TextureID(outW, outH, out);
         // (a mipmapped filter would look for levels this picture hasn't got)
         final int min = filters[0] == GL11.GL_NEAREST ? GL11.GL_NEAREST : GL11.GL_LINEAR;
-        final int mag = filters[1] == GL11.GL_NEAREST ? GL11.GL_NEAREST : GL11.GL_LINEAR;
-        RenderThread.invokeOnRenderContext(() -> filter(id, min, mag));
+        RenderThread.invokeOnRenderContext(() -> filter(id, min, GL11.GL_NEAREST));
         return new Made(id, w, h, outW, outH, icon);
     }
 

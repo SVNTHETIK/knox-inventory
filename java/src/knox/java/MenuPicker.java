@@ -30,7 +30,7 @@ public final class MenuPicker {
             String[] labels = title.split("\\|", -1);
             if (labels.length != 4) throw new IllegalArgumentException();
             JOptionPane pane = new JOptionPane(labels[0] + "\n\nKnoxNGX.dll · github.com/SVNTHETIK\n"
-                + "nvngx_dlss.dll · github.com/NVIDIA\n%LOCALAPPDATA%\\KnoxInventory\\ngx",
+                + "nvngx_dlss.dll · github.com/NVIDIA\n%LOCALAPPDATA%\\KnoxInventory\\ngx2",
                 JOptionPane.QUESTION_MESSAGE, JOptionPane.DEFAULT_OPTION, null,
                 new Object[]{labels[1], labels[2], labels[3]}, labels[1]);
             JDialog dialog = pane.createDialog("Knox  /  DLSS + DLAA");

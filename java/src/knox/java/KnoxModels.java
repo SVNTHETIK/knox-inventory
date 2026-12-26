@@ -120,7 +120,11 @@ public class KnoxModels {
     /** Version of the Java part, for the Lua side to check it is loaded. */
     @LuaMethod(name = "knoxJavaVersion", global = true)
     public static String knoxJavaVersion() {
-        return "231";   // Viewpoint panel scroll during action refresh
+        return "236";   // Upgrade verified winter DLSS installations (author, 2026-12-26)
+                        // 235: Retire winter DLSS without WGL/DX unregister
+                        // 234: Keep broken icons sharp on rebind
+                        // 232: Scale and fade equipped container sections (author, 2026-12-25)
+                        // 231: Viewpoint panel scroll during action refresh
                         // 218: Bar lighting, wrist and Tab continuity (author, 2026-12-21)
                         // 216: Winter bar 06.8 and FG timing (author, 2026-12-21)
                         // 214: Triple exposure at full lift during plush inspection (author, 2026-12-19)

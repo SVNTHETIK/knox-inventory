@@ -3528,6 +3528,8 @@ function KnoxMenuScene.createScene(hid)
 end
 
 Events.OnMainMenuEnter.Add(function()
+    -- Check an existing DLSS installation even when starting at camp (author, 2026-12-26).
+    if T.active and knoxWinterKit then pcall(knoxWinterKit, false, "") end
     KnoxMenuScene.barColours = nil
     KnoxMenuScene.create()
 end)

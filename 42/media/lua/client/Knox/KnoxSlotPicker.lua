@@ -376,13 +376,9 @@ function P:prerender()
     self:drawRect(ox + 4, oy + 6, w, h, 0.45 * a, 0, 0, 0)
     T.rect(self, ox, oy, w, h, T.color.window, a)
     T.rect(self, ox, oy, w, self.headH, T.color.header, a)
-    local frame = self.battery and 1 or 3
-    T.rect(self, ox, oy + self.headH, w, frame, T.color.border, a)
-    if self.battery then
-        T.border(self, ox, oy, w, h, T.color.accent, a)
-    else
-        T.tileFrame(self, ox, oy, w, h, T.color.accent, a, frame)
-    end
+    local frame = 3
+    T.rect(self, ox, oy + self.headH, w, self.battery and 1 or frame, T.color.border, a)
+    T.tileFrame(self, ox, oy, w, h, T.color.accent, a, frame)
     -- the title and the count on one line, in the middle of the header by their
     -- pixels (by the fonts' line heights the caps sat high and the number low -
     -- the author, 2026-10-19: "В СТОПКЕ 2" crooked)
@@ -488,7 +484,7 @@ function P:batteryTile(x, y, p, hot, a, own)
         self:drawTextureScaledAspect(batteryTex, x + math.floor((cs - side) / 2), y + math.floor((cs - side) / 2), side, side, a, 1, 1, 1)
     end
     T.outlinedRight(self, P.percent(p), x + cs - 5, y + self.percentDy, T.color.bright, T.fontTile, a)
-    T.tileFrame(self, x, y, cs, cs, (hot or own) and T.color.accent or T.color.tileFrame, a)
+    T.tileFrame(self, x, y, cs, cs, (hot or own) and T.color.accent or T.color.tileFrame, a, 3)
 end
 
 function P:drawBattery(ox, oy, a, hi, since)
@@ -521,9 +517,9 @@ function P:drawBattery(ox, oy, a, hi, since)
         if inHot then
             local c = #spares > 0 and T.color.ok or T.color.bad
             self:drawRect(x, y, cs, cs, 0.2 * a, c.r, c.g, c.b)
-            T.border(self, x, y, cs, cs, c, a)
+            T.tileFrame(self, x, y, cs, cs, c, a, 3)
         else
-            T.border(self, x, y, cs, cs, T.color.tileEdge, a)
+            T.tileFrame(self, x, y, cs, cs, T.color.tileEdge, a, 3)
         end
     end
     local cells = self.shown + (self.more > 0 and 1 or 0)
@@ -760,7 +756,7 @@ function P:onMouseMove(dx, dy)
     end
     if math.abs(getMouseX() - p.x) + math.abs(getMouseY() - p.y) < DRAG_START_PX then return end
     self.press = nil
-    -- (the battery in it dragged out of its slot: taken out, into the main inventory)
+    -- (dragging the installed battery out does the same as clicking it)
     if self.battery then
         if p.i == 1 and self.battery.has then self:useBattery(1) end
         return

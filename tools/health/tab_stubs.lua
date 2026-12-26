@@ -359,6 +359,7 @@ function T.itemIcon(ui, it, x, y, s, a)
     num(x, "icon x") num(y, "icon y") num(s, "icon s")
     rec({k = "tex", x = x, y = y, w = s, h = s, a = a or 1, tex = "Item_" .. it.type})
 end
+function T.itemTexture(it) return it:getTex() end
 function T.greyIcon(tex) return tex end
 function T.outlinedRight(ui, s, x, y, c, f, a)
     num(x, "ox") num(y, "oy") col(c, "outlined")

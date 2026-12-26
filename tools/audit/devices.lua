@@ -96,11 +96,16 @@ adjust(rw)
 queue.queue, vehicle.getVehicle = {}, none
 check("car gone", not rw:validate() and #queue.queue == 0)
 
-local alarm = {getWorldItem = none, getContainer = yes, setAlarmSet = none, setHour = none, setMinute = none,
+local userInv = {}
+p.getInventory = function() return userInv end
+local bag = {contains = yes, isInCharacterInventory = yes}
+local function alarmBag() return bag end
+local alarm = {getWorldItem = none, getContainer = alarmBag, setAlarmSet = none, setHour = none, setMinute = none,
     syncAlarmClock = function(self) self.sent = (self.sent or 0) + 1 end}
 local function openAlarm()
     local w = setmetatable(ISPanel:new(0,0,20,20), KnoxAlarmWindow)
     w.px, w.py, w.player, w.alarm = p.x, 0, p, alarm
+    w.source = alarm:getContainer()
     KnoxAlarmWindow.instance = w
     return w
 end
@@ -125,15 +130,15 @@ ISInventoryTransferUtil = {newInventoryTransferAction = function(player, a, sour
     return {setOnComplete = function(self, nextFn) self.callback = nextFn end}
 end}
 local P = ISInventoryPaneContextMenu
-local userInv = {}
-p.getInventory = function() return userInv end
 Knox = {forPlayer = yes}
 T.on = yes
 P.onSetAlarm(alarm, 0)
 check("alarm lost before action callback", not requested and not KnoxAlarmWindow.instance and not P.vanilla)
-alarm.getContainer = yes
+alarm.getContainer = alarmBag
+local opened
+KnoxAlarmWindow.open = function(player, clock) opened = player == p and clock == alarm end
 P.onSetAlarm(alarm, 0)
-check("existing alarm transfers", requested and requested[1] == p and requested[2] == alarm and requested[4] == userInv)
+check("alarm opens in its bag without transfer", opened and not requested and alarm:getContainer() == bag)
 T.on = no
 P.onSetAlarm(alarm, 0)
 check("disabled device module", P.vanilla)

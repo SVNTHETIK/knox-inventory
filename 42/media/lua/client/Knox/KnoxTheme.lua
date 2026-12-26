@@ -19,9 +19,15 @@ T.MOD_ID = KnoxModId or "KnoxInventory"
 -- the game is replaced - the player gets the game's own UI and a message.
 -- (raised with every change of the jar: Lua of one release with the jar of
 -- another, both "22", failed on calls the older jar lacked - 0.9.5, 14.10.2026)
-T.JAVA_NEEDED = 227
-T.javaVersion = knoxJavaVersion and tonumber(knoxJavaVersion()) or nil
-T.active = T.javaVersion ~= nil and T.javaVersion >= T.JAVA_NEEDED
+T.JAVA_NEEDED = 236
+-- A DEV reload can arrive before a new jar is running. Keep the current
+-- session on its loaded Java and let guarded features wait for the restart.
+function T.refreshJavaAvailability()
+    T.javaVersion = knoxJavaVersion and tonumber(knoxJavaVersion()) or nil
+    local activeBeforeReload = T.gameStarted and T.active
+    T.active = activeBeforeReload or (T.javaVersion ~= nil and T.javaVersion >= T.JAVA_NEEDED)
+end
+T.refreshJavaAvailability()
 
 -- Settings: knox_settings.txt, "key=value" lines. Read once, when
 -- the Lua loads (much of the mod decides what to replace right then).
@@ -700,6 +706,71 @@ local CATEGORY_BY_DISPLAY = {
     Weapon = "wpn", WeaponCrafted = "wpn", Explosives = "wpn",
 }
 
+local function fluidOf(item)
+    local fluid = item.getFluidContainer and item:getFluidContainer()
+    if fluid then return fluid end
+    -- On the ground the game moves a thing's liquid to its world object.
+    local wi = item.getWorldItem and item:getWorldItem()
+    return instanceof(wi, "IsoWorldInventoryObject") and wi:getFluidContainer() or nil
+end
+
+-- Use the contents, including the primary fluid of a mixture (author, 2026-12-26).
+-- Specific uses take precedence over broad tags such as Beverage and Industrial.
+local fluidCategories = {
+    Water = "Water", TaintedWater = "Water", CarbonatedWater = "Water",
+    RubbingAlcohol = "FirstAid", Petrol = "VehicleMaintenance",
+    Bleach = "Household", CleaningLiquid = "Household", HairDye = "Appearance",
+    Cologne = "Junk", Perfume = "Junk", Dye = "Material", Blood = "FirstAid",
+    AnimalBlood = "AnimalPart", AnimalGrease = "Food", PoisonPotent = "Material",
+    Acid = "Material", SecretFlavoring = "Material",
+}
+
+local function contentsCategory(container)
+    local fluid = container and container.getPrimaryFluid and container:getPrimaryFluid()
+    if not fluid then return nil end
+    local name = fluid:getFluidTypeString()
+    local cat = fluidCategories[name]
+    if cat == nil then
+        if fluid:isCategory(FluidCategory.Water) then cat = "Water"
+        elseif fluid:isCategory(FluidCategory.Medical) then cat = "FirstAid"
+        elseif fluid:isCategory(FluidCategory.Fuel) then cat = "VehicleMaintenance"
+        elseif fluid:isCategory(FluidCategory.HairDyes) then cat = "Appearance"
+        elseif fluid:isCategory(FluidCategory.Beverage) or fluid:isCategory(FluidCategory.Alcoholic) then cat = "Food"
+        elseif fluid:isCategory(FluidCategory.Industrial) or fluid:isCategory(FluidCategory.Colors)
+                or fluid:isCategory(FluidCategory.Dyes) or fluid:isCategory(FluidCategory.Paint)
+                or fluid:isCategory(FluidCategory.Poisons) or fluid:isCategory(FluidCategory.Hazardous) then cat = "Material"
+        else cat = false end
+        fluidCategories[name] = cat
+    end
+    return cat, name
+end
+
+function T.displayCategory(item)
+    return contentsCategory(fluidOf(item)) or item:getDisplayCategory()
+end
+
+-- Author, 2026-12-26: both views describe the current fill. Keep vessel
+-- instructions (openers, single-use cups etc.) independent of the liquid.
+local waterHints = {
+    Tooltip_item_OnlyPurifyMicrowave = true, Tooltip_item_RainFromGroundOnlyPurifyMicrowave = true,
+    Tooltip_item_TaintedWater = true, Tooltip_item_TaintedWater_Plastic = true,
+}
+
+function T.itemDescription(item)
+    local key = item.getTooltip and item:getTooltip()
+    local container = fluidOf(item)
+    local hint
+    if container then
+        local cat, name = contentsCategory(container)
+        if key == "Tooltip_Disinfectant" or waterHints[key] then key = nil end
+        if name == "RubbingAlcohol" then hint = getTextOrNull("Tooltip_Disinfectant")
+        elseif cat == "Water" then hint = getTextOrNull("IGUI_Knox_WaterHint") end
+    end
+    local text = key and key ~= "" and getTextOrNull(key)
+    if not text or text == "" then return hint end
+    return text, hint
+end
+
 local function categoryOfType(item, ft)
     -- the player's own (knox_overrides.txt: "Base.Bleach = category mat")
     local o = KnoxFootprint and KnoxFootprint.overrides[ft]
@@ -713,9 +784,7 @@ local function categoryOfType(item, ft)
     return "misc"
 end
 
--- (kept by type: every tile, slot and quick slot asks it every frame, two to six
--- calls into the game each, and a type's category is the same for all its things;
--- made anew when the player's own sizes are read anew - a server's, KnoxFootprint.useOverrides)
+-- Cache static colours by item type. Two identical bottles can hold different fluids.
 local catCache, catFor = {}, nil
 
 function T.categoryOf(item)
@@ -723,10 +792,19 @@ function T.categoryOf(item)
     local overrides = KnoxFootprint and KnoxFootprint.overrides
     if catFor ~= overrides then catCache, catFor = {}, overrides end
     local c = catCache[ft]
+    if c == nil then
+        local override = overrides and overrides[ft]
+        if not (override and override.cat) and fluidOf(item) then
+            c = false
+        else
+            c = categoryOfType(item, ft)
+        end
+        catCache[ft] = c
+    end
     if c then return c end
-    c = categoryOfType(item, ft)
-    catCache[ft] = c
-    return c
+    local cat = contentsCategory(fluidOf(item))
+    if cat then return CATEGORY_BY_DISPLAY[cat] or "misc" end
+    return categoryOfType(item, ft)
 end
 
 -- Fonts -----------------------------------------------------------------------
@@ -1899,14 +1977,6 @@ end
 -- A magazine: as high as the parts of the menu on R; one not checked: stripes, not a
 -- height (the author, 2026-11-05: "?" and a dark icon were too weak).
 
-local function fluidOf(item)
-    local fluid = item:getFluidContainer()
-    if fluid then return fluid end
-    -- (on the ground the game moves a thing's liquid over to its object in the world)
-    local wi = item:getWorldItem()
-    return instanceof(wi, "IsoWorldInventoryObject") and wi:getFluidContainer() or nil
-end
-
 --- A magazine's parts lit of 5 for n rounds of cap (for 15: 15 - 5, 10-14 - 4, 6-9 - 3, 4-5 - 2,
 --- 1-3 - 1, 0 - 0): the tile can't tell more than the menu on R.
 function T.magParts(n, cap)
@@ -2056,6 +2126,12 @@ function T.tileFill(ui, x, y, w, h, level, color, a)
     T.rect(ui, x + 2, y + h - 3 - fh, w - 4, fh + 1, color, a)
 end
 
+-- Author, 2026-12-26: direct icon draws use the same sampling as DrawItemIcon.
+function T.itemTexture(item)
+    if knoxItemTexture and type(item) ~= "table" then return knoxItemTexture(item) end
+    return item:getTex()
+end
+
 --- A broken thing's picture in grey (the author, 2026-11-05: the cross and the x0.2 were
 --- "very aggressive, you can't tell which thing is broken"), nil while there is none.
 --- (The Java part makes it once, it is kept here so that a frame asks it nothing.)
@@ -2074,7 +2150,7 @@ T.BROKEN_GREY = 0.72
 --- A broken thing's icon: its picture in grey (without its liquid). No grey to be had:
 --- dimmed in its own colour.
 function T.brokenIcon(ui, item, x, y, side, a)
-    local tex = item:getTex()
+    local tex = T.itemTexture(item)
     if not tex then return end
     local grey = T.greyIcon(tex)
     if grey then

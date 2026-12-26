@@ -23,7 +23,7 @@ Push-Location -LiteralPath $Output
 try {
     & cl.exe /nologo /LD /MD /O2 /EHsc /std:c++17 "/I$inc" "/I$Jdk/include" "/I$Jdk/include/win32" $src $lib D3D11.lib opengl32.lib advapi32.lib shell32.lib user32.lib ole32.lib wintrust.lib crypt32.lib version.lib /link /OUT:KnoxNGX.dll
     if ($LASTEXITCODE) { throw 'Native build failed' }
-    $dest = New-Item -ItemType Directory -Path 'KnoxInventory/ngx' -Force
+    $dest = New-Item -ItemType Directory -Path 'KnoxInventory/ngx2' -Force
     Copy-Item -LiteralPath 'KnoxNGX.dll',$dll -Destination $dest.FullName
     Copy-Item -Path "$PSScriptRoot/../../42/media/knox/ngx/*.txt" -Destination $dest.FullName
     Write-Output "Review this BRIDGE digest in KnoxNGX.java and rebuild the jar before installing the pair."

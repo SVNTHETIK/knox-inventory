@@ -506,6 +506,27 @@ local function handDragMoved(d)
     return d.moved or math.abs(getMouseX() - d.x) + math.abs(getMouseY() - d.y) >= DRAG_PX
 end
 
+-- Continue an item drag in the inventory before the bar hides (author, 2026-12-26).
+function ISHotbar:knoxPassDragToInventory()
+    local d = self.knoxHandDrag
+    self.knoxHandDrag = nil
+    if not d or not isMouseButtonDown(0) or not handDragMoved(d) then return end
+    local item, player = d.item, self.chr
+    if item:getContainer() ~= player:getInventory() or KnoxGrid.pendingOf(item) then return end
+    local slot
+    if d.index then
+        if self.attachedItems[d.index] ~= item then return end
+        slot = "quick:" .. d.index
+    elseif player:getPrimaryHandItem() == item then
+        slot = player:getSecondaryHandItem() == item and "hands" or "hand1"
+    elseif player:getSecondaryHandItem() == item then
+        slot = "hand2"
+    else
+        return
+    end
+    KnoxDrag.startFromBody(item, slot)
+end
+
 function ISHotbar:onMouseUpOutside(x, y)
     self.knoxSlotDrag = nil   -- a slot let go off the bar: it stays where it was
     local d = self.knoxHandDrag
@@ -829,9 +850,29 @@ end
 -- under Knox's: Knox's went for the gun's panel, the game's stayed over it (the
 -- author's bench, 2026-10-30). Knox shows the slot's tooltip itself (render) - only with its tooltips
 -- on: off, the game's is the only one there is (QA, 2026-11-04).
+-- Author, 2026-12-26: resolve the HUD slot before opening the inspect window's host.
+local function inspectAtMouse(hb)
+    if (KnoxScreen and KnoxScreen.instance) or not Knox or not Knox.forPlayer(hb.playerNum)
+            or hb.knoxHandDrag or hb.knoxSlotDrag or ISMouseDrag.dragging or KnoxDrag.isActive()
+            or (hb.knoxHideP or 0) >= 1 or not hb:isMouseOver()
+            or KnoxControls.actionFor("mouse", KnoxControls.mods() .. "mmb") ~= "inspect" then return end
+    local x, y = getMouseX() - hb:getAbsoluteX(), getMouseY() - hb:getAbsoluteY()
+    local hand = hb:handAt(x, y)
+    local item
+    if hand then item = hand[6]
+    else item = hb.attachedItems[hb:getSlotIndexAt(x, y)] end
+    if not item or KnoxGrid.pendingOf(item) then return end
+    if Knox.open(hb.playerNum) and KnoxScreen.instance then
+        KnoxInspectWindow.openFor(item, hb.playerNum)
+    end
+end
+
 local knoxUpdate = ISHotbar.update
 function ISHotbar:update()
     slide(self, true)
     knoxUpdate(self)
+    local mmb = isMouseButtonDown(2)
+    if mmb and not self.knoxMmbWas then inspectAtMouse(self) end
+    self.knoxMmbWas = mmb
     if T.on("tooltips") and self.toolRender and self.toolRender:getIsVisible() then self.toolRender:setVisible(false) end
 end

@@ -384,15 +384,6 @@ local function statsOf(item)
     return rows
 end
 
-local function descriptionOf(item)
-    local key = item.getTooltip and item:getTooltip()
-    if key and key ~= "" then
-        local text = getTextOrNull(key)
-        if text and text ~= "" then return text end
-    end
-    return nil
-end
-
 -- Window -----------------------------------------------------------------------------
 
 KnoxInspectWindow = ISPanel:derive("KnoxInspectWindow")
@@ -434,7 +425,8 @@ function KnoxInspectWindow:createChildren()
     local pad, ft, fh = self.pad, T.fontH(self.textFont), T.fontH(self.titleFont)
     self.headerH = self.previewH and math.max(18, T.fontH(caps) + 6) or T.sectionH + 4
     self.rowH = ft + (self.previewH and math.max(2, math.floor(c * 0.09)) or 6)
-    local desc = descriptionOf(self.item)
+    local desc, hint = T.itemDescription(self.item)
+    if hint then desc = desc .. " " .. hint end
     self.descLines = desc and T.wrap(desc, self.textFont, w - pad * 2) or {}
     local hintH = 0
     local statRows = #self.rows
@@ -528,7 +520,7 @@ function KnoxInspectWindow:prerender()
     local y = self.infoY
     T.text(self, T.fit(item:getDisplayName(), title, w - pad * 2), pad, y, T.color.bright, title)
     y = y + fh
-    local cat = item:getDisplayCategory() or ""
+    local cat = T.displayCategory(item) or ""
     local catName = getTextOrNull("IGUI_ItemCat_" .. cat) or cat
     T.text(self, catName, pad, y, T.color.dim, font)
     y = y + ft + pad

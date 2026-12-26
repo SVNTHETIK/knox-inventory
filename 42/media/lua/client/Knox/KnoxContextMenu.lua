@@ -46,6 +46,7 @@ function K.apply(menu)
     else
         menu.knoxFont = menu.font or UIFont.Medium
     end
+    menu.knoxJavaFonts = T.javaFonts
     menu.fontHgt = T.fontH(menu.knoxFont)
     menu.itemHgt = math.max(menu.fontHgt + 8, math.floor(c * 0.67 * s + 0.5))
     menu.padTopBottom = math.max(3, math.floor(c / 12))
@@ -58,7 +59,9 @@ function K.apply(menu)
 end
 
 local function ensure(menu)
-    if not menu.knoxFont or menu.knoxCell ~= T.cell then
+    -- A menu kept open or reused by the game can outlive a DEV font refresh
+    -- without changing resolution (the author, 2026-12-25).
+    if not menu.knoxFont or menu.knoxCell ~= T.cell or menu.knoxJavaFonts ~= T.javaFonts then
         K.apply(menu)
         menu:calcHeight()
     end
@@ -252,6 +255,7 @@ local HIDDEN_FN = {"onPutItems"}
 -- option opening a sub menu that holds any of these is one of the place's objects
 -- (the sink, the curtains); a sub menu holding none of them (another mod's) is "Other".
 local WORLD_GROUPS = {"act", "use", "move", "build", "other", "danger"}
+local INTERACTION_GROUPS = {"use", "move", "build", "act", "other", "danger"}
 local OBJECT_GROUPS = {"use", "act", "move", "build", "other", "danger"}
 local WORLD_TITLE = {act = "IGUI_Knox_MenuActions", use = "IGUI_Knox_MenuUse", move = "IGUI_Knox_MenuMove",
                      build = "IGUI_Knox_MenuBuild", other = "IGUI_Knox_MenuOther"}
@@ -267,6 +271,8 @@ local WORLD_TEXT = {
            "ContextMenu_GeneratorInfo", "ContextMenu_GeneratorPlug", "ContextMenu_GeneratorUnplug", "ContextMenu_GeneratorAddFuel",
            "ContextMenu_GeneratorFix",
            "ContextMenu_Open_window", "ContextMenu_Close_window", "ContextMenu_Open_curtains", "ContextMenu_Close_curtains", "ContextMenu_Remove_curtains",
+           -- Sheets use separate actions from curtains (author, 2026-12-26).
+           "ContextMenu_Add_sheet", "ContextMenu_Remove_sheet",
            "ContextMenu_Open_door", "ContextMenu_Close_door", "ContextMenu_LockDoor", "ContextMenu_UnlockDoor",
            "ContextMenu_Lock_Doors", "ContextMenu_Unlock_Doors", "ContextMenu_OpenLid", "ContextMenu_CloseLid",
            "ContextMenu_Light_fire", "ContextMenu_Put_out_fire", "ContextMenu_ExtinguishFire", "ContextMenu_StopAlarm",
@@ -436,6 +442,11 @@ local function knownTables()
     for key, frac in pairs(CHIP_TEXT) do known.chip[getText(key)] = frac end
     known.inspect = getText("IGUI_Knox_Inspect")
     known.take = getText("ContextMenu_GeneratorTake")
+    known.groundActions = {
+        [getText("ContextMenu_Walk_to")] = true,
+        [getText("ContextMenu_SitGround")] = true,
+        [getText("ContextMenu_SleepOnGround")] = true,
+    }
     known.iconText, known.iconFn, known.tex, known.iconPrefix = {}, {}, {}, {}
     for key, icon in pairs(ICON_TEXT) do
         local text = getText(key)
@@ -479,12 +490,47 @@ local function texOf(icon)
     return kt.tex[icon] or nil
 end
 
+local function recipeName(o)
+    local recipe = o.param1
+    if not recipe then return "" end
+    local ok, name = pcall(function() return recipe:getName() end)
+    return ok and tostring(name or "") or ""
+end
+
+-- Author, 2026-12-26: bag, rope, rip. Keep unrelated options in their slots.
+local sheetRank = {MakeSheetSlingBag = 1, CraftSheetRope = 2, RipSheets = 3}
+local function orderSheetRecipes(menu, rest, craft)
+    local slots, options
+    if not craft then return end
+    for pos, i in ipairs(rest) do
+        local o = menu.options[i]
+        if o.onSelect == craft then
+            local rank = sheetRank[recipeName(o)]
+            if rank then
+                if not slots then slots, options = {}, {} end
+                if not options[rank] then
+                    table.insert(slots, pos)
+                    options[rank] = i
+                end
+            end
+        end
+    end
+    if not slots then return end
+    local nextSlot = 1
+    for rank = 1, 3 do
+        if options[rank] then
+            rest[slots[nextSlot]] = options[rank]
+            nextSlot = nextSlot + 1
+        end
+    end
+    return options[3]
+end
+
 --- A recipe option's icon name by its recipe (OnNewCraft's first parameter).
 local function recipeIcon(o)
     local recipe = o.param1
     if not recipe then return "craft" end
-    local ok, name = pcall(function() return recipe:getName() end)
-    name = ok and tostring(name or "") or ""
+    local name = recipeName(o)
     for _, kw in ipairs(RECIPE_ICON) do
         if string.find(name, kw[1], 1, true) then return kw[2] end
     end
@@ -927,18 +973,27 @@ local function optionId(menu, o)
     return "text:" .. tostring(o.name)
 end
 
+local function deviceOption(o)
+    return ISRadioAndTvMenu and o.onSelect and not (o.notAvailable or o.isDisabled)
+        and (o.onSelect == ISRadioAndTvMenu.openRadioPanel or o.onSelect == ISRadioAndTvMenu.openTvPanel)
+end
+
 --- The options of a menu as the layout sees them: the first after the "back" ones, the
---- rest, "Inspect", "Take the generator".
-local function splitOptions(menu)
+--- rest, "Inspect", "Take the generator", and the world's available "Device Options".
+local function splitOptions(menu, worldMenu)
     local kt = knownTables()
     local first = 1
     while menu.options[first] and menu.options[first].isDefaultOption do first = first + 1 end
-    local rest, inspect, take = {}, nil, nil
+    local rest, inspect, take, devices = {}, nil, nil, nil
     for i = first, #menu.options do
         local o = menu.options[i]
         if o.onSelect and kt.hidden[o.onSelect] then
             -- (left out)
-        elseif o.name == kt.take and not take and not o.notAvailable then
+        elseif worldMenu and deviceOption(o) then
+            -- Device Options leads the world menu when it can be used (the author, 2026-12-26).
+            devices = devices or {}
+            table.insert(devices, i)
+        elseif o.name == kt.take and not take and not o.notAvailable and not o.isDisabled then
             take = i
         elseif o.name == kt.inspect and not inspect then
             inspect = i
@@ -946,7 +1001,21 @@ local function splitOptions(menu)
             table.insert(rest, i)
         end
     end
-    return first, rest, inspect, take
+    return first, rest, inspect, take, devices
+end
+
+-- A submenu such as Grab counts as one interaction if any of its choices
+-- can be used. Ignore the gamepad's Back row and unavailable choices.
+local function worldAvailable(menu, o, depth)
+    if o.isDefaultOption or o.notAvailable or o.isDisabled then return false end
+    if not o.subOption then return o.onSelect and true or false end
+    if depth >= 6 then return false end
+    local sub = menu:getSubMenu(o.subOption)
+    if not sub then return false end
+    for _, child in ipairs(sub.options) do
+        if worldAvailable(sub, child, depth + 1) then return true end
+    end
+    return false
 end
 
 --- The sections in the author's order: the top, the groups as he set them, "danger" last.
@@ -1159,19 +1228,49 @@ local function buildLayout(menu)
     end
     -- what stays out of Knox's menus; "Inspect" (the 3D look) always first; "Take the
     -- generator", when it can be done, before everything (the author, 2026-10-22)
-    local _, rest, inspect, take = splitOptions(menu)
-    if take then addOption(take) end
+    local place = wh and wh.kind == "place"
+    local _, rest, inspect, take, devices = splitOptions(menu, worldMenu and not head)
+    if not place then
+        if devices then
+            for _, i in ipairs(devices) do addOption(i) end
+        end
+        if take then addOption(take) end
+    end
     local labelH = T.fontH(T.fontTile) + math.floor(ih * 0.55)
     if wh and wh.kind ~= "title" then
         -- the world's menu: the place's objects on top (the sink, the curtains),
         -- then the groups; an object's sub menu: its own groups
-        local order = (wh.kind == "place") and WORLD_GROUPS or OBJECT_GROUPS
+        local order = place and WORLD_GROUPS or OBJECT_GROUPS
         local groups, objs, present = {}, {}, 0
-        local list = {}
+        local categories, available, other, names = {}, {}, {}, {}
+        if place then L.worldActive = {} end
+        local list = place and devices or {}
+        if place and take then table.insert(list, take) end
         if inspect then table.insert(list, inspect) end
         for _, i in ipairs(rest) do table.insert(list, i) end
         for _, i in ipairs(list) do
-            local g = worldGroupOf(menu, menu.options[i], 0, wh.kind == "place")
+            local o = menu.options[i]
+            local g = worldGroupOf(menu, o, 0, place)
+            if place and deviceOption(o) then g = "use" end
+            categories[i] = g
+            if g == "object" then table.insert(names, o.name) end
+            if place and g ~= "other" and g ~= "danger" and not kt.groundActions[o.name] then
+                L.worldActive[i] = worldAvailable(menu, o, 0)
+            end
+            table.insert(place and L.worldActive[i] and available or other, i)
+        end
+        -- The author, 2026-12-26: one interaction leads without a heading.
+        -- Several stay grouped, ahead of unavailable choices and ground actions.
+        local count = #available
+        if count == 1 then
+            addOption(available[1])
+            available = other
+        else
+            if count > 1 then order = INTERACTION_GROUPS end
+            for _, i in ipairs(other) do table.insert(available, i) end
+        end
+        for _, i in ipairs(available) do
+            local g = categories[i]
             if g == "object" then
                 table.insert(objs, i)
             else
@@ -1182,16 +1281,14 @@ local function buildLayout(menu)
                 table.insert(groups[g], i)
             end
         end
-        if wh.kind == "place" then
+        if place then
             -- under the place's name: what is in it
-            local names = {}
-            for _, i in ipairs(objs) do table.insert(names, menu.options[i].name) end
             if (wh.ground or 0) > 0 then table.insert(names, getText("IGUI_Knox_PlaceGround", wh.ground)) end
             wh.sub = table.concat(names, "  " .. string.char(183) .. "  ")
         end
         L.grouped = true
         for _, i in ipairs(objs) do addOption(i) end
-        local labelled = present >= 2 or (#objs > 0 and present >= 1)
+        local labelled = present >= 2 or ((#objs > 0 or count == 1) and present >= 1)
         for _, g in ipairs(order) do
             local glist = groups[g]
             if glist then
@@ -1209,7 +1306,8 @@ local function buildLayout(menu)
     if not head then
         -- any other menu: as it came, "Inspect" first
         if inspect then addOption(inspect) end
-        for _, i in ipairs(rest) do addOption(i) end
+        local rip = orderSheetRecipes(menu, rest, kt.craft)
+        for _, i in ipairs(rest) do addOption(i, i == rip) end
         L.grouped = false
         return finish(menu, L)
     end
@@ -1279,6 +1377,8 @@ local function sameLayout(menu, L)
         if not sameOption(e, o) then return false end
         local sub = o.subOption and menu:getSubMenu(o.subOption)
         if e.sub ~= sub or e.subN ~= (sub and #sub.options or 0) then return false end
+        if sub and L.worldActive and L.worldActive[i] ~= nil
+                and L.worldActive[i] ~= worldAvailable(menu, o, 0) then return false end
     end
     return true
 end

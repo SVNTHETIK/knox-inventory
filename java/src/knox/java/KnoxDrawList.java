@@ -417,6 +417,7 @@ public class KnoxDrawList {
                                  @Patch.Argument(1) double x, @Patch.Argument(2) double y,
                                  @Patch.Argument(3) double a, @Patch.Argument(4) double w,
                                  @Patch.Argument(5) double h) {
+            KnoxItemPixels.begin(item, w, h);
             if (KnoxDrawList.rec != null) {
                 KnoxDrawList.add(9, self, item, null, x, y, a, w, h, 0, 0, 0, 0);
                 KnoxDrawList.skip++;
@@ -429,6 +430,7 @@ public class KnoxDrawList {
                                 @Patch.Argument(3) double a, @Patch.Argument(4) double w,
                                 @Patch.Argument(5) double h) {
             if (KnoxDrawList.skip > 0) KnoxDrawList.skip--;
+            KnoxItemPixels.finish();
         }
     }
 

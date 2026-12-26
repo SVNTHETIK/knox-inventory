@@ -379,6 +379,9 @@ local function handle(s, quiet)
             elseif st == "off" or string.sub(l, 1, 3) == "off" then table.insert(errN, string.sub(l, 5)) end
         end
         javaDone = okN > 0
+        -- The theme may have seen the new requirement before Java was swapped.
+        local theme = KnoxTheme
+        if javaDone and theme and theme.refreshJavaAvailability then theme.refreshJavaAvailability() end
         if okN > 0 then table.insert(lines, {txt("IGUI_KnoxHot_Java", tostring(okN)) or ("Java: " .. okN), "ok"}) end
         for _, key in ipairs(restartOrder) do
             local names = table.concat(restartBy[key], ", ")

@@ -480,6 +480,7 @@ function KnoxScreen:new(playerNum)
     o.playerNum = playerNum
     o.background = false
     o.quickSlots = {}
+    o.quickMmbWas = isMouseButtonDown(2)
     o.quickCount = -1
     o.tab = "Equipment"
     -- the parts drawn from ready lists (T.listDraw; the inventory's FPS, stage 1) - the
@@ -1032,6 +1033,23 @@ function KnoxScreen:prerender()
         self:rebuildQuickSlots()
     end
     self.pendingNow = KnoxGrid.pendingList()   -- read by the quick slots while they draw
+    -- Author, 2026-12-26: the quick row also works on tabs without the equipment panel.
+    local mmb = isMouseButtonDown(2)
+    if mmb and not self.quickMmbWas and not KnoxDrag.isActive() and not KnoxQuickSlot.moving
+            and KnoxControls.actionFor("mouse", KnoxControls.mods() .. "mmb") == "inspect" then
+        local back = self.equipment.backSlot
+        local item = self.equipment:isVisible() and back and back:isMouseOver() and back:liveItem()
+        if not item then
+            for _, slot in ipairs(self.quickSlots) do
+                if slot:isMouseOver() then
+                    item = slot:liveItem()
+                    break
+                end
+            end
+        end
+        if item then KnoxInspectWindow.openFor(item, self.playerNum) end
+    end
+    self.quickMmbWas = mmb
     KnoxGrid.updateUse(self:player())          -- items the current action works with
     KnoxEquip.updateHints(self:player())       -- slots to light up
     if KnoxLoad then KnoxLoad.sync() end     -- what fits the thing under the mouse, lit up
@@ -1948,6 +1966,10 @@ function KnoxScreen.toggle(playerNum)
     -- (closed with a thing held and opened again before letting go: it is the
     -- screen's drag again - KnoxDrag.takeBack)
     KnoxDrag.takeBack()
+    if not KnoxDrag.isActive() and T.on("hotbar") then
+        local hb = getPlayerHotbar(playerNum)
+        if hb and hb.knoxPassDragToInventory then hb:knoxPassDragToInventory() end
+    end
     if KnoxScreen.known then
         local fresh = {}
         local still = {}

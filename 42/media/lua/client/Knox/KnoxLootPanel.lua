@@ -526,7 +526,7 @@ end
 --- the name and the size on the left, small square picture buttons at its
 --- right end - Sort, Take all, then one for each action the object itself
 --- offers (move to the floor, remove all, switch on, settings, lock the
---- boot...). A button's name shows under it while the mouse is on it.
+--- boot...). A button's name shows above it while the mouse is on it.
 --- @return {x, w, h, info, bad, textRight, buttons = {{rect, title, id, icon, action}}}
 function KnoxLootPanel:headerLayout()
     local m, pad = self.m, T.pad
@@ -1130,6 +1130,19 @@ function KnoxLootPanel:prerender()
     end
 end
 
+--- Label above a header button (the author, 2026-12-25).
+function KnoxLootPanel.drawHeaderHint(ui, title, left, bx, by, bw)
+    local f = T.fontCaps
+    title = T.upper(title)
+    local w = T.measure(f, title) + 16
+    local h = T.fontH(f) + 8
+    local x, y = math.max(left, bx + bw - w), by - h - 4
+    T.rect(ui, x, y, w, h, T.color.window)
+    T.tileFrame(ui, x, y, w, h, T.color.accent, 1, 3)
+    local c = T.color.text
+    T.inkCentre(ui, title, x, y, w, h, c.r, c.g, c.b, 1, f)
+end
+
 --- Over the grid: the header frame and the name of the button under the mouse.
 function KnoxLootPanel:render()
     local H = self.header
@@ -1138,14 +1151,7 @@ function KnoxLootPanel:render()
     end
     local b = self.iconHint
     if not b then return end
-    local f = T.fontCaps
-    local w = T.measure(f, T.upper(b.title)) + 16
-    local h = T.fontH(f) + 8
-    local x = math.max(self.header.x, b.rect[1] + b.rect[3] - w)
-    local y = b.rect[2] + b.rect[4] + 4
-    T.rect(self, x, y, w, h, T.color.window)
-    T.border(self, x, y, w, h, T.color.accent)
-    T.text(self, T.upper(b.title), x + 8, y + 4, T.color.text, f)
+    KnoxLootPanel.drawHeaderHint(self, b.title, H.x, b.rect[1], b.rect[2], b.rect[3])
 end
 function KnoxLootPanel:onMouseWheel(del)
     -- over the list of containers or the chosen one's header: the wheel goes to

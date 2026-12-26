@@ -13,6 +13,7 @@
 -- the thing's tile, and the tile has the sand frame of an open menu meanwhile.
 
 require "ISUI/ISPanel"
+require "ISUI/ISInventoryPaneContextMenu"
 require "Knox/KnoxTheme"
 require "Knox/KnoxWindowDrag"
 require "Knox/KnoxThread"
@@ -44,6 +45,7 @@ function KnoxAlarmWindow:new(player, alarm)
     o.player = player
     o.playerNum = player:getPlayerNum()
     o.alarm = alarm
+    o.source = alarm:getContainer()
     o.wrist = instanceof(alarm, "AlarmClockClothing")
     o.hour = math.max(0, math.min(23, alarm:getHour() or 0))
     o.minute = math.floor(math.max(0, math.min(59, alarm:getMinute() or 0)) / MIN_STEP) * MIN_STEP
@@ -128,10 +130,30 @@ function KnoxAlarmWindow:rects()
     return R
 end
 
+-- Author, 2026-12-26: set the alarm in place. Check access on opening and
+-- saving, including clocks in bags inside a nearby container.
+local function accessible(player, alarm)
+    if alarm:getWorldItem() then return true end
+    local c = alarm:getContainer()
+    if not c or not c:contains(alarm) then return false end
+    if c == player:getInventory() or c:isInCharacterInventory(player) then return true end
+    local root = c:getOutermostContainer() or c
+    local parent = root:getParent()
+    if instanceof(parent, "IsoThumpable") and parent:isLockedToCharacter(player) then return false end
+    if KnoxScreen and KnoxScreen.instance and KnoxActions then
+        return KnoxActions.isReachable(c, player)
+    end
+    local page = getPlayerLoot(player:getPlayerNum())
+    for _, b in ipairs(page and page.backpacks or {}) do
+        if b.inventory == root then return true end
+    end
+    return false
+end
+
 --- Closes as the game's dialog: the thing gone, or the character walked off.
 function KnoxAlarmWindow:validate()
     local a = self.alarm
-    if not a or (not a:getWorldItem() and not a:getContainer()) or self.player:isDead() then
+    if not a or a:getContainer() ~= self.source or (not self.source and not a:getWorldItem()) or self.player:isDead() then
         self:close()
         return false
     end
@@ -307,6 +329,7 @@ function KnoxAlarmWindow:apply()
     -- A key release may come after the item was removed (audit, 2026-12-13).
     if self.foldMs or not self:validate() then return end
     local a = self.alarm
+    if not accessible(self.player, a) then self:close() return end
     a:setAlarmSet(self.on)
     a:setHour(self.hour)
     a:setMinute(self.minute)
@@ -345,29 +368,17 @@ function A.open(player, alarm)
     return w
 end
 
--- The game opens its dialog from ISInventoryPaneContextMenu.onSetAlarm (an item's
--- menu, and a clock lying in the world): the same steps, then this window.
+-- DEV restores the original callback before reloading this file.
 local P = ISInventoryPaneContextMenu
-if P and P.onSetAlarm and not P.knoxAlarmHooked then
-    P.knoxAlarmHooked = true
+if P and P.onSetAlarm then
     local original = P.onSetAlarm
     P.onSetAlarm = function(alarm, player)
         if not (T.on("devices") and Knox and Knox.forPlayer and Knox.forPlayer(player, "devices")) then
             return original(alarm, player)
         end
         local playerObj = getSpecificPlayer(player)
-        -- A queued callback can outlive the alarm or its owner (audit, 2026-12-13).
         if not playerObj or playerObj:isDead() or not alarm then return end
-        local source = alarm:getContainer()
-        if not alarm:getWorldItem() and source ~= playerObj:getInventory() then
-            if not source then return end
-            local action = ISInventoryTransferUtil.newInventoryTransferAction(playerObj, alarm, source, playerObj:getInventory())
-            if not action then return end
-            action:setOnComplete(P.onSetAlarm, alarm, player)
-            ISTimedActionQueue.add(action)
-            return
-        end
-        A.open(playerObj, alarm)
+        if accessible(playerObj, alarm) then A.open(playerObj, alarm) end
     end
 end
 

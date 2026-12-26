@@ -143,7 +143,8 @@ end
 
 local function newRow(kind, item, name, tex)
     local cat = item and T.category[T.categoryOf(item)] or T.category.misc
-    return {kind = kind, item = item, name = name, slide = {}, tex = tex or (item and item:getTex()), ink = inkOf(tex or (item and item:getTex())),
+    tex = tex or (item and T.itemTexture(item))
+    return {kind = kind, item = item, name = name, slide = {}, tex = tex, ink = inkOf(tex),
             cat = cat, edge = T.mix(cat, WHITE, 0.3), grow = 0, h = Z.ROW, y = 0, n = 0, cap = 0, lit = 0, known = false}
 end
 
@@ -306,7 +307,7 @@ local function stripFor(key, cap)
     if not b then
         local sample = L.sample(key)
         local cat = sample and T.category[T.categoryOf(sample)] or T.category.ammo or T.category.misc
-        local tex = sample and sample:getTex() or nil
+        local tex = sample and T.itemTexture(sample) or nil
         b = {key = key, tex = tex, ink = inkOf(tex), cat = cat, edge = T.mix(cat, WHITE, 0.3), n = 0, lit = 0}
         strips[key] = b
     end
@@ -439,7 +440,7 @@ function M.build(player, keepW)
     end
     local s = strings()
     if gun then
-        M.title, M.tex = gun:getDisplayName(), gun:getTex()
+        M.title, M.tex = gun:getDisplayName(), T.itemTexture(gun)
         M.ink, M.sub = inkOf(M.tex), nil
     else
         M.title, M.sub = s.noGun, s.magsRounds

@@ -3,41 +3,34 @@
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
 #include <d3d11.h>
-#include <gl/GL.h>
+#include <dxgi1_2.h>
 #include <jni.h>
 #include <string>
 #include <new>
 #include <nvsdk_ngx.h>
 #include <nvsdk_ngx_helpers.h>
 
-using Open = HANDLE(WINAPI*)(void*);
-using Close = BOOL(WINAPI*)(HANDLE);
-using Register = HANDLE(WINAPI*)(HANDLE,void*,GLuint,GLenum,GLenum);
-using Unregister = BOOL(WINAPI*)(HANDLE,HANDLE);
-using Access = BOOL(WINAPI*)(HANDLE,GLint,HANDLE*);
+// 26 Dec 2026, author: driver crash in wglDXUnregisterObjectNV on bar exit.
+// Export NT handles instead. GL owns its imported references, D3D owns these.
 struct Session {
     ID3D11Device *gpu{};
     ID3D11DeviceContext *ctx{};
     ID3D11Texture2D *tex[4]{};
     NVSDK_NGX_Parameter *params{};
     NVSDK_NGX_Handle *feature{};
-    bool initialized{},locked{};
+    bool initialized{};
     unsigned w,h;
-    HANDLE interop{},objects[4]{};
-    Close close{};
-    Unregister remove{};
-    Access lock{},unlock{};
+    HANDLE handles[4]{};
+    IDXGIKeyedMutex *mutex[4]{};
     ~Session(){
-        if(interop){
-            if(locked)unlock(interop,4,objects);
-            for(auto o:objects)if(o)remove(interop,o);
-            close(interop);
-        }
+        if(ctx)ctx->ClearState();
         if(feature)NVSDK_NGX_D3D11_ReleaseFeature(feature);
         if(params)NVSDK_NGX_D3D11_DestroyParameters(params);
         if(initialized)NVSDK_NGX_D3D11_Shutdown1(gpu);
+        for(auto h:handles)if(h)CloseHandle(h);
+        for(auto m:mutex)if(m)m->Release();
         for(auto t:tex)if(t)t->Release();
-        if(ctx)ctx->Release();
+        if(ctx){ctx->Flush();ctx->Release();}
         if(gpu)gpu->Release();
     }
     unsigned init(const wchar_t* path,const wchar_t* data,unsigned ow,unsigned oh,int scale){
@@ -70,26 +63,19 @@ struct Session {
             desc.ArraySize=desc.MipLevels=desc.SampleDesc.Count=1;
             desc.Format=i==1?DXGI_FORMAT_R32_FLOAT:i==2?DXGI_FORMAT_R16G16_FLOAT:DXGI_FORMAT_R16G16B16A16_FLOAT;
             desc.BindFlags=D3D11_BIND_SHADER_RESOURCE|D3D11_BIND_RENDER_TARGET|D3D11_BIND_UNORDERED_ACCESS;
+            desc.MiscFlags=D3D11_RESOURCE_MISC_SHARED_NTHANDLE|D3D11_RESOURCE_MISC_SHARED_KEYEDMUTEX;
             hr=gpu->CreateTexture2D(&desc,nullptr,&tex[i]);
+            if(FAILED(hr))return hr;
+            hr=tex[i]->QueryInterface(IID_PPV_ARGS(&mutex[i]));
+            if(FAILED(hr))return hr;
+            IDXGIResource1 *resource=nullptr;
+            hr=tex[i]->QueryInterface(IID_PPV_ARGS(&resource));
+            if(FAILED(hr))return hr;
+            hr=resource->CreateSharedHandle(nullptr,DXGI_SHARED_RESOURCE_READ|DXGI_SHARED_RESOURCE_WRITE,nullptr,&handles[i]);
+            resource->Release();
             if(FAILED(hr))return hr;
         }
         return 0;
-    }
-    bool attach(jint *ids){
-        auto open=(Open)wglGetProcAddress("wglDXOpenDeviceNV");
-        auto reg=(Register)wglGetProcAddress("wglDXRegisterObjectNV");
-        close=(Close)wglGetProcAddress("wglDXCloseDeviceNV");
-        remove=(Unregister)wglGetProcAddress("wglDXUnregisterObjectNV");
-        lock=(Access)wglGetProcAddress("wglDXLockObjectsNV");
-        unlock=(Access)wglGetProcAddress("wglDXUnlockObjectsNV");
-        if(!open||!reg||!close||!remove||!lock||!unlock)return false;
-        interop=open(gpu);
-        if(!interop)return false;
-        for(int i=0;i<4;i++){
-            objects[i]=reg(interop,tex[i],ids[i],GL_TEXTURE_2D,1); // WGL_ACCESS_READ_WRITE_NV
-            if(!objects[i])return false;
-        }
-        return true;
     }
 };
 static std::wstring chars(JNIEnv* env,jstring s){
@@ -107,15 +93,9 @@ extern "C" JNIEXPORT jlong BRIDGE(create)(JNIEnv* env,jclass,jstring path,jstrin
     if(code){delete s;return -static_cast<jlong>(code);}
     return reinterpret_cast<jlong>(s);
 }
-extern "C" JNIEXPORT jboolean BRIDGE(attach)(JNIEnv* env,jclass,jlong ptr,jintArray ids){
-    jint names[4];env->GetIntArrayRegion(ids,0,4,names);
-    return reinterpret_cast<Session*>(ptr)->attach(names);
-}
-extern "C" JNIEXPORT jboolean BRIDGE(access)(JNIEnv*,jclass,jlong ptr,jboolean acquire){
-    auto s=reinterpret_cast<Session*>(ptr);
-    if(s->locked==bool(acquire))return false;
-    if(!(acquire?s->lock:s->unlock)(s->interop,4,s->objects))return false;
-    s->locked=acquire;return true;
+extern "C" JNIEXPORT jlong BRIDGE(imageHandle)(JNIEnv*,jclass,jlong ptr,jint i){
+    if(!ptr || i<0 || i>=4)return 0;
+    return reinterpret_cast<jlong>(reinterpret_cast<Session*>(ptr)->handles[i]);
 }
 extern "C" JNIEXPORT jint BRIDGE(run)(JNIEnv*,jclass,jlong ptr,jfloat dx,jfloat dy,jboolean reset){
     auto s=reinterpret_cast<Session*>(ptr);
@@ -125,7 +105,24 @@ extern "C" JNIEXPORT jint BRIDGE(run)(JNIEnv*,jclass,jlong ptr,jfloat dx,jfloat 
     p.InJitterOffsetX=dx;p.InJitterOffsetY=dy;
     p.InMVScaleX=float(s->w);p.InMVScaleY=float(s->h);
     p.InRenderSubrectDimensions={s->w,s->h};p.InReset=reset;
-    auto rc=NGX_D3D11_EVALUATE_DLSS_EXT(s->ctx,s->feature,s->params,&p);
-    return NVSDK_NGX_FAILED(rc)?rc:0;
+    // Key 0 starts each frame. GL writes inputs first, D3D writes output
+    // first. The reader must receive key 1 before touching each image.
+    // WAIT_TIMEOUT and WAIT_ABANDONED are positive but grant no usable image.
+    int held=0;
+    jint result=0;
+    for(;held<4;++held){
+        HRESULT hr=s->mutex[held]->AcquireSync(held==3?0:1,1000);
+        if(hr!=S_OK){result=hr;break;}
+    }
+    if(held==4){
+        auto rc=NGX_D3D11_EVALUATE_DLSS_EXT(s->ctx,s->feature,s->params,&p);
+        if(NVSDK_NGX_FAILED(rc))result=rc;
+    }
+    while(held){
+        --held;
+        HRESULT hr=s->mutex[held]->ReleaseSync(held==3?1:0);
+        if(hr!=S_OK && !result)result=hr;
+    }
+    return result;
 }
 extern "C" JNIEXPORT void BRIDGE(destroy)(JNIEnv*,jclass,jlong ptr){delete reinterpret_cast<Session*>(ptr);}

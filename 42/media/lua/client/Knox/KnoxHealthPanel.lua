@@ -1082,7 +1082,7 @@ function P:drawStep(v, sx, sy, playing, delta, now)
         if st == "cur" or st == "none" or st == "free" or playing then
             T.itemIcon(self, v.item, ix, iy, is, 0.6)
         else
-            local tex = v.item:getTex()
+            local tex = T.itemTexture(v.item)
             local grey = tex and T.greyIcon(tex)
             if grey then self:drawTextureScaledAspect(grey, ix, iy, is, is, 0.28, 1, 1, 1)
             else T.itemIcon(self, v.item, ix, iy, is, 0.28) end
