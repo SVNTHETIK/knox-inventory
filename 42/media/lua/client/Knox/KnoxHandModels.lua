@@ -11,6 +11,26 @@
 require "TimedActions/ISDrinkFluidAction"
 require "Knox/KnoxTheme"
 
+-- Author, 2026-12-29: B42 rounds a tiny remainder down to zero. If the
+-- last sip empties the bottle before the timer ends, the next isValid
+-- stops the whole queue, including transfers from unrelated containers.
+-- Finish in the same solo update. The game still performs the action and
+-- returns the bottle; complete() calls updateEat(1) with nothing left.
+local drink = ISDrinkFluidAction.updateEat
+function ISDrinkFluidAction:updateEat(delta)
+    local before = self.consumedRatio
+    local result = drink(self, delta)
+    if delta < 1 and self.startRatio and before and before < self.startRatio
+            and self.consumedRatio >= self.startRatio and self.action and not isClient()
+            and KnoxTheme.on("inventory") and self.character:isLocalPlayer()
+            and self.item:getContainer() == self.character:getInventory()
+            and self.item:getFluidContainer() == self.fluidContainer and self.fluidContainer:isEmpty() then
+        self:forceComplete()
+        if KnoxHome and KnoxHome.trace then KnoxHome.trace(self.item, "last sip finished before timer") end
+    end
+    return result
+end
+
 local start = ISDrinkFluidAction.start
 
 function ISDrinkFluidAction:start()

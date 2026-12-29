@@ -984,6 +984,40 @@ run("cards: loot and bags", function()
         check("its name turns it over", T.choice("loot.scope") == "auto", T.choice("loot.scope"))
         T.settings["loot.scope"] = "all"
     end
+    -- Author, 2026-12-29. The style survives a trip to Viewpoint's own panel.
+    local compat, save = KnoxCompat, T.saveSettings
+    local panel, classic, scale = T.settings["vp.panel"], T.settings["vp.classic"], T.settings["vp.scale"]
+    run("Viewpoint panel and classic list are independent", function()
+        local saved = 0
+        T.saveSettings = function() saved = saved + 1 end
+        T.settings["vp.panel"], T.settings["vp.classic"], T.settings["vp.scale"] = "1", nil, "80"
+        check("old profiles start with the inspection grid", not T.switch("vp.classic"))
+        W.scroll, W.target = W:maxScroll(), W:maxScroll()
+        frames(2)
+        check("style unavailable without Viewpoint", not C.boxOf("switch", "vp.classic"))
+        KnoxCompat = {vpHas = function(part) return part == "panel" end}
+        frames()
+        local function press(key)
+            local r = C.boxOf("switch", key)
+            check(key .. " is in view", r and r.y >= W.L.viewY and r.y + r.h <= W.L.viewY + W.L.viewH)
+            if not r then return end
+            W:onMouseDown(r.x + 3, r.y + 3)
+            W:onMouseUp(r.x + 3, r.y + 3)
+            frames()
+        end
+        press("vp.classic")
+        check("classic choice saved without changing the panel or scale", saved == 1 and T.switch("vp.classic")
+            and T.switch("vp.panel") and T.look("vp.scale") == 80 and C.boxOf("slider", "vp.scale"))
+        press("vp.panel")
+        check("Viewpoint keeps the saved style but disables both controls", not T.switch("vp.panel")
+            and T.switch("vp.classic") and not C.boxOf("switch", "vp.classic") and not C.boxOf("slider", "vp.scale"))
+        press("vp.panel")
+        check("classic choice restored", T.switch("vp.classic") and C.boxOf("slider", "vp.scale"))
+        press("vp.classic")
+        check("grid restored without disabling Knox", saved == 4 and T.switch("vp.panel") and not T.switch("vp.classic"))
+    end)
+    KnoxCompat, T.saveSettings = compat, save
+    T.settings["vp.panel"], T.settings["vp.classic"], T.settings["vp.scale"] = panel, classic, scale
     check("stencil", W.stencils == 0, W.stencils)
     SCREEN.h = was
     T.refresh()
@@ -1337,7 +1371,8 @@ end)
 
 run("Viewpoint at 160 percent fits both card sizes with long names and extra rows", function()
     local keepSearch, keepScale = T.settings.search, T.settings["vp.scale"]
-    T.settings["vp.scale"] = "160"
+    local keepClassic = T.settings["vp.classic"]
+    T.settings["vp.scale"], T.settings["vp.classic"] = "160", "0"
     local items, order = {}, {}
     for i = 1, 12 do
         items[i] = {type = "Base.Pop", name = "Item " .. i .. " with an unusually long translated name and a trailing word",
@@ -1348,31 +1383,50 @@ run("Viewpoint at 160 percent fits both card sizes with long names and extra row
     for _, size in ipairs({{565, 352}, {564, maxH}}) do
         local w, h = size[1], size[2]
         local ui = ISPanel:new(0, 0, w, h)
-        local plate, allInside, ellipsis
+        local plate, allInside, fitted
         ui.drawRect = function(_, x, y, rw, rh, a, r, g, b)
-            local c = T.color.window
-            if a == 1 and r == c.r and g == c.g and b == c.b and rw > 70 and rh > 80 then
+            local c = T.color.cell
+            -- The grid has separate tile faces. Ignore the narrow bevels and keycaps.
+            if a > 0.5 and r == c.r and g == c.g and b == c.b and rw > 36 and rh > 30 then
                 plate = {x, y, rw, rh}
-                allInside = allInside ~= false and x > 0 and y > 0 and x + rw + 4 < w and y + rh + 6 < h
+                allInside = allInside ~= false and x > 0 and y > 0 and x + rw < w and y + rh < h
             end
         end
-        local first, last = "with an unusually long", "..."
         ui.drawText = function(_, s)
-            if string.find(s, first, 1, true) and string.find(s, last, 1, true) then ellipsis = true end
-            if string.find(s, last, 1, true) then ellipsis = true end
+            if string.find(s, "Item ", 1, true) == 1 and string.sub(s, -1) == "." then fitted = true end
         end
         local state = KnoxFirstRunPics.newVp(true, items, order)
         T.settings.search = "0"
         T.clipBound(ui, 0, 0, w, h)
+        local outerClips = ui.stencils
         for i = 0, 19 do KnoxFirstRunPics.vp(ui, state, 0, 0, w, h, 1.6, i / 2, true) end
         T.settings.search = "1"
         for i = 20, 40 do KnoxFirstRunPics.vp(ui, state, 0, 0, w, h, 1.6, i / 4 + 10, true) end
-        check("panel and shadow stay in " .. w .. "x" .. h, plate and allInside)
-        check("long row names are fitted", ellipsis)
+        check("inspection tiles stay in " .. w .. "x" .. h, plate and allInside and state.L.cols == 5)
+        check("long row names are fitted", fitted)
+        -- Reuse the live card, including its search clock, through both style changes.
+        check("grid clips balanced before changing style", ui.stencils == outerClips)
+        T.settings["vp.classic"] = "1"
+        for i = 0, 40 do KnoxFirstRunPics.vp(ui, state, 0, 0, w, h, 1.6, 21 + i / 4, true) end
+        check("classic search clips balanced", ui.stencils == outerClips)
+        T.settings.search = "0"
+        KnoxFirstRunPics.vp(ui, state, 0, 0, w, h, 1.6, 32, true)
+        -- Every row has its own weight. The stub's doubled translation keys can leave only "..." for a name.
+        local drawn = {}
+        ui.drawText = function(_, s) drawn[s] = true end
+        KnoxFirstRunPics.vp(ui, state, 0, 0, w, h, 1.6, 33, true)
+        local count = 0
+        for _, row in ipairs(state.rows) do if drawn[row.wtext] then count = count + 1 end end
+        check("classic shows all rows before scrolling", count == #items and ui.stencils == outerClips, count)
+        T.settings["vp.classic"], plate = "0", nil
+        KnoxFirstRunPics.vp(ui, state, 0, 0, w, h, 1.6, 34, true)
+        check("returning to inspection starts with a prompt", not state.expanded and not plate)
+        KnoxFirstRunPics.vp(ui, state, 0, 0, w, h, 1.6, 36, true)
+        check("same preview expands back into tiles", state.expanded and plate and state.L.cols == 5)
         T.clipBound(ui)
         check("stencil balanced", ui.stencils == 0)
     end
-    T.settings.search, T.settings["vp.scale"] = keepSearch, keepScale
+    T.settings.search, T.settings["vp.scale"], T.settings["vp.classic"] = keepSearch, keepScale, keepClassic
 end)
 
 run("a plate catches a key", function()

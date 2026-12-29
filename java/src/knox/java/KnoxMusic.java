@@ -633,6 +633,11 @@ public class KnoxMusic {
 
     /** Has the world loaded, "Click to start" up (GameLoadingState's own flags)? */
     static boolean loaded() {
+        return loaded(false);
+    }
+
+    // If B42's private flags change, keep the prompt usable and audio behavior unchanged.
+    static boolean loaded(boolean unavailable) {
         try {
             if (!fieldsTried) {
                 fieldsTried = true;
@@ -646,9 +651,10 @@ public class KnoxMusic {
                 fPlayer = b;
                 fShown = d;
             }
-            return fDone != null && fDone.getBoolean(null) && fPlayer.getBoolean(null) && fShown.getBoolean(null);
+            if (fDone == null) return unavailable;
+            return fDone.getBoolean(null) && fPlayer.getBoolean(null) && fShown.getBoolean(null);
         } catch (Throwable t) {
-            return false;
+            return unavailable;
         }
     }
 

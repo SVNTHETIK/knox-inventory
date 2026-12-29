@@ -90,8 +90,8 @@ function knoxVpPanelLeft() return VP.left end
 KnoxTheme = {cell = 48, javaFonts = true, active = true, fontHeader = {key = "h"}, fontText = {key = "t"}, fontTile = {key = "s"}}
 local T = KnoxTheme
 local function rgb(v) return {r = v, g = v, b = v} end
-T.color = {accent = rgb(0.8), dim = rgb(0.5), text = rgb(0.8), bright = rgb(0.9), border = rgb(0.2), header = rgb(0.1),
-           window = rgb(0.07), cell = rgb(0.05), tileFrame = rgb(0.35), tileEdge = rgb(0.24)}
+T.color = {badText = rgb(0.7), accent = rgb(0.8), dim = rgb(0.5), text = rgb(0.8), bright = rgb(0.9), border = rgb(0.2), header = rgb(0.1),
+           window = rgb(0.07), cell = rgb(0.05), ink = rgb(0.04), tileFrame = rgb(0.35), tileEdge = rgb(0.24)}
 T.category = {misc = rgb(0.3), food = rgb(0.3)}
 function T.categoryOf() return "misc" end
 function T.on() return true end
@@ -104,16 +104,37 @@ LOOKS = {}
 function T.look(k) return LOOKS[k] or 100 end
 function T.measure(f, s) return string.len(s or "") * 7 end
 function T.upper(s) return string.upper(s) end
-function T.fit(s) return s end
+
 function T.mix(a, b, k) return {r = a.r + (b.r - a.r) * k, g = a.g + (b.g - a.g) * k, b = a.b + (b.b - a.b) * k} end
-DRAWN = {rect = 0, label = 0, stencil = 0, unstencil = 0}
+DRAWN = {rect = 0, label = 0, stencil = 0, unstencil = 0, glows = 0}
+-- Author 2026-12-29. A glance must not draw the contents, and a long
+-- inventory must only paint icons in the current two rows.
+function DRAWN.begin()
+    DRAWN.icons, DRAWN.weights, DRAWN.empty, DRAWN.header = {}, 0, false, nil
+    DRAWN.lastWeight, DRAWN.glows = nil, 0
+end
+DRAWN.begin()
+function T.fit(s, font, room)
+    if T.measure(font, s) <= room then return s end
+    if string.find(s, "Dog treats", 1, true) then DRAWN.fitted = true end
+    return string.sub(s, 1, math.max(0, math.floor(room / 7) - 1)) .. "."
+end
+function T.plate(ui, band, s, o)
+    assert(type(s) == "string" and band[3] > 0 and band[4] > 0)
+    DRAWN.rect = DRAWN.rect + 1
+end
 function T.rect() DRAWN.rect = DRAWN.rect + 1 end
-function T.glowRect() DRAWN.rect = DRAWN.rect + 1 end
+function T.quad() DRAWN.quads = (DRAWN.quads or 0) + 1 end
+function T.glowRect() DRAWN.rect = DRAWN.rect + 1 DRAWN.glows = DRAWN.glows + 1 end
 function T.itemColor(_, c) return c end
 function T.border() DRAWN.rect = DRAWN.rect + 1 end
 function T.tileFrame() DRAWN.rect = DRAWN.rect + 1 end
 function T.label(ui, s, band, c, o)
     assert(type(s) == "string", "a label of " .. type(s))
+    if string.find(s, "IGUI_Knox_Kg", 1, true) and s ~= DRAWN.lastWeight then
+        DRAWN.weights, DRAWN.lastWeight = DRAWN.weights + 1, s
+    end
+    if s == "IGUI_Knox_VPEmpty" then DRAWN.empty = true end
     DRAWN.label = DRAWN.label + 1
     return T.measure(nil, s)
 end
@@ -136,7 +157,10 @@ end
 
 UI = {}
 function UI:drawRect() DRAWN.rect = DRAWN.rect + 1 end
-function UI:drawTextureScaledAspect() DRAWN.rect = DRAWN.rect + 1 end
+function UI:drawTextureScaledAspect(tex, x, y, w, h)
+    if tex == KnoxCrosshair.tex or tex == KnoxCrosshair.icon then DRAWN.header, DRAWN.headerSize = tex, w end
+    DRAWN.rect = DRAWN.rect + 1
+end
 function UI:drawTextureScaled() DRAWN.rect = DRAWN.rect + 1 end
 -- (the game's clips nest: a level each, a clear takes one off; a box taken off inside
 -- another is painted back - repaintStencilRect - and never with no clip on)
@@ -145,7 +169,10 @@ function UI:setStencilRect() DRAWN.stencil = DRAWN.stencil + 1 STENCIL.level = S
 function UI:clearStencilRect() DRAWN.unstencil = DRAWN.unstencil + 1 if STENCIL.level > 0 then STENCIL.level = STENCIL.level - 1 end end
 function UI:repaintStencilRect() if STENCIL.level <= 0 then STENCIL.bad = STENCIL.bad + 1 end end
 
-ISInventoryItem = {renderItemIcon = function() DRAWN.rect = DRAWN.rect + 1 end}
+ISInventoryItem = {renderItemIcon = function(ui, it, x, y, a, w, h)
+    DRAWN.rect = DRAWN.rect + 1
+    table.insert(DRAWN.icons, {it = it, x = x, y = y, size = w})
+end}
 ContainerButtonIcons = {floor = {path = "floor"}}
 -- (an element as the game's: sizes, children, the mouse; it draws as UI does - the news' demo)
 ISUIElement = setmetatable({}, {__index = UI})

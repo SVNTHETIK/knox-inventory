@@ -7,75 +7,55 @@
 -- and reads its keys - the player's own, set in its options (take, take all,
 -- open the window; the wheel chooses). Knox keeps the rows and the choice and
 -- draws (the Java part: KnoxViewpoint, knoxVpPanel*):
---   * a header as the world menu's: the picture, the name, what is in it;
---   * the things, a row per kind; the chosen row grows whole; a thing being
---     taken fills its row from the left, a sand line on the fill's edge, and
---     the row folds away once it is gone;
+--   * one short prompt below the sight and an inspection grid on request
+--     (author, 2026-12-29, vp_concepts 05). Up to five tiles across, two rows;
 --   * Knox's search inside the panel: "Searching..." while a thing is looked
 --     for, the things found open into the list one by one (it starts by itself:
 --     the author, 2026-10-25);
 --   * a bag looked into right in the list: a short press of the take key opens
 --     or folds it, a held one takes the bag (the author, 2026-10-25);
---   * the actions under the things, the dangerous ones red at the bottom;
+--   * world actions after the items, dangerous ones marked in red;
 --   * the keys at the foot, as the player has bound them.
--- It unfolds out of the crosshair and folds back into it (T.unfold's 170 / 130 ms).
+-- Switching objects changes the contents in place, even across a brief gap.
 -- A switch in the settings (T.switch("vp.panel")); off - or anything amiss, one
 -- line in console.txt - Viewpoint's own panel is back.
 
 if not KnoxStorage then require "Knox/KnoxStorage" end
 require "Knox/KnoxTheme"
 require "Knox/KnoxSearch"
+if not KnoxCrosshairLook then require "Knox/KnoxCrosshairLook" end
 
 KnoxCrosshair = KnoxCrosshair or {}
 local P = KnoxCrosshair
-local T = KnoxTheme
-
-local EDGE = {r = 0x4a / 255, g = 0x4f / 255, b = 0x4f / 255}    -- the plate's frame (as the menus')
-local HOVER = {r = 0x23 / 255, g = 0x27 / 255, b = 0x2a / 255}   -- under the chosen row
-local RED = {r = 0xd9 / 255, g = 0x8a / 255, b = 0x7c / 255}     -- a dangerous action, "Locked"
-local BLACK = {r = 0, g = 0, b = 0}
-local TIMES = string.char(215)   -- (the game reads Lua as single bytes)
-
-local UNFOLD_MS, FOLD_MS, SHOW_MS = 170, 130, 110
-local ENTER_MS, LEAVE_MS, BAG_MS, HINT_MS = 220, 220, 200, 200
-local HOLD_MS, RETRACT_MS = 180, 120
+local T, M = KnoxTheme, KnoxCrosshairLook
+local Classic = {}   -- Steam side panel. Both styles use the same targets, transfers and input owner.
 local GRP_MAX = 6   -- a group's rows shown at most; more scroll between two strips (as Knox's menu)
 
+local TIMES = string.char(215)   -- (the game reads Lua as single bytes)
+
+local SEARCH_MS = 170
+local IN_MS, SWITCH_MS, SETTLE_MS, LINGER_MS, OUT_MS = 120, 82, 62, 85, 105
+local LEAVE_MS, BAG_MS = 220, 200
+local HOLD_MS = 180
 -- Sizes at 1080p (a cell of 48), scaled with the cell -------------------------------
 
 local Z = {}
 P.Z = Z   -- (its sizes, for the tests)
 local function sizes(fitScale)
+    if P.classic then return Classic.sizes(fitScale) end
     -- (the panel's own size in the settings, Viewpoint's Loot Menu: the author 2026-11-13 -
     -- the live panel only, the news' demo of it keeps its frame)
     local k = fitScale or (P.src and P.src.fitScale) or ((P.src and P.src.live and T.look) and T.look("vp.scale") / 100 or 1)
     local c = T.cell * k
-    if Z.cell == c and Z.java == T.javaFonts and Z.font == T.fontText then return end
+    if Z.cell == c and Z.java == T.javaFonts and Z.font == T.fontText and Z.unified then return end
+    Z.cell, Z.java, Z.font, Z.unified = c, T.javaFonts, T.fontText, true
     local s = c / 48
-    local function px(n) return math.max(1, math.floor(n * s + 0.5)) end
-    Z.cell, Z.java, Z.font = c, T.javaFonts, T.fontText
-    -- its fonts: Knox's at its size (the game's fonts, without Knox's, stay as they are)
-    if k == 1 or not T.javaFonts then
-        Z.fText, Z.fHead, Z.fTile = T.fontText, T.fontHeader, T.fontTile
-    else
-        Z.fText, Z.fHead, Z.fTile = T.makeFont("body", c * 0.31), T.makeFont("title", c * 0.42), T.makeFont("head", c * 0.25)
-    end
-    Z.GAP, Z.M, Z.ROW, Z.LABEL, Z.SEP = px(8), px(7), px(32), px(32), px(11)
-    Z.L = Z.GAP + Z.M
-    Z.CELL, Z.IC, Z.AIC = px(26), px(22), px(17)
-    Z.TX = Z.L + Z.CELL + px(10)
-    Z.MINW, Z.MAXW, Z.MAXV, Z.STRIP = px(260), px(340), 8, px(14)
-    Z.KH, Z.HINT_GAP, Z.HINT_ROW = px(20), px(16), px(6)
-    Z.GROW_H, Z.GROW_CELL = px(6), px(4)
-    Z.IND, Z.CHEV = px(20), px(26)
-    Z.AWAY, Z.SRC = px(48), px(18)        -- from the crosshair (as Viewpoint's); the square it unfolds from
-    Z.PH_SUB, Z.PH = px(7) * 2 + px(43), px(7) * 2 + px(26)   -- the header with a line under the name, without
-    Z.P5, Z.P10, Z.P16, Z.P40 = px(5), px(10), px(16), px(40)   -- a few of the mockup's small gaps
-    -- (a row with a line under its name - what "Disassemble" needs: 9 over the capitals, 7 between
-    -- the lines, 9 under; the dot between the parts 4 off their letters - .claude/mockups/vp_scrap_v1.html)
-    Z.R9, Z.R7, Z.DOT_G = px(9), px(7), px(4)
-    -- (the chosen row's name a size up: 15 -> 17)
-    Z.big = T.javaFonts and T.makeFont("body", c * 0.31 + 2 * s) or Z.fText
+    Z.look = Z.look or {}
+    local z = Z.look
+    M.sizes(z, s)
+    Z.fText, Z.fTile, Z.DOT_G = z.name, z.count, z.four
+    Z.MAXW, Z.MAXV, Z.ROW, Z.PH = z.width, 2, z.row, z.head
+    Z.KH, Z.SRC = z.cap, z.sight
     P.dirty = true   -- (a new size: the rows and the width measured again)
 end
 
@@ -86,10 +66,11 @@ local function strings()
     if STR then return STR end
     STR = {
         take = getText("IGUI_Knox_VPTake"), all = getText("IGUI_Knox_VPTakeAll"), open = getText("IGUI_Knox_VPOpen"),
-        place = getText("IGUI_Knox_VPPlace"),
-        use = getText("IGUI_Knox_VPUse"), peek = getText("IGUI_Knox_VPPeek"), fold = getText("IGUI_Knox_VPFold"),
-        unfold = getText("IGUI_Knox_VPUnfold"),
+        place = getText("IGUI_Knox_VPPlace"), peek = getText("IGUI_Knox_VPPeek"),
         searching = getText("IGUI_Knox_VPSearching"), unsearched = getText("IGUI_Knox_VPUnsearched"),
+        scan = getText("IGUI_Knox_VPScan"), inspect = getText("IGUI_Knox_VPInspect"),
+        use = getText("IGUI_Knox_VPUse"), fold = getText("IGUI_Knox_VPFold"),
+        unfold = getText("IGUI_Knox_VPUnfold"),
         empty = getText("IGUI_Knox_VPEmpty"), locked = getText("IGUI_Knox_VPLocked"),
         keyHere = getText("IGUI_Knox_VPKeyHere"),
         inside = getText("IGUI_Knox_VPInside"), actions = getText("IGUI_Knox_MenuActions"),
@@ -164,12 +145,6 @@ end
 
 --- The keys as bound now (the first run window's picture of the panel, 2026-11-17).
 function KnoxCrosshair.keysNow() keys(getTimestampMs()) return KEYS end
-
-local function ease(k)
-    if k < 0.5 then return 2 * k * k end
-    local v = -2 * k + 2
-    return 1 - v * v / 2
-end
 
 -- Where its world comes from ---------------------------------------------------------
 --
@@ -366,7 +341,7 @@ function LIVE.color(it, c) return T.itemColor(it, c) end
 function LIVE.icon(ui, it, x, y, a, s) ISInventoryItem.renderItemIcon(ui, it, x, y, a, s, s) end
 
 function LIVE.containerIcon(c)
-    if not c then return ContainerButtonIcons and ContainerButtonIcons.floor or nil end
+    if not c then return (ContainerButtonIcons and ContainerButtonIcons.floor) or getTexture("media/ui/Container_Floor.png") end
     local t = ContainerButtonIcons and ContainerButtonIcons[c:getType()]
     return t or getTexture("media/ui/Container_Shelf.png")
 end
@@ -474,32 +449,18 @@ end
 P.rows = {}      -- the rows, top down (see build)
 P.pick = {}      -- the rows the wheel can stop on
 P.sel = 0        -- index into P.pick
-P.grow = {}      -- row key -> 0..1: how far it has grown as the chosen one
 P.bags = {}      -- a bag (its item) -> {to = open or not, k = 0..1}
-P.groups = {}    -- a group of actions (its row's key) -> {to, k, top = its rows above the window, n = its rows}
+P.groups = {}    -- a group of actions (its row's key) -> {to, k}
 P.seen = {}      -- row key -> true: in the list before (a key new to it enters)
 P.L = {}         -- the layout of this frame (heights, the list's window, the plate)
 
 local function selectable(r)
-    if r.kind == "item" then return not r.leave and not r.closing end
+    -- A washed item may already be in another row before the first fade frame.
+    if r.kind == "item" then return not r.leaveMs and not r.closing end
     -- (a group opens whatever is in it, and the wheel goes along its rows, the grey ones too:
     -- it skipped them, out of a sink's list into the rows below, and what lay under the
     -- strips could not be reached - the author, 2026-11-05)
     return r.kind == "act" and (r.on or r.locked or r.grp ~= nil or r.gj ~= nil) and not r.closing
-end
-
-local function catColor(item)
-    local c = T.category[P.src.category(item)] or T.category.misc
-    return P.src.color and P.src.color(item, c) or c
-end
-local frameOf = {}   -- a category's tile frame: its colour, lighter (as a tile's in the mockup)
-local function tileEdge(cat)
-    local f = frameOf[cat]
-    if not f then
-        f = T.mix(cat, {r = 1, g = 1, b = 1}, 0.3)
-        frameOf[cat] = f
-    end
-    return f
 end
 
 local function unseen(item)
@@ -510,28 +471,46 @@ end
 --- of its own; sorted by name. `parent`: the bag they lie in (depth 1) or nil.
 local function itemRows(out, items, container, depth, parent, player)
     local byName, list = {}, {}
+    -- Author, 2026-12-29: take/use work on the first available item of a
+    -- row. Identically named clean and contaminated items need separate rows.
+    local cross = P.src.live and KnoxCrossed and KnoxCrossed.mode and KnoxCrossed
+    local marked
     for i = 0, items:size() - 1 do
         local it = items:get(i)
         if it and not it:isHidden() and not unseen(it) then
             local bag = depth == 0 and P.src.isBag(it)
             local name = it:getName(player) or "?"
-            local r = (not bag) and byName[name] or nil
+            local risk
+            if cross then risk = cross.tileRisk(it) end
+            if risk and not bag and not marked then marked = {} end
+            local group = risk and marked or byName
+            local r = (not bag) and group[name] or nil
             if not r then
                 r = {kind = "item", name = name, items = {}, n = 0, w = 0, item = it, depth = depth,
                      container = container, parent = parent, region = "list", lower = string.lower(name)}
                 -- (the key a row is known by while things come and go)
                 r.key = bag and it or ((parent and tostring(parent:getID()) or "") .. "|" .. tostring(container) .. "|" .. name)
-                if bag then r.bag = it else byName[name] = r end
+                if bag then
+                    r.bag = it
+                else
+                    if risk then r.key = "crossed|" .. r.key end
+                    group[name] = r
+                end
+                if risk then r.crossed = true end
                 table.insert(list, r)
             end
+            if risk ~= nil then r.crossWatch = true end
             table.insert(r.items, it)
             r.n = r.n + 1
             r.w = r.w + P.src.weight(it)
         end
     end
-    table.sort(list, function(a, b) return a.lower < b.lower end)
+    table.sort(list, function(a, b)
+        if a.lower == b.lower then return not a.crossed and b.crossed == true end
+        return a.lower < b.lower
+    end)
     for _, r in ipairs(list) do
-        r.cat = catColor(r.item)
+        r.cat = r.crossed and cross.color or (P.classic and Classic.catColor(r.item) or nil)
         r.wtext = kgText(r.w)
         r.ntext = r.n > 1 and (TIMES .. r.n) or nil
         table.insert(out, r)
@@ -647,8 +626,8 @@ local function addGroup(rows, gr)
     local st = P.groups[gr.key]
     if not st or (st.k <= 0 and not st.to) then return end
     st.n = #gr.kids
-    st.top = math.max(0, math.min(st.top, st.n - GRP_MAX))
-    local many = st.n > GRP_MAX
+    st.top = math.max(0, math.min(st.top or 0, st.n - GRP_MAX))
+    local many = P.classic and st.n > GRP_MAX
     if many then table.insert(rows, {kind = "gstrip", up = true, parent = gr.key, key = gr.key .. "|up", region = "acts"}) end
     for j, k in ipairs(gr.kids) do
         k.parent, k.gj, k.closing = gr.key, j, not st.to
@@ -792,20 +771,27 @@ local function actionRows(rows, na, titled)
     end
 end
 
+-- Disabled actions stay readable, including in a short inspection grid.
+-- None may take the main key away from climbing or another game action.
+local function automatic(r)
+    return r and not r.deliberate and not r.danger and not r.inspect
+end
+
 --- The rows of what is looked at (made anew when what it holds changes - not
 --- every frame: P.signature). The rows of the last build that are gone stay,
 --- folding away, where they were.
 function P.build(player)
+    local loot = P.src.loot()
+    P.loot = loot
     sizes()
+    P.crossRevision = P.src.live and KnoxCrossed and KnoxCrossed.revision
     local old = P.rows
     local rows = {}
     local kind = P.src.kind()
     local cs = P.src.containers()
     local n = cs and cs:size() or 0
-    local loot = P.src.loot()
     local many = (kind == 0 and 1 or 0) + n > 1
     P.locked = P.src.locked()
-    P.loot = loot
     P.containers = {}
     -- the things: the ground's, then each container's (a fridge and its freezer under titles)
     if loot and not P.locked then
@@ -825,14 +811,21 @@ function P.build(player)
             P.searchRows(rows, c, 0, nil, #rows == mark)
         end
     end
+    -- A locked container still has a name and a picture, but no searchable contents.
+    P.cover = P.containers[1] or (loot and n > 0 and cs:get(0)) or nil
     -- the actions: what can be done to it (Viewpoint's, as the world menu has them)
     local na = P.src.actions()
     P.titleIsGroup = false
-    if na > 0 then actionRows(rows, na, loot and #rows > 0) end
+    if na > 0 then
+        -- "Empty" already sits in the header. Keep the per-container
+        -- placeholders only when several compartments share the panel.
+        if not P.classic and #rows == 1 and rows[1].kind == "empty" then rows[1] = nil end
+        actionRows(rows, na, loot and #rows > 0)
+    end
     -- what was in the list and is gone folds away where it was (a thing taken)
     local keep = {}
     for _, r in ipairs(rows) do keep[r.key] = true end
-    if P.target == P.builtFor then
+    if P.target == P.builtFor and T.animOn("anim.vp") then
         for i, r in ipairs(old) do
             -- (a bag's things folded with it are gone already: not folded once more)
             if not keep[r.key] and r.region == "list" and r.kind ~= "label" and not r.closing then
@@ -850,7 +843,7 @@ function P.build(player)
                     keep[r.key] = true
                 end
             elseif keep[r.key] then
-                -- (still there: what was being shown of it stays - its growth, its entering)
+                -- A row already entering keeps its clock.
                 for _, q in ipairs(rows) do
                     if q.key == r.key then q.enterMs = r.enterMs break end
                 end
@@ -865,12 +858,15 @@ function P.build(player)
     P.builtFor = P.target
     P.rows = rows
     -- the rows the wheel stops on; the choice stays on its row, or where it was
-    local key = P.pick[P.sel] and P.pick[P.sel].key
-    local was = P.pick[P.sel] and P.pick[P.sel].label
+    local oldChoice = P.pick[P.sel]
+    local key = oldChoice and oldChoice.key
+    local was = oldChoice and oldChoice.label
     P.pick = {}
     local at = 0
     for _, r in ipairs(rows) do
-        if selectable(r) then
+        local active = selectable(r)
+        r.inspect = not P.classic and r.kind == "act" and not r.closing and not (r.on or r.grp or r.locked)
+        if active or r.inspect then
             table.insert(P.pick, r)
             if r.key == key then at = #P.pick end
         end
@@ -882,19 +878,22 @@ function P.build(player)
             if r.label == was then at = i break end
         end
     end
+    -- If the previous default becomes unavailable, move to an enabled
+    -- neighbour. An explicitly inspected disabled tile stays selected.
+    if at > 0 and P.pick[at].inspect and automatic(oldChoice) then at = 0 end
     if at == 0 then
         at = math.min(math.max(P.sel, 1), #P.pick)
         -- (not on what is done only on purpose, as Viewpoint: the nearest other row, or none
         -- chosen till the wheel turns - the take key on a wall knocks nothing down; 2026-11-04)
         local r = P.pick[at]
-        if r and r.deliberate then
+        if r and not automatic(r) then
             local near = 0
             for i = at + 1, #P.pick do
-                if not P.pick[i].deliberate then near = i break end
+                if automatic(P.pick[i]) then near = i break end
             end
             for i = at - 1, 1, -1 do
                 if near ~= 0 then break end
-                if not P.pick[i].deliberate then near = i end
+                if automatic(P.pick[i]) then near = i end
             end
             at = near
         end
@@ -906,10 +905,6 @@ end
 local function inkOf(font, s)
     local l, _, r = T.inkBox(font, s)
     return l, r
-end
-local function capH(font)
-    local _, t, _, b = T.inkBox(font, "H")
-    return b - t
 end
 
 --- The parts of a row's second line as they fit in `room`: whole ones with a dot between
@@ -956,14 +951,644 @@ local function reqFit(r, room)
                 local ml = inkOf(Z.fTile, r.reqMore)
                 r.moreDotX, r.moreX = x + G - dl, x + dotW - ml
                 for j = from, #parts do if parts[j].bad then r.reqMoreBad = true end end
+                x = r.moreX + T.measure(Z.fTile, r.reqMore)
             end
+            break
+        end
+    end
+    r.reqWidth = x
+end
+
+-- Store the parent title with the tile. The same item can belong to
+-- the fridge, its freezer, or an unfolded bag inside one of them.
+function P.measureNeed()
+    if P.classic then return Classic.measureNeed() end
+    P.w, P.needW = Z.MAXW, Z.MAXW
+    local container, parent, parentName, bagRow
+    for _, r in ipairs(P.rows) do
+        if not r.leaveMs then
+            if r.kind == "label" then container = r.region == "list" and r.text or nil end
+            if r.parent then
+                if r.parent == parent then r.inside = parentName end
+            elseif r.kind == "item" then
+                r.inside = container
+            end
+            if r.bag or r.grp then parent, parentName, bagRow = r.bag or r.grp, r.name, r end
+            if r.parent and r.parent == parent and bagRow.bag and (r.kind == "empty" or r.kind == "searching" or r.kind == "unsearched") then
+                bagRow.contents = r.kind == "empty" and strings().empty or strings().scan
+            end
+            if r.req then reqFit(r, P.w - 2 * Z.look.left) end
+            if r.locked then
+                if lockTex == nil then lockTex = texOf("lock") or false end
+                r.icon = lockTex or r.icon
+            end
+        end
+    end
+end
+
+-- The first container's icon and name also identify a locked target.
+function P.head()
+    local s = strings()
+    local c1 = P.cover
+    P.tex, P.icon = nil, nil
+    if P.loot then
+        P.title = P.src.title(c1) or (c1 and P.src.title(nil)) or ""
+        P.tex = P.src.containerIcon(c1)
+    else
+        P.title = P.src.actionsTitle() or getText("IGUI_Controller_Interact")
+        if P.titleIsGroup and P.src.objectName then P.title = P.src.objectName() or P.title end
+        local first = nil
+        for _, r in ipairs(P.rows) do if r.kind == "act" then first = r break end end
+        P.icon = (first and first.icon) or texOf("here")
+    end
+    P.caps = T.upper(P.title)
+    P.sub, P.badge = nil, nil
+    P.keyHere = P.car ~= nil and P.carKey == true
+    if P.locked then
+        if lockTex == nil then lockTex = texOf("lock") or false end
+        P.sub, P.badge = s.locked, lockTex
+    elseif P.classic and P.loot then
+        P.sub = "0"   -- the classic subheading reserves a line for count and weight
+    elseif P.keyHere then
+        if keyTex == nil then keyTex = texOf("key") or false end
+        P.sub, P.badge = s.keyHere, keyTex
+    end
+end
+
+-- The car's own panel: its key on the character? (the author 2026-11-13, variant C of
+-- .claude/mockups/vp_panel_empty_key.html: "Key on hand" now beside the car's name - on the
+-- car itself only, not on each of its containers). Looked for again every tenth of a second
+-- with the signature, as the key can come and go while the panel stays.
+local function carKey(player)
+    local v = (not P.loot) and P.src.vehicle and P.src.vehicle() or nil
+    local has = v ~= nil and P.src.hasKey ~= nil and P.src.hasKey(player, v) or false
+    local changed = v ~= P.car or has ~= P.carKey
+    P.car, P.carKey = v, has
+    return changed
+end
+
+-- Input --------------------------------------------------------------------------------
+
+P.hold = nil      -- {ms, row, started}: the take key held on a bag
+
+local function chosen()
+    return P.pick[P.sel]
+end
+
+local function grab(player, items) P.src.grab(player, items) end
+local function pendingP(item) return P.src.pending(item) end
+
+--- One thing of the row (not one already on its way).
+local function takeOne(player, r)
+    for _, it in ipairs(r.items) do
+        if not pendingP(it) then
+            grab(player, {it})
             return
         end
     end
 end
 
---- The plate's width: the widest of its rows, header and hints (worked out once a build).
-function P.measureNeed()
+--- Everything of the list the chosen row is in: the container's things, or the bag's.
+local function takeAll(player)
+    local r = chosen()
+    local depth, parent = 0, nil
+    if (P.expanded or P.classic) and r and r.kind == "item" then depth, parent = r.depth, r.parent end
+    local list = {}
+    for _, q in ipairs(P.rows) do
+        if q.kind == "item" and not q.leaveMs and not q.closing and q.depth == depth and q.parent == parent then
+            for _, it in ipairs(q.items) do
+                if not pendingP(it) then table.insert(list, it) end
+            end
+        end
+    end
+    if #list > 0 then grab(player, list) end
+end
+
+local function toggleBag(r)
+    local st = P.bags[r.bag]
+    if not st then
+        st = {to = false, k = 0}
+        P.bags[r.bag] = st
+    end
+    st.to = not st.to
+    P.dirty = true
+end
+
+local function toggleGroup(r)
+    local st = P.groups[r.grp]
+    if not st then
+        st = {to = false, k = 0}
+        P.groups[r.grp] = st
+    end
+    st.to = not st.to
+    P.dirty = true
+end
+
+local function cancel(player, item) P.src.cancel(player, item) end
+
+--- A window's "Climb through" among the actions, when the chosen row opens or closes that
+--- window: the take key held on it climbs, as the game's own key held at a window does - the
+--- key is the panel's while it has a row chosen, so the game never sees it held (the author
+--- 2026-11-08). The action's index, else nil.
+local function climbFor(r)
+    local W = ISWorldObjectContextMenu
+    if not (W and W.onClimbThroughWindow and P.src.actionFn and r.index) then return nil end
+    if P.src.actionFn(r.index) ~= W.onOpenCloseWindow then return nil end
+    for i = 0, P.src.actions() - 1 do
+        if P.src.actionFn(i) == W.onClimbThroughWindow and P.src.actionOn(i) then return i end
+    end
+    return nil
+end
+
+-- Only explicit inspection changes the level. Never perform a hidden
+-- choice (including a deliberate action) when folding the grid.
+function P.collapse()
+    if P.hold and P.hold.started and pendingP(P.hold.row.bag) then
+        cancel(P.src == LIVE and getSpecificPlayer(0) or nil, P.hold.row.bag)
+    end
+    P.expanded, P.openGridAt, P.hold = false, nil, nil
+    P.sel = 0
+    for i, r in ipairs(P.pick) do
+        if not r.parent and automatic(r) then P.sel = i break end
+    end
+    P.placeKey(nil)
+    P.useKey(nil)
+end
+
+local function expand(now)
+    P.expanded, P.openGridAt = true, now
+    if P.sel == 0 and #P.pick > 0 then P.sel = 1 end
+end
+
+local function input(player, now, wheel, pressed)
+    wheel = wheel or P.src.wheel()
+    pressed = pressed or P.src.pressed()
+    if pressed == 1 or pressed == 2 or pressed == 4 then P.lastPress, P.pressAt = pressed, now end
+    if not P.classic and not P.expanded and not P.hold then
+        local first = chosen()
+        -- A search can already be in progress before its first item exists.
+        -- Remember the intent to inspect, even on a stove with actions.
+        if wheel ~= 0 and (#P.pick > 0 or P.scan) then
+            expand(now)
+            return
+        elseif pressed == 1 and not P.locked and P.loot and (P.count > 0 or P.scan) then
+            expand(now)
+            return
+        elseif pressed == 3 or pressed == 4 then
+            return
+        elseif pressed == 1 and first and first.grp then
+            expand(now)
+            if P.groups[first.grp] and P.groups[first.grp].to then return end
+        end
+    end
+    if wheel ~= 0 and not P.hold and #P.pick > 0 then
+        P.sel = math.max(1, math.min(#P.pick, P.sel + wheel))
+    end
+    -- the take key held on a bag: past HOLD_MS the bag is taken; let go sooner,
+    -- the bag opens (or folds)
+    local h = P.hold
+    if h and h.act then
+        -- (a window's row: let go soon - the row's own action; held - climbed through)
+        if not P.src.held() then
+            P.hold = nil
+            P.src.run(h.act)
+        elseif now - h.ms >= HOLD_MS then
+            P.hold = nil
+            P.src.run(h.climb)
+        end
+    elseif h then
+        if not P.src.held() then
+            P.hold = nil
+            if not h.started then
+                toggleBag(h.row)
+            elseif pendingP(h.row.bag) then
+                if P.classic then P.retract = {key = h.row.key, p0 = pendingP(h.row.bag) or 0, ms = now} end
+                cancel(player, h.row.bag)
+            end
+        elseif not h.started and now - h.ms >= HOLD_MS then
+            h.started = true
+            if P.classic then P.hints = nil end
+            grab(player, {h.row.bag})
+        end
+    end
+    if pressed == 0 or P.locked then return end
+    local r = chosen()
+    if pressed == 2 then
+        if P.loot then takeAll(player) end
+        return
+    end
+    if not r then return end
+    -- (Viewpoint's use key: the same, with what it said it would do - P.useKey)
+    if pressed == 4 then
+        P.useKey(r)
+        if r.kind == "item" and P.src.use and P.useWord and r == P.useRow then
+            for _, it in ipairs(r.items) do
+                if not pendingP(it) then
+                    P.src.use(player, it, P.useWord)
+                    break
+                end
+            end
+        end
+        return
+    end
+    -- (Viewpoint's place key: the thing chosen, what the Java part asked Lua about - P.frame)
+    if pressed == 3 then
+        P.placeKey(r)
+        if r.kind == "item" and P.places and P.src.place then
+            for _, it in ipairs(r.items) do
+                if not pendingP(it) then
+                    P.src.place(player, it)
+                    break
+                end
+            end
+        end
+        return
+    end
+    if r.kind == "act" then
+        if r.grp then toggleGroup(r)
+        elseif r.on then
+            local climb = not P.hold and climbFor(r)
+            if climb then P.hold = {ms = now, act = r.index, climb = climb}
+            else P.src.run(r.index) end
+        elseif r.locked and P.src.rattle then P.src.rattle(r.index) end
+    elseif r.kind == "item" then
+        if r.bag and r.depth == 0 then
+            if not P.hold then P.hold = {ms = now, row = r} end
+        else
+            takeOne(player, r)
+        end
+    end
+end
+
+--- The container of the chosen row, for Viewpoint's open-window key (KnoxMain):
+--- a fridge's freezer when its row is chosen; a bag's thing - the container the bag is in.
+function P.chosen()
+    if not P.visible or P.pendingAt or not P.loot then return nil end
+    local r = chosen()
+    if not r or r.kind ~= "item" then return P.containers[1] end
+    if r.depth > 0 then
+        for _, q in ipairs(P.rows) do
+            if q.bag == r.parent then return q.container end
+        end
+    end
+    return r.container
+end
+
+-- Open bags and groups keep their search and expansion clocks in both levels.
+
+local function animate(dt)
+    -- bags open and close in BAG_MS
+    for _, st in pairs(P.bags) do
+        local to = st.to and 1 or 0
+        if st.k ~= to then
+            local step = T.animOn("anim.vp") and dt / BAG_MS or 1
+            st.k = st.k + math.max(-step, math.min(step, to - st.k))
+            if st.k == 0 then P.dirty = true end   -- (closed: its things leave the list)
+        end
+    end
+    -- groups of actions the same
+    for _, st in pairs(P.groups) do
+        local to = st.to and 1 or 0
+        if st.k ~= to then
+            local step = T.animOn("anim.vp") and dt / BAG_MS or 1
+            st.k = st.k + math.max(-step, math.min(step, to - st.k))
+            if st.k == 0 then P.dirty = true end
+        end
+    end
+end
+
+-- Drawing ---------------------------------------------------------------------------------
+
+-- (stencils one inside another: the list's window, a row opening in it. The game's
+-- clips nest - each a level of the stencil inside the last, a clear takes one level
+-- off and leaves its box a hole in the one outside: that box is painted back to the
+-- outer level (repaintStencilRect, as KnoxDashboard's unclip). Set again instead, a
+-- level was left on every frame and all after the list was cut away - the keys at
+-- the foot, the first container's name: the author's screenshots, 2026-10-25)
+local stencil, depth = {}, 0
+local function pushClip(ui, x, y, w, h)
+    if depth > 0 then
+        local p = stencil[depth]
+        local x2, y2 = math.min(x + w, p[1] + p[3]), math.min(y + h, p[2] + p[4])
+        x, y = math.max(x, p[1]), math.max(y, p[2])
+        w, h = math.max(0, x2 - x), math.max(0, y2 - y)
+    end
+    depth = depth + 1
+    local e = stencil[depth]
+    if not e then e = {} stencil[depth] = e end
+    e[1], e[2], e[3], e[4] = x, y, w, h
+    ui:setStencilRect(x, y, w, h)
+end
+local function popClip(ui)
+    local e = stencil[depth]
+    depth = depth - 1
+    ui:clearStencilRect()
+    if depth > 0 then ui:repaintStencilRect(e[1], e[2], e[3], e[4]) end
+end
+
+-- the hints at the foot: {key, label} pairs of this frame (filled in, not made anew)
+local hintKeys, hintLabels = {}, {}
+P.hintCount = 0
+
+local function addHint(n, k, l)
+    hintKeys[n + 1], hintLabels[n + 1] = k, l
+    return n + 1
+end
+
+local function hints()
+    local s = strings()
+    local r = chosen()
+    local n = 0
+    -- Place and use are meaningful only when the player sees the item.
+    local shown = P.expanded and r or nil
+    P.placeKey(shown)
+    P.useKey(shown)
+    if not P.locked and not P.expanded and P.loot and (P.count > 0 or P.scan) then
+        n = addHint(n, KEYS.take, s.inspect)
+        if P.count > 0 then n = addHint(n, KEYS.all, s.all) end
+    elseif not P.locked and r and r.kind == "item" and P.expanded then
+        if r.bag and r.depth == 0 then
+            local st = P.bags[r.bag]
+            n = addHint(n, KEYS.take, (P.hold and P.hold.started) and s.take or (st and st.to) and s.fold or s.open)
+        else
+            n = addHint(n, KEYS.take, s.take)
+        end
+        if P.useWord then n = addHint(n, KEYS.use, s.useOf[P.useWord] or s.useOf.ContextMenu_Equip_Primary) end
+        n = addHint(n, KEYS.all, s.all)
+    elseif not P.locked and r and r.kind == "act" and (r.grp or r.on or r.locked) then
+        local st = r.grp and P.groups[r.grp]
+        local word = not P.expanded and r.name or (not r.grp and s.use) or (st and st.to and s.fold) or s.unfold
+        n = addHint(n, KEYS.take, word)
+    end
+    for i = 1, n do P.shownKeys[i], P.shownLabels[i] = hintKeys[i], hintLabels[i] end
+    for i = n + 1, P.hintCount do P.shownKeys[i], P.shownLabels[i] = nil, nil end
+    P.hintCount = n
+end
+P.shownKeys, P.shownLabels, P.hintAt = {}, {}, {}
+
+local function draw(ui, ox, oy, now)
+    local L, z, a = P.L, Z.look, P.alpha
+    if a <= 0.005 then return end
+    if P.changedAt and (now - P.changedAt >= SWITCH_MS or not T.animOn("anim.vp")) then P.changedAt = nil end
+    local ink = P.changedAt and 0.74 + 0.26 * M.smooth((now - P.changedAt) / SWITCH_MS) or 1
+    M.draw(ui, P, z, ox, oy, now, a * ink, T.animOn("anim.vp"))
+end
+
+--- (for a news demo: its clips are a level inside its view's)
+P.pushClip, P.popClip = function(ui, x, y, w, h) pushClip(ui, x, y, w, h) end, function(ui) popClip(ui) end
+--- (after an error: every level it had on taken off)
+function P.clearClips(ui)
+    for _ = 1, math.max(1, depth) do pcall(ui.clearStencilRect, ui) end
+    depth = 0
+end
+P.sizes, P.Z, P.keys = sizes, Z, KEYS
+P.chosenRow = function() return chosen() end
+
+-- The frame -------------------------------------------------------------------------------
+
+P.visible = false
+P.ghost = nil    -- a plate left behind, never an input target
+P.box = nil
+
+-- (all a plate's own state: a news demo's plate swaps its own in for its frame - P.swap)
+P.STATE = {"rows", "pick", "sel", "bags", "groups", "seen", "L", "w", "hold",
+    "hintCount", "shownKeys", "shownLabels", "hintAt",
+    "useWord", "useRow", "useMs", "uses", "placeRow", "places", "car", "carKey", "keyHere",
+    "expanded", "openGridAt", "lastPress", "pressAt", "scan", "openMs", "firstAt", "changedAt", "pendingAt", "sigMs", "dirty",
+    "visible", "ghost", "box", "tobj", "tsq", "tkind", "target", "builtFor", "locked", "loot", "titleIsGroup",
+    "containers", "cover", "tex", "icon", "badge", "title", "caps", "sub", "count", "countText", "needW", "alpha",
+    "classic", "grow", "shownW", "retract", "hintsMs", "prevCount", "prevKeys", "prevLabels", "shownSlots", "prevSlots",
+    "footTwo", "footRows", "col2", "roll", "marquee", "scroll", "hiY", "hiH", "hiA", "sumW", "subN", "hints",
+    "sig", "ms", "src", "crossRevision"}
+
+--- Swap the panel's state with `st`'s (twice: back as it was).
+function P.swap(st)
+    if st.metrics then
+        Z, st.metrics = st.metrics, Z
+        P.Z = Z
+    end
+    for _, k in ipairs(P.STATE) do
+        P[k], st[k] = st[k], P[k]
+    end
+end
+
+local function reset(now)
+    P.rows, P.pick, P.sel, P.bags, P.groups, P.seen = {}, {}, 1, {}, {}, {}
+    P.L = {}
+    P.w, P.hold = nil, nil
+    if P.classic then
+        P.grow, P.roll, P.marquee = {}, {}, {}
+        P.shownW, P.retract, P.hintsMs, P.hints = nil, nil, nil, nil
+        P.prevCount, P.prevKeys, P.prevLabels = 0, {}, {}
+        P.shownSlots, P.prevSlots, P.footTwo, P.col2, P.footRows = {}, {}, nil, nil, 1
+        P.scroll, P.hiY, P.hiH, P.hiA = 0, 0, 0, 0
+    end
+    P.hintCount = 0
+    P.shownKeys, P.shownLabels, P.hintAt = {}, {}, {}
+    P.useWord, P.useRow, P.useMs = nil, nil, 0
+    P.expanded, P.openGridAt, P.lastPress, P.pressAt, P.scan = false, nil, nil, nil, nil
+    P.firstAt, P.changedAt, P.pendingAt = now, nil, nil
+    P.ghost, P.box = nil, nil
+    P.openMs = now
+    P.sigMs = 0
+    P.dirty = true
+end
+
+--- A number that changes when what the panel shows does: the things in its
+--- containers and open bags, the search, the actions - gathered anew by Viewpoint
+--- (a stove turned on: "Turn on" became "Turn off", as many actions as before; the
+--- author, 2026-10-29). (Cheap: sizes and ids.)
+local function signature()
+    local src = P.src
+    local sig = (src.actions() * 7 + (src.locked() and 3 or 0) + (src.loot() and 1 or 0) + src.actionsVersion() * 131) % 1000000007
+    local cs = src.containers()
+    for i = 0, (cs and cs:size() or 0) - 1 do
+        local items = cs:get(i):getItems()
+        local n = items:size()
+        sig = sig * 31 + n
+        -- (an empty container is marked searched with nothing found: "Not searched yet" stood until
+        -- the eyes moved away - a player's report, 2026-11-05)
+        if src.needs(cs:get(i)) then sig = sig * 31 + 1 end
+        if n > 0 then sig = sig * 31 + items:get(0):getID() + items:get(n - 1):getID() * 3 end
+        sig = sig % 1000000007
+    end
+    if src.kind() == 0 then sig = sig * 31 + src.groundCount(src.square()) end
+    for bag, st in pairs(P.bags) do
+        if st.k > 0 and bag:getInventory() then sig = (sig * 31 + bag:getInventory():getItems():size()) % 1000000007 end
+    end
+    sig = (sig * 31 + src.searchSig()) % 1000000007
+    return sig
+end
+
+-- A wash changes neither the container count nor its item IDs. Check the
+-- live rows on Crossed's revision, including every copy in a stack.
+local function crossedChanged()
+    local cross = KnoxCrossed
+    if not P.src.live or not cross or not cross.mode or P.crossRevision == cross.revision then return false end
+    P.crossRevision = cross.revision
+    for _, r in ipairs(P.rows) do
+        if r.crossWatch and not r.leaveMs then
+            for _, it in ipairs(r.items) do
+                if cross.risk(it) ~= (r.crossed == true) then return true end
+            end
+        end
+    end
+    return false
+end
+
+local function sumUp()
+    local n, w, scanning = 0, 0, false
+    for _, r in ipairs(P.rows) do
+        if not r.leaveMs and r.depth == 0 then
+            if r.kind == "item" then n, w = n + r.n, w + r.w
+            elseif r.kind == "searching" or r.kind == "unsearched" then scanning = true end
+        end
+    end
+    P.count, P.scan = n, scanning
+    if P.classic then P.sumW, P.countText = w, tostring(n) return end
+    P.countText = P.locked and strings().locked or (n > 0 and (n .. " " .. thingsWord(n)))
+        or (scanning and strings().scan or strings().empty)
+    if n > 0 and scanning then P.countText = P.countText .. " " .. strings().dot1 .. " " .. strings().scan end
+end
+
+P.failed = false
+P.owned = false
+
+local function want()
+    return not P.failed and KnoxCompat.vpHas("panel") and T.on("inventory") and T.switch("vp.panel")
+end
+
+P.reset = function(now) reset(now) end
+
+-- A brief gap between objects keeps the last drawing, without advancing
+-- search or accepting input. A longer look away fades the list in place.
+function P.drawGhost(ui, now)
+    if P.classic then return Classic.drawGhost(ui, now) end
+    local b = P.ghost
+    if not b then return end
+    local age = now - b.ms
+    if not T.animOn("anim.vp") or age >= LINGER_MS + OUT_MS then P.ghost = nil return end
+    P.alpha = (b.alpha or 1) * (1 - M.smooth((age - LINGER_MS) / OUT_MS))
+    draw(ui, b.x, b.y, now)
+end
+
+--- The take key the panel's (true) or the game's; told to the Java part only when it changes.
+P.wants = nil
+function P.wantKey(on)
+    if on == P.wants then return end
+    P.wants = on
+    if knoxVpPanelWants then knoxVpPanelWants(on) end
+end
+
+--- The same for the place key: a thing chosen that Viewpoint can set down - in a bag
+--- unfolded in the container too: the game takes it out of the bag (the author 2026-11-08,
+--- "why no use and place for things in a bag's list"). Asked once per row chosen.
+P.places, P.placeRow = nil, nil
+function P.placeKey(r)
+    if r ~= P.placeRow or r == nil then
+        P.placeRow = r
+        local on = r ~= nil and r.kind == "item" and not P.locked and P.src.placeable ~= nil
+            and r.items[1] ~= nil and P.src.placeable(r.items[1])
+        if on ~= P.places then
+            P.places = on
+            if P.src == LIVE and knoxVpPanelPlaces then knoxVpPanelPlaces(on) end
+        end
+    end
+end
+
+--- The same for the use key: what it does with the thing chosen (the game's text key, nil:
+--- nothing). Asked as the row changes and again twice a second: eating hangs on hunger,
+--- a bandage on a wound.
+P.useWord, P.useRow, P.useMs, P.uses = nil, nil, 0, nil
+function P.useKey(r)
+    local now = P.ms or 0   -- (this frame's, P.frame)
+    if r == P.useRow and r ~= nil and now - P.useMs < 500 then return end
+    P.useRow, P.useMs = r, now
+    local w = nil
+    if r ~= nil and r.kind == "item" and not P.locked and P.src.useWords ~= nil and r.items[1] ~= nil then
+        w = P.src.useWords(r.items[1])
+    end
+    P.useWord = w
+    local on = w ~= nil
+    if on ~= P.uses then
+        P.uses = on
+        if P.src == LIVE and knoxVpPanelUses then knoxVpPanelUses(on) end
+    end
+end
+
+-- Classic Viewpoint layout (Steam fix3, author 2026-12-29). Keep its own sizes, animation and scrolling
+-- in one scope. Shared UI clipping, keys and row data also work in the live settings/news demo.
+do
+
+local EDGE = {r = 0x4a / 255, g = 0x4f / 255, b = 0x4f / 255}    -- the plate's frame (as the menus')
+local HOVER = {r = 0x23 / 255, g = 0x27 / 255, b = 0x2a / 255}   -- under the chosen row
+local RED = {r = 0xd9 / 255, g = 0x8a / 255, b = 0x7c / 255}     -- a dangerous action, "Locked"
+local BLACK = {r = 0, g = 0, b = 0}
+
+local UNFOLD_MS, FOLD_MS, SHOW_MS = 170, 130, 110
+local ENTER_MS, HINT_MS, RETRACT_MS = 220, 200, 120
+
+function Classic.sizes(fitScale)
+    -- (the panel's own size in the settings, Viewpoint's Loot Menu: the author 2026-11-13 -
+    -- the live panel only, the news' demo of it keeps its frame)
+    local k = fitScale or (P.src and P.src.fitScale) or ((P.src and P.src.live and T.look) and T.look("vp.scale") / 100 or 1)
+    local c = T.cell * k
+    if Z.cell == c and Z.java == T.javaFonts and Z.font == T.fontText and not Z.unified then return end
+    Z.unified = false
+    local s = c / 48
+    local function px(n) return math.max(1, math.floor(n * s + 0.5)) end
+    Z.cell, Z.java, Z.font = c, T.javaFonts, T.fontText
+    -- its fonts: Knox's at its size (the game's fonts, without Knox's, stay as they are)
+    if k == 1 or not T.javaFonts then
+        Z.fText, Z.fHead, Z.fTile = T.fontText, T.fontHeader, T.fontTile
+    else
+        Z.fText, Z.fHead, Z.fTile = T.makeFont("body", c * 0.31), T.makeFont("title", c * 0.42), T.makeFont("head", c * 0.25)
+    end
+    Z.GAP, Z.M, Z.ROW, Z.LABEL, Z.SEP = px(8), px(7), px(32), px(32), px(11)
+    Z.L = Z.GAP + Z.M
+    Z.CELL, Z.IC, Z.AIC = px(26), px(22), px(17)
+    Z.TX = Z.L + Z.CELL + px(10)
+    Z.MINW, Z.MAXW, Z.MAXV, Z.STRIP = px(260), px(340), 8, px(14)
+    Z.KH, Z.HINT_GAP, Z.HINT_ROW = px(20), px(16), px(6)
+    Z.GROW_H, Z.GROW_CELL = px(6), px(4)
+    Z.IND, Z.CHEV = px(20), px(26)
+    Z.AWAY, Z.SRC = px(48), px(18)        -- from the crosshair (as Viewpoint's); the square it unfolds from
+    Z.PH_SUB, Z.PH = px(7) * 2 + px(43), px(7) * 2 + px(26)   -- the header with a line under the name, without
+    Z.P5, Z.P10, Z.P16, Z.P40 = px(5), px(10), px(16), px(40)   -- a few of the mockup's small gaps
+    -- (a row with a line under its name - what "Disassemble" needs: 9 over the capitals, 7 between
+    -- the lines, 9 under; the dot between the parts 4 off their letters - .claude/mockups/vp_scrap_v1.html)
+    Z.R9, Z.R7, Z.DOT_G = px(9), px(7), px(4)
+    -- (the chosen row's name a size up: 15 -> 17)
+    Z.big = T.javaFonts and T.makeFont("body", c * 0.31 + 2 * s) or Z.fText
+    P.dirty = true   -- (a new size: the rows and the width measured again)
+end
+
+local function ease(k)
+    if k < 0.5 then return 2 * k * k end
+    local v = -2 * k + 2
+    return 1 - v * v / 2
+end
+
+function Classic.catColor(item)
+    local c = T.category[P.src.category(item)] or T.category.misc
+    return P.src.color and P.src.color(item, c) or c
+end
+local frameOf = {}   -- a category's tile frame: its colour, lighter (as a tile's in the mockup)
+local function tileEdge(cat)
+    local f = frameOf[cat]
+    if not f then
+        f = T.mix(cat, {r = 1, g = 1, b = 1}, 0.3)
+        frameOf[cat] = f
+    end
+    return f
+end
+
+local function capH(font)
+    local _, t, _, b = T.inkBox(font, "H")
+    return b - t
+end
+
+function Classic.measureNeed()
     local s = strings()
     local need = Z.MINW
     local ph = P.hasSub() and Z.PH_SUB or Z.PH
@@ -1075,223 +1700,6 @@ end
 function P.canOpen()
     return P.loot and not P.locked
 end
-
--- The header: the picture, the name, what is in it ("12 things · 4.3 kg")
-function P.head()
-    local s = strings()
-    local kind = P.src.kind()
-    local c1 = P.containers[1]
-    P.tex, P.icon = nil, nil
-    if P.loot then
-        if kind == 0 and not c1 then
-            P.title = P.src.title(nil) or ""
-            P.tex = P.src.containerIcon(nil)
-        elseif #P.containers == 1 and kind ~= 0 then
-            P.title = P.src.title(c1) or ""
-            P.tex = P.src.containerIcon(c1)
-        else
-            P.title = P.src.title(c1) or P.src.title(nil) or ""
-            P.tex = P.src.containerIcon(c1)
-        end
-    else
-        P.title = P.src.actionsTitle() or getText("IGUI_Controller_Interact")
-        if P.titleIsGroup and P.src.objectName then P.title = P.src.objectName() or P.title end
-        local first = nil
-        for _, r in ipairs(P.rows) do if r.kind == "act" then first = r break end end
-        P.icon = (first and first.icon) or texOf("here")
-    end
-    P.sub = nil
-    P.keyHere = P.car ~= nil and P.carKey == true
-    if P.locked then
-        P.sub = s.locked
-    elseif P.loot then
-        P.sub = "0"   -- (made each frame from the count: P.drawHead)
-    elseif P.keyHere then
-        P.sub = s.keyHere
-    end
-end
-
--- The car's own panel: its key on the character? (the author 2026-11-13, variant C of
--- .claude/mockups/vp_panel_empty_key.html: "Key on hand" under the car's name - on the
--- car itself only, not on each of its containers). Looked for again every tenth of a second
--- with the signature, as the key can come and go while the panel stays.
-local function carKey(player)
-    local v = (not P.loot) and P.src.vehicle and P.src.vehicle() or nil
-    local has = v ~= nil and P.src.hasKey ~= nil and P.src.hasKey(player, v) or false
-    local changed = v ~= P.car or has ~= P.carKey
-    P.car, P.carKey = v, has
-    return changed
-end
-
--- Input --------------------------------------------------------------------------------
-
-P.hold = nil      -- {ms, row, started}: the take key held on a bag
-P.retract = nil   -- {key, p0, ms}: a held take let go early, its fill running back
-
-local function chosen()
-    return P.pick[P.sel]
-end
-
-local function grab(player, items) P.src.grab(player, items) end
-local function pendingP(item) return P.src.pending(item) end
-
---- One thing of the row (not one already on its way).
-local function takeOne(player, r)
-    for _, it in ipairs(r.items) do
-        if not pendingP(it) then
-            grab(player, {it})
-            return
-        end
-    end
-end
-
---- Everything of the list the chosen row is in: the container's things, or the bag's.
-local function takeAll(player)
-    local r = chosen()
-    local depth, parent = 0, nil
-    if r and r.kind == "item" then depth, parent = r.depth, r.parent end
-    local list = {}
-    for _, q in ipairs(P.rows) do
-        if q.kind == "item" and not q.leaveMs and not q.closing and q.depth == depth and q.parent == parent then
-            for _, it in ipairs(q.items) do
-                if not pendingP(it) then table.insert(list, it) end
-            end
-        end
-    end
-    if #list > 0 then grab(player, list) end
-end
-
-local function toggleBag(r)
-    local st = P.bags[r.bag]
-    if not st then
-        st = {to = false, k = 0}
-        P.bags[r.bag] = st
-    end
-    st.to = not st.to
-    P.dirty = true
-end
-
-local function toggleGroup(r)
-    local st = P.groups[r.grp]
-    if not st then
-        st = {to = false, k = 0, top = 0, n = #r.kids}
-        P.groups[r.grp] = st
-    end
-    st.to = not st.to
-    P.dirty = true
-end
-
-local function cancel(player, item) P.src.cancel(player, item) end
-
---- A window's "Climb through" among the actions, when the chosen row opens or closes that
---- window: the take key held on it climbs, as the game's own key held at a window does - the
---- key is the panel's while it has a row chosen, so the game never sees it held (the author
---- 2026-11-08). The action's index, else nil.
-local function climbFor(r)
-    local W = ISWorldObjectContextMenu
-    if not (W and W.onClimbThroughWindow and P.src.actionFn and r.index) then return nil end
-    if P.src.actionFn(r.index) ~= W.onOpenCloseWindow then return nil end
-    for i = 0, P.src.actions() - 1 do
-        if P.src.actionFn(i) == W.onClimbThroughWindow and P.src.actionOn(i) then return i end
-    end
-    return nil
-end
-
-local function input(player, now)
-    local wheel = P.src.wheel()
-    local pressed = P.src.pressed()
-    if wheel ~= 0 and not P.hold and #P.pick > 0 then
-        P.sel = math.max(1, math.min(#P.pick, P.sel + wheel))
-    end
-    -- the take key held on a bag: past HOLD_MS the bag is taken; let go sooner,
-    -- the bag opens (or folds)
-    local h = P.hold
-    if h and h.act then
-        -- (a window's row: let go soon - the row's own action; held - climbed through)
-        if not P.src.held() then
-            P.hold = nil
-            P.src.run(h.act)
-        elseif now - h.ms >= HOLD_MS then
-            P.hold = nil
-            P.src.run(h.climb)
-        end
-    elseif h then
-        if not P.src.held() then
-            P.hold = nil
-            if not h.started then
-                toggleBag(h.row)
-            elseif pendingP(h.row.bag) then
-                P.retract = {key = h.row.key, p0 = pendingP(h.row.bag) or 0, ms = now}
-                cancel(player, h.row.bag)
-            end
-        elseif not h.started and now - h.ms >= HOLD_MS then
-            h.started = true
-            P.hints = nil   -- ("Look in" turns to "Take")
-            grab(player, {h.row.bag})
-        end
-    end
-    if pressed == 0 or P.locked then return end
-    local r = chosen()
-    if pressed == 2 then
-        if P.loot then takeAll(player) end
-        return
-    end
-    if not r then return end
-    -- (Viewpoint's use key: the same, with what it said it would do - P.useKey)
-    if pressed == 4 then
-        if r.kind == "item" and P.src.use and P.useWord and r == P.useRow then
-            for _, it in ipairs(r.items) do
-                if not pendingP(it) then
-                    P.src.use(player, it, P.useWord)
-                    break
-                end
-            end
-        end
-        return
-    end
-    -- (Viewpoint's place key: the thing chosen, what the Java part asked Lua about - P.frame)
-    if pressed == 3 then
-        if r.kind == "item" and P.src.place then
-            for _, it in ipairs(r.items) do
-                if not pendingP(it) then
-                    P.src.place(player, it)
-                    break
-                end
-            end
-        end
-        return
-    end
-    if r.kind == "act" then
-        if r.grp then toggleGroup(r)
-        elseif r.on then
-            local climb = not P.hold and climbFor(r)
-            if climb then P.hold = {ms = now, act = r.index, climb = climb}
-            else P.src.run(r.index) end
-        elseif r.locked and P.src.rattle then P.src.rattle(r.index) end
-    elseif r.kind == "item" then
-        if r.bag and r.depth == 0 then
-            if not P.hold then P.hold = {ms = now, row = r} end
-        else
-            takeOne(player, r)
-        end
-    end
-end
-
---- The container of the chosen row, for Viewpoint's open-window key (KnoxMain):
---- a fridge's freezer when its row is chosen; a bag's thing - the container the bag is in.
-function P.chosen()
-    if not P.visible then return nil end
-    local r = chosen()
-    if not r or r.kind ~= "item" then return P.containers[1] end
-    if r.depth > 0 then
-        for _, q in ipairs(P.rows) do
-            if q.bag == r.parent then return q.container end
-        end
-    end
-    return r.container
-end
-
--- Each frame: heights, growth, the list's window -----------------------------------------
 
 local function bagK(r)
     if r.depth == 0 or not r.parent then return 1 end
@@ -1435,26 +1843,7 @@ local function scrollFor(r, scroll)
     return sc
 end
 
-local function animate(now, dt)
-    local L = P.L
-    -- bags open and close in BAG_MS
-    for bag, st in pairs(P.bags) do
-        local to = st.to and 1 or 0
-        if st.k ~= to then
-            local step = T.animOn("anim.vp") and dt / BAG_MS or 1
-            st.k = st.k + math.max(-step, math.min(step, to - st.k))
-            if st.k == 0 then P.dirty = true end   -- (closed: its things leave the list)
-        end
-    end
-    -- groups of actions the same
-    for _, st in pairs(P.groups) do
-        local to = st.to and 1 or 0
-        if st.k ~= to then
-            local step = T.animOn("anim.vp") and dt / BAG_MS or 1
-            st.k = st.k + math.max(-step, math.min(step, to - st.k))
-            if st.k == 0 then P.dirty = true end
-        end
-    end
+local function grow(dt)
     -- the chosen row grows, the one it left shrinks back (exp, 60 ms); the growth
     -- shared out so it sums to one row's: the list keeps its height
     local kg = T.animOn("anim.vp") and (1 - math.exp(-dt / 60)) or 1
@@ -1483,8 +1872,6 @@ local function animate(now, dt)
     if math.abs(P.shownW - P.sumW) < 0.005 then P.shownW = P.sumW end
 end
 
--- Drawing ---------------------------------------------------------------------------------
-
 local band = {0, 0, 0, 0}
 local labelOpts = {}
 local function label(ui, s, x, y, w, h, c, font, a, align)
@@ -1493,39 +1880,8 @@ local function label(ui, s, x, y, w, h, c, font, a, align)
     return T.label(ui, s, band, c, labelOpts)
 end
 
--- (stencils one inside another: the list's window, a row opening in it. The game's
--- clips nest - each a level of the stencil inside the last, a clear takes one level
--- off and leaves its box a hole in the one outside: that box is painted back to the
--- outer level (repaintStencilRect, as KnoxDashboard's unclip). Set again instead, a
--- level was left on every frame and all after the list was cut away - the keys at
--- the foot, the first container's name: the author's screenshots, 2026-10-25)
-local stencil = {}
-local function pushClip(ui, x, y, w, h)
-    local n = #stencil
-    if n > 0 then
-        local p = stencil[n]
-        local x2, y2 = math.min(x + w, p[1] + p[3]), math.min(y + h, p[2] + p[4])
-        x, y = math.max(x, p[1]), math.max(y, p[2])
-        w, h = math.max(0, x2 - x), math.max(0, y2 - y)
-    end
-    local e = stencil[n + 1] or {}
-    e[1], e[2], e[3], e[4] = x, y, w, h
-    stencil[n + 1] = e
-    ui:setStencilRect(x, y, w, h)
-end
-local function popClip(ui)
-    local n = #stencil
-    local e = stencil[n]
-    stencil[n] = nil
-    ui:clearStencilRect()
-    if n > 1 then ui:repaintStencilRect(e[1], e[2], e[3], e[4]) end
-end
-
---- T.marquee clips to its line and takes that off: inside the list's window the
---- line's box is painted back to the window's level (cut to the window - painted
---- past it, the window would grow).
 local function marqueeBack(ui, x, y, w, h)
-    local n = #stencil
+    local n = depth
     if n == 0 then return end
     local p = stencil[n]
     local x2, y2 = math.min(x + w, p[1] + p[3]), math.min(y + h, p[2] + p[4])
@@ -1580,6 +1936,10 @@ local function drawRow(ui, r, x0, y, W, sel, taking, a, inset)
         P.src.icon(ui, r.item, math.floor(ccx - is / 2 + 0.5), math.floor(ccy - is / 2 + 0.5), a, is)
         -- (the frame over the picture; sand while it is being taken)
         T.border(ui, fx, fy, cs, cs, taking and C.accent or tileEdge(r.cat), a)
+        if r.crossed and KnoxCrossed then
+            local size = math.max(8, math.floor(cs * 0.48))
+            KnoxCrossed.draw(ui, fx + cs - size + 1, fy - 1, size, a)
+        end
         local right = x0 + W - Z.L - (r.bag and Z.CHEV or 0)
         if r.bag then
             -- a bag: a chevron at the right, pointing on, turning down as it is looked into
@@ -1707,16 +2067,10 @@ local function takingOf(r)
 end
 
 -- the hints at the foot: {key, label} pairs of this frame (filled in, not made anew)
-local hintKeys, hintLabels = {}, {}
+
 local hintSlots = {}
-P.hintCount, P.prevCount = 0, 0
 
-local function addHint(n, k, l)
-    hintKeys[n + 1], hintLabels[n + 1] = k, l
-    return n + 1
-end
-
-local function hints()
+local function classicHints()
     local s = strings()
     local r = chosen()
     local n = 0
@@ -1770,9 +2124,6 @@ local function hints()
         P.hintCount = n
     end
 end
-P.shownKeys, P.shownLabels, P.prevKeys, P.prevLabels = {}, {}, {}, {}
-P.shownSlots, P.prevSlots = {}, {}
-P.hintAt = {}   -- where each shown key's plate and label are: x, x2 a pair (a news demo's clicks)
 
 local function drawHints(ui, x, y, ks, ls, n, a)
     local at = ks == P.shownKeys and P.hintAt or nil
@@ -1927,7 +2278,7 @@ local function groupStrip(ui, ox, oy, W, r, a)
     end
 end
 
-local function draw(ui, ox, oy, now)
+local function classicDraw(ui, ox, oy, now)
     local C = T.color
     local L = P.L
     local W = math.floor(P.w + 0.5)
@@ -2063,243 +2414,16 @@ local function foldPlate(ui, b, k, m)
     T.border(ui, x, y, fw, fh, C.accent, a)
 end
 
---- (for a news demo: its clips are a level inside its view's)
-P.pushClip, P.popClip = function(ui, x, y, w, h) pushClip(ui, x, y, w, h) end, function(ui) popClip(ui) end
---- (after an error: every level it had on taken off)
-function P.clearClips(ui)
-    for _ = 1, math.max(1, #stencil) do pcall(ui.clearStencilRect, ui) end
-    stencil = {}
-end
-P.sizes, P.Z, P.keys = sizes, Z, KEYS
-P.chosenRow = function() return chosen() end
-
--- The frame -------------------------------------------------------------------------------
-
-P.roll, P.marquee = {}, {}
-P.visible = false
-P.ghost = nil    -- {x, y, W, H, ph, cx, cy, ms}: a plate left, folding away
-P.box = nil
-
--- (all a plate's own state: a news demo's plate swaps its own in for its frame - P.swap)
-P.STATE = {"rows", "pick", "sel", "grow", "bags", "groups", "seen", "L", "w", "shownW", "hold", "retract", "hintsMs",
-    "hintCount", "prevCount", "shownKeys", "shownLabels", "prevKeys", "prevLabels", "shownSlots", "prevSlots", "footTwo", "footRows", "useWord", "useRow", "useMs", "uses", "col2", "hintAt", "roll", "marquee",
-    "scroll", "hiY", "hiH", "hiA", "openMs", "sigMs", "dirty", "visible", "ghost", "box", "tobj", "tsq", "tkind",
-    "target", "builtFor", "locked", "loot", "titleIsGroup", "containers", "tex", "icon", "title", "sub", "count", "sumW",
-    "countText", "needW", "alpha", "sig", "ms", "subN", "hints", "src"}
-
---- Swap the panel's state with `st`'s (twice: back as it was).
-function P.swap(st)
-    if st.metrics then
-        Z, st.metrics = st.metrics, Z
-        P.Z = Z
-    end
-    for _, k in ipairs(P.STATE) do
-        P[k], st[k] = st[k], P[k]
-    end
-end
-
-local function reset(now)
-    P.rows, P.pick, P.sel, P.grow, P.bags, P.groups, P.seen = {}, {}, 1, {}, {}, {}, {}
-    P.L = {}
-    P.w, P.shownW, P.hold, P.retract, P.hintsMs = nil, nil, nil, nil, nil
-    P.hintCount, P.prevCount = 0, 0
-    P.shownKeys, P.shownLabels, P.prevKeys, P.prevLabels, P.hintAt = {}, {}, {}, {}, {}
-    P.shownSlots, P.prevSlots, P.footTwo, P.col2 = {}, {}, nil, nil
-    P.footRows, P.useWord, P.useRow, P.useMs = 1, nil, nil, 0
-    P.roll, P.marquee = {}, {}
-    P.scroll, P.hiY, P.hiH, P.hiA = 0, 0, 0, 0
-    P.openMs = now
-    P.sigMs = 0
-    P.dirty = true
-end
-
---- A number that changes when what the panel shows does: the things in its
---- containers and open bags, the search, the actions - gathered anew by Viewpoint
---- (a stove turned on: "Turn on" became "Turn off", as many actions as before; the
---- author, 2026-10-29). (Cheap: sizes and ids.)
-local function signature()
-    local src = P.src
-    local sig = (src.actions() * 7 + (src.locked() and 3 or 0) + src.actionsVersion() * 131) % 1000000007
-    local cs = src.containers()
-    for i = 0, (cs and cs:size() or 0) - 1 do
-        local items = cs:get(i):getItems()
-        local n = items:size()
-        sig = sig * 31 + n
-        -- (an empty container is marked searched with nothing found: "Not searched yet" stood until
-        -- the eyes moved away - a player's report, 2026-11-05)
-        if src.needs(cs:get(i)) then sig = sig * 31 + 1 end
-        if n > 0 then sig = sig * 31 + items:get(0):getID() + items:get(n - 1):getID() * 3 end
-        sig = sig % 1000000007
-    end
-    if src.kind() == 0 then sig = sig * 31 + src.groundCount(src.square()) end
-    for bag, st in pairs(P.bags) do
-        if st.k > 0 and bag:getInventory() then sig = (sig * 31 + bag:getInventory():getItems():size()) % 1000000007 end
-    end
-    sig = (sig * 31 + src.searchSig()) % 1000000007
-    return sig
-end
-
-local function sumUp()
-    local n, w = 0, 0
-    for _, r in ipairs(P.rows) do
-        if r.kind == "item" and r.depth == 0 and not r.leaveMs then
-            n, w = n + r.n, w + r.w
-        end
-    end
-    P.count, P.sumW = n, w
-    P.countText = tostring(n)
-end
-
-P.failed = false
-P.owned = false
-
-local function want()
-    return not P.failed and KnoxCompat.vpHas("panel") and T.on("inventory") and T.switch("vp.panel")
-end
-
-P.reset = function(now) reset(now) end
-
---- The plate left behind folds back into the crosshair.
-function P.drawGhost(ui, now)
+function Classic.drawGhost(ui, now)
     if not P.ghost then return end
     local t = T.anim((now - P.ghost.ms) / FOLD_MS, "anim.vp")
     local k = (1 - t) * (1 - t)
     if t < 1 and k > 0.01 then foldPlate(ui, P.ghost, k) else P.ghost = nil end
 end
 
---- The take key the panel's (true) or the game's; told to the Java part only when it changes.
-P.wants = nil
-function P.wantKey(on)
-    if on == P.wants then return end
-    P.wants = on
-    if knoxVpPanelWants then knoxVpPanelWants(on) end
-end
-
---- The same for the place key: a thing chosen that Viewpoint can set down - in a bag
---- unfolded in the container too: the game takes it out of the bag (the author 2026-11-08,
---- "why no use and place for things in a bag's list"). Asked once per row chosen.
-P.places, P.placeRow = nil, nil
-function P.placeKey(r)
-    if r ~= P.placeRow or r == nil then
-        P.placeRow = r
-        local on = r ~= nil and r.kind == "item" and not P.locked and P.src.placeable ~= nil
-            and r.items[1] ~= nil and P.src.placeable(r.items[1])
-        if on ~= P.places then
-            P.places = on
-            if knoxVpPanelPlaces then knoxVpPanelPlaces(on) end
-        end
-    end
-end
-
---- The same for the use key: what it does with the thing chosen (the game's text key, nil:
---- nothing). Asked as the row changes and again twice a second: eating hangs on hunger,
---- a bandage on a wound.
-P.useWord, P.useRow, P.useMs, P.uses = nil, nil, 0, nil
-function P.useKey(r)
-    local now = P.ms or 0   -- (this frame's, P.frame)
-    if r == P.useRow and r ~= nil and now - P.useMs < 500 then return end
-    P.useRow, P.useMs = r, now
-    local w = nil
-    if r ~= nil and r.kind == "item" and not P.locked and P.src.useWords ~= nil and r.items[1] ~= nil then
-        w = P.src.useWords(r.items[1])
-    end
-    P.useWord = w
-    local on = w ~= nil
-    if on ~= P.uses then
-        P.uses = on
-        if knoxVpPanelUses then knoxVpPanelUses(on) end
-    end
-end
-
-function P.frame(ui)
-    -- (the bench breaks it once on purpose: the panel must come back by itself - KnoxTestBench vp_recover)
-    if P.benchFail then P.benchFail = nil error("bench: a made-up error") end
-    local now = getTimestampMs()
-    local dt = math.min(100, now - (P.ms or now))
-    P.ms = now
-    sizes()
-    keys(now)
-    local player = getSpecificPlayer(0)
-    local own = want()
-    if own ~= P.owned then P.owned = knoxVpPanelOwn(own) == true end
-    -- (not over OldPoint's overhead camera: it hides Viewpoint's panel there and gives
-    -- the wheel to its zoom - the target is what is under the mouse, so the plate
-    -- folded as the mouse went to it: the author, 2026-10-25)
-    local shown = P.owned and player ~= nil and not player:isDead() and knoxVpPanelShown()
-        and not KnoxCompat.windowOpen() and not KnoxCompat.topDown()
-    if shown then
-        local obj, sq, kind = knoxVpPanelObject(), P.src.square(), P.src.kind()
-        if not P.visible or obj ~= P.tobj or sq ~= P.tsq or kind ~= P.tkind then
-            -- (looked from one thing to another: the old plate folds away as the new one unfolds)
-            if P.visible and P.box then P.ghost = P.box P.ghost.ms = now end
-            P.tobj, P.tsq, P.tkind = obj, sq, kind
-            P.target = {}
-            reset(now)
-            P.visible = true
-        end
-    elseif P.visible then
-        if P.box then P.ghost = P.box P.ghost.ms = now end
-        P.visible, P.box, P.hold = false, nil, nil
-    end
-    P.drawGhost(ui, now)
-    if not P.visible then
-        -- (nothing pressed waits for the next thing looked at)
-        if P.owned then
-            P.src.wheel()
-            P.src.pressed()
-        end
-        P.wantKey(false)
-        P.placeKey(nil)
-        return
-    end
-    P.step(player, now, dt)
-    -- (the take key the panel's only with a row chosen it runs or takes: else the game's -
-    -- F held at a fence with "Disassemble" greyed out climbed nothing, the author 2026-10-29)
-    P.wantKey(not P.locked and chosen() ~= nil)
-    -- where: beside the crosshair, as Viewpoint's (left of it with the camera over
-    -- the left shoulder); held about it as if the chosen row were grown, so the
-    -- header stays put when the choice moves to the actions
-    local sw, sh = getCore():getScreenWidth(), getCore():getScreenHeight()
-    local cx, cy = math.floor(sw / 2), math.floor(sh / 2)
-    local W = math.floor(P.w + 0.5)
-    local Hc = P.heldH()
-    local ox = knoxVpPanelLeft() and math.max(0, cx - Z.AWAY - W) or math.min(cx + Z.AWAY, sw - W)
-    local oy = math.max(0, math.min(math.floor(cy - Hc / 2 + 0.5), sh - P.L.H))
-    P.paint(ui, ox, oy, cx, cy, now)
-end
-
---- What a frame works out before drawing: the keys, the search, the rows when what
---- they show changed, the growth, the hints, the heights, the scroll, the highlight.
-function P.step(player, now, dt)
-    input(player, now)
-    local opened = T.anim((now - P.openMs) / UNFOLD_MS, "anim.vp") >= 1
-    if opened then P.src.search(player) end
-    if P.dirty or now - P.sigMs > 100 then
-        P.sigMs = now
-        local sig = signature()
-        -- (rows still folding away: built again once they are gone)
-        local leaving = false
-        for _, r in ipairs(P.rows) do
-            if r.leaveMs and now - r.leaveMs >= LEAVE_MS then leaving = true end
-        end
-        local keyMoved = carKey(player)
-        if P.dirty or sig ~= P.sig or leaving then
-            P.dirty, P.sig = false, sig
-            P.build(player)
-            carKey(player)
-            P.head()
-            P.measureNeed()
-            sumUp()
-        elseif keyMoved then
-            P.head()
-            P.measureNeed()
-        end
-    end
-    if P.sel > #P.pick then P.sel = #P.pick end
-    -- (none chosen where all there is is done only on purpose: P.build)
-    if P.sel < 1 and #P.pick > 0 and not P.pick[1].deliberate then P.sel = 1 end
-    animate(now, dt)
-    hints()
+function Classic.step(now, dt)
+    grow(dt)
+    classicHints()
     layout(now, dt)
     -- the scroll aims at the chosen row as it will settle; the highlight follows the row
     local k = T.animOn("anim.vp") and (1 - math.exp(-dt / 38)) or 1
@@ -2318,8 +2442,7 @@ function P.step(player, now, dt)
     end
 end
 
---- The plate's height as if the chosen row were grown (what it is held about).
-function P.heldH()
+function Classic.heldH()
     local L = P.L
     local extra, folded = 0, 0
     local anyItem = false
@@ -2336,7 +2459,7 @@ function P.heldH()
 end
 
 --- The plate at ox, oy, unfolding out of cx, cy (the crosshair) at first.
-function P.paint(ui, ox, oy, cx, cy, now)
+function Classic.paint(ui, ox, oy, cx, cy, now)
     local L = P.L
     local W = math.floor(P.w + 0.5)
     P.box = P.box or {}
@@ -2349,8 +2472,173 @@ function P.paint(ui, ox, oy, cx, cy, now)
         return
     end
     P.alpha = T.animOn("anim.vp") and math.min(1, (now - P.openMs - UNFOLD_MS) / SHOW_MS) or 1
-    draw(ui, ox, oy, now)
+    classicDraw(ui, ox, oy, now)
     if P.alpha < 1 then foldPlate(ui, b, 1, 1 - P.alpha) end
+end
+
+end   -- classic layout
+
+function P.frame(ui)
+    -- (the bench breaks it once on purpose: the panel must come back by itself - KnoxTestBench vp_recover)
+    if P.benchFail then P.benchFail = nil error("bench: a made-up error") end
+    local now = getTimestampMs()
+    local dt = math.min(100, now - (P.ms or now))
+    P.ms = now
+    local player = getSpecificPlayer(0)
+    local classic = T.switch("vp.classic") == true
+    if P.classic ~= classic then
+        -- A held bag, a pending target and an outgoing plate all belong to the previous style.
+        local h = P.hold
+        if player and h and h.row and h.started and pendingP(h.row.bag) then cancel(player, h.row.bag) end
+        P.classic, P.visible, P.ghost, P.box, P.hold = classic, false, nil, nil, nil
+        P.expanded, P.pendingAt, P.foldRequested = false, nil, nil
+        P.wantKey(false)
+        P.placeKey(nil)
+        P.useKey(nil)
+    end
+    sizes()
+    keys(now)
+    local own = want()
+    if own ~= P.owned then P.owned = knoxVpPanelOwn(own) == true end
+    -- (not over OldPoint's overhead camera: it hides Viewpoint's panel there and gives
+    -- the wheel to its zoom - the target is what is under the mouse, so the plate
+    -- folded as the mouse went to it: the author, 2026-10-25)
+    local allowed = P.owned and player ~= nil and not player:isDead()
+    local shown = allowed and knoxVpPanelShown()
+    if allowed and (shown or P.visible or P.ghost) and (KnoxCompat.windowOpen() or KnoxCompat.topDown()) then
+        shown, allowed = false, false
+    end
+    local wheel, pressed
+    if P.foldRequested then
+        P.foldRequested = nil
+        if P.visible then P.collapse() end
+    end
+    if shown then
+        local obj, sq, kind = knoxVpPanelObject(), P.src.square(), P.src.kind()
+        if not P.visible or obj ~= P.tobj or sq ~= P.tsq or kind ~= P.tkind then
+            local nearby = (P.visible and P.box) or (P.ghost and now - P.ghost.ms < 175)
+            local scan = not P.classic and T.animOn("anim.vp") and nearby
+            P.hold = nil   -- never carry a held key into another target
+            if scan and P.visible then
+                -- Skip the surfaces crossed in a quick sweep. Read the input
+                -- just once: an explicit command commits the new target now.
+                if not P.pendingAt or obj ~= P.nextObj or sq ~= P.nextSq or kind ~= P.nextKind then
+                    P.pendingAt, P.nextObj, P.nextSq, P.nextKind = now, obj, sq, kind
+                end
+                wheel, pressed = P.src.wheel(), P.src.pressed()
+                if now - P.pendingAt < SETTLE_MS and wheel == 0 and pressed == 0 then
+                    draw(ui, P.box.x, P.box.y, now)
+                    return
+                end
+            end
+            local first = P.firstAt or P.openMs or now
+            P.tobj, P.tsq, P.tkind = obj, sq, kind
+            P.target = {}
+            local keepGrid = not P.classic and nearby and P.expanded
+            local old = P.classic and (P.box or P.ghost)
+            if P.classic and P.box then P.box.ms = now end
+            reset(now)
+            if old then P.ghost = old end
+            if keepGrid then P.expanded = true end
+            if scan then P.firstAt, P.changedAt = first, now end
+            P.visible = true
+        end
+        P.pendingAt, P.nextObj, P.nextSq, P.nextKind = nil, nil, nil, nil
+    elseif P.visible then
+        if allowed and P.box then P.ghost = P.box P.ghost.ms = now end
+        P.visible, P.box, P.hold = false, nil, nil
+        P.pendingAt, P.nextObj, P.nextSq, P.nextKind = nil, nil, nil, nil
+    end
+    if not allowed then P.ghost = nil end
+    P.drawGhost(ui, now)
+    if not P.visible then
+        -- (nothing pressed waits for the next thing looked at)
+        if P.owned then
+            P.src.wheel()
+            P.src.pressed()
+        end
+        P.wantKey(false)
+        P.placeKey(nil)
+        P.useKey(nil)
+        return
+    end
+    P.step(player, now, dt, wheel, pressed)
+    -- (the take key the panel's only with a row chosen it runs or takes: else the game's -
+    -- F held at a fence with "Disassemble" greyed out climbed nothing, the author 2026-10-29)
+    local r = chosen()
+    P.wantKey(not P.locked and ((not P.classic and not P.expanded and P.scan) or (r ~= nil and not r.inspect)))
+    -- The prompt and grid share the aiming axis (author's concept 05).
+    local sw, sh = getCore():getScreenWidth(), getCore():getScreenHeight()
+    local cx, cy = math.floor(sw / 2), math.floor(sh / 2)
+    if P.classic then
+        local W = math.floor(P.w + 0.5)
+        local Hc = P.heldH()
+        local ox = knoxVpPanelLeft() and math.max(0, cx - Z.AWAY - W) or math.min(cx + Z.AWAY, sw - W)
+        local oy = math.max(0, math.min(math.floor(cy - Hc / 2 + 0.5), sh - P.L.H))
+        P.paint(ui, ox, oy, cx, cy, now)
+        return
+    end
+    local ox = math.max(0, math.floor((sw - P.w) / 2))
+    local oy = math.max(0, math.min(cy + (P.expanded and Z.PH or Z.look.gap), sh - P.L.H - Z.look.left))
+    P.paint(ui, ox, oy, cx, cy, now)
+end
+
+--- What a frame works out before drawing: the keys, the search, the rows when what
+--- they show changed, the hints, the heights, the scroll, the highlight.
+function P.step(player, now, dt, wheel, pressed)
+    local fresh = P.target ~= P.builtFor
+    if not fresh then input(player, now, wheel, pressed) end
+    -- Searching is still tied to time on this target, not to the visual cross-fade.
+    local opened = T.anim((now - P.openMs) / SEARCH_MS, "anim.vp") >= 1
+    if opened and not fresh and P.loot and not P.locked then P.src.search(player) end
+    if P.dirty or now - P.sigMs > 100 then
+        P.sigMs = now
+        local sig = signature()
+        -- (rows still folding away: built again once they are gone)
+        local leaving = false
+        for _, r in ipairs(P.rows) do
+            if r.leaveMs and now - r.leaveMs >= LEAVE_MS then leaving = true end
+        end
+        local keyMoved = carKey(player)
+        if P.dirty or sig ~= P.sig or leaving or crossedChanged() then
+            P.dirty, P.sig = false, sig
+            P.build(player)
+            carKey(player)
+            P.head()
+            P.measureNeed()
+            sumUp()
+        elseif keyMoved then
+            P.head()
+            P.measureNeed()
+        end
+    end
+    if fresh then input(player, now, wheel, pressed) end
+    if P.sel > #P.pick then P.sel = #P.pick end
+    -- (none chosen where all there is is done only on purpose: P.build)
+    if P.sel < 1 and automatic(P.pick[1]) then P.sel = 1 end
+    if P.expanded and #P.pick == 0 and not P.scan then P.collapse() end
+    animate(dt)
+    if P.classic then return Classic.step(now, dt) end
+    hints()
+    M.layout(P, Z.look, now, T.animOn("anim.vp"))
+end
+
+function P.heldH() return P.classic and Classic.heldH() or P.L.H end
+
+function P.paint(ui, ox, oy, cx, cy, now)
+    if P.classic then return Classic.paint(ui, ox, oy, cx, cy, now) end
+    P.box = P.box or {}
+    local b = P.box
+    b.x, b.y, b.W, b.H, b.loot = ox, oy, P.w, P.L.H, P.loot
+    P.alpha = T.animOn("anim.vp") and M.smooth((now - (P.firstAt or P.openMs)) / IN_MS) or 1
+    b.alpha = P.alpha
+    draw(ui, ox, oy, now)
+    local h = P.hold
+    if h and h.row and h.row.bag then
+        local progress = h.started and pendingP(h.row.bag)
+        local t = h.started and (0.25 + 0.75 * (progress or 1)) or math.min(0.25, (now - h.ms) / (4 * HOLD_MS))
+        M.holdRing(ui, Z.look, cx, cy, t, P.alpha)
+    end
 end
 
 -- The element it is drawn on: 0 x 0 at the screen's corner - never takes a click
@@ -2361,6 +2649,20 @@ function KnoxCrosshairLayer:new()
     setmetatable(o, self)
     self.__index = self
     return o
+end
+
+-- Escape belongs to the grid only. The engine asks isKeyConsumed after
+-- onKeyRelease, so defer folding until the next frame (before reading input).
+function KnoxCrosshairLayer:isKeyConsumed(key)
+    if key ~= Keyboard.KEY_ESCAPE or not P.expanded or not P.owned or not P.visible or P.failed then return false end
+    if KnoxCompat.windowOpen() or KnoxCompat.topDown() then return false end
+    if MainScreen and MainScreen.instance and MainScreen.instance:isVisible() then return false end
+    if getCell and getCell() and getCell():getDrag(0) then return false end
+    return true
+end
+
+function KnoxCrosshairLayer:onKeyRelease(key)
+    if self:isKeyConsumed(key) then P.foldRequested = true end
 end
 
 -- After an error Viewpoint's own panel is back for a second, then Knox's tries again
@@ -2399,6 +2701,7 @@ Events.OnGameStart.Add(function()
     P.layer = KnoxCrosshairLayer:new()
     P.layer:initialise()
     P.layer:addToUIManager()
+    P.layer:setWantKeyEvents(true)
     P.layer:setAlwaysOnTop(true)
 end)
 

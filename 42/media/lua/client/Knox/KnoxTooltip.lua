@@ -315,12 +315,21 @@ local function headerOf(tip, nameW)
     return hd
 end
 
+-- Keep Crossed out of the cached category header: a wash can leave the name
+-- and all the dimensions unchanged (author, 2026-12-27).
+local function crossReserve(item)
+    if KnoxCrossed and KnoxCrossed.risk(item) then return math.floor(T.fontH(T.fontText) * 1.65) + 18 end
+    return 0
+end
+
 --- The header drawn at bx, by, bw wide (its height: hd.h).
-local function drawHeader(ui, hd, bx, by, bw, alpha)
+local function drawHeader(ui, hd, bx, by, bw, alpha, reserve)
+    reserve = reserve or 0
+    local color = reserve > 0 and KnoxCrossed.color or hd.color
     alpha = alpha or 1
     local bh = hd.h
-    local edge = lighten(hd.color, 0.3)
-    T.glowRect(ui, bx, by, bw, bh, hd.color, alpha, FRAME)   -- (the category's glow, as its tile - 2026-11-14)
+    local edge = lighten(color, 0.3)
+    T.glowRect(ui, bx, by, bw, bh, color, alpha, FRAME)   -- (the category's glow, as its tile - 2026-11-14)
     if hd.item then T.cookBar(ui, bx, by, bw, bh, hd.item, 0.8 * alpha) end
     T.tileFrame(ui, bx, by, bw, bh, edge, alpha, FRAME)
     local ix, iy = bx + hd.inner, by + hd.inner
@@ -331,7 +340,12 @@ local function drawHeader(ui, hd, bx, by, bw, alpha)
         T.text(ui, l, tx, ty, T.color.bright, hd.nameF, alpha)
         ty = ty + hd.nameH
     end
-    T.text(ui, T.fit(hd.sub, hd.subF, bx + bw - hd.inner - tx), tx, ty, T.color.dim, hd.subF, alpha)
+    T.text(ui, T.fit(hd.sub, hd.subF, bx + bw - hd.inner - tx - reserve), tx, ty, T.color.dim, hd.subF, alpha)
+    if reserve > 0 then
+        local n = reserve - 18
+        KnoxCrossed.draw(ui, bx + bw - hd.inner - math.floor((hd.icon + n) / 2),
+            by + math.floor((bh - n) / 2), n, alpha)
+    end
 end
 
 -- The same header on other plates: Knox's item menu shows it on top, so the
@@ -466,9 +480,10 @@ function K.widthFor(item, playerNum)
     local baseW = math.max(footW + m * 2, math.floor(fontSize() * 15) + m * 2)
     local probe = headerOf(self, nil)
     local fixed = probe.w - math.max(T.measure(probe.nameF, probe.name), T.measure(probe.subF, probe.sub))
-    local hd = headerOf(self, baseW - GAP * 2 - fixed)
+    local reserve = crossReserve(item)
+    local hd = headerOf(self, baseW - GAP * 2 - fixed - reserve)
     if #hd.lines > 3 then hd = headerOf(self, math.floor(fontSize() * 17)) end
-    baseW = math.max(baseW, hd.w + GAP * 2)
+    baseW = math.max(baseW, hd.w + GAP * 2 + reserve)
     self.tooltip:setX(0)
     self.tooltip:setY(0)
     self.tooltip:setWidth(50)
@@ -657,17 +672,18 @@ local function renderTip(self, fold)
     local baseW = math.max(footW + m * 2, math.floor(fontSize() * 15) + m * 2)
     -- the header at a plate width: the name wrapped to fill its frame (more
     -- lines rather than a wider tooltip, but no more than 3)
+    local reserve = header and crossReserve(self.item) or 0
     local function headerAt(plateW)
         local probe = headerOf(self, nil)
         local fixed = probe.w - math.max(T.measure(probe.nameF, probe.name), T.measure(probe.subF, probe.sub))
-        local h = headerOf(self, plateW - GAP * 2 - fixed)
+        local h = headerOf(self, plateW - GAP * 2 - fixed - reserve)
         if #h.lines > 3 then h = headerOf(self, math.floor(fontSize() * 17)) end
         return h
     end
     local hd
     if header then
         hd = headerAt(baseW)
-        baseW = math.max(baseW, hd.w + GAP * 2)
+        baseW = math.max(baseW, hd.w + GAP * 2 + reserve)
     end
     local wrapW = hd and (baseW - m * 2) or nil
     self.tooltip:setX(0)
@@ -821,7 +837,7 @@ local function renderTip(self, fold)
 
     -- header in the item's category color
     -- (the frame GAP from the plate's edges; its contents line up with the lines below)
-    drawHeader(self, hd, GAP, GAP, W - GAP * 2, k)
+    drawHeader(self, hd, GAP, GAP, W - GAP * 2, k, reserve)
 
     -- the game's lines under it
     self.tooltip:setX(x)

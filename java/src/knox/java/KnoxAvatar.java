@@ -11,6 +11,7 @@ import me.zed_0xff.zombie_buddy.Patch;
 import se.krka.kahlua.integration.annotations.LuaMethod;
 import zombie.characters.CharacterTimedActions.BaseAction;
 import zombie.characters.IsoGameCharacter;
+import zombie.characters.WornItems.WornItems;
 import zombie.characters.animals.IsoAnimal;
 import zombie.core.skinnedmodel.ModelManager;
 import zombie.core.skinnedmodel.advancedanimation.AnimatedModel;
@@ -45,6 +46,11 @@ public class KnoxAvatar {
 
     private static Field animatedModelField;
     private static Field modelInstanceField;
+
+    // Only during the inventory avatar's synchronous setCharacter (author, 2026-12-29).
+    // The health model and the world can show the same character at the same time.
+    private static AnimatedModel fittingModel;
+    private static ItemVisuals fittingOutfit;
 
     /** Hand models of the screen's models (others are left alone). */
     public static final Map<AnimatedModel, String[]> HANDS = Collections.synchronizedMap(new WeakHashMap<>());
@@ -159,6 +165,75 @@ public class KnoxAvatar {
         model.setSecondaryHandModelName(s);
     }
 
+    @LuaMethod(name = "knoxAvatarBlend", global = true)
+    public static boolean knoxAvatarBlend(UI3DModel ui, double phase, double value) {
+        return KnoxFitting.queue(ui, (int) phase, value);
+    }
+
+    /** B42 resolves slots, exclusive layers and their draw order on a separate worn list.
+     * Only the UI model's visuals change. Never equip the candidate on the character. */
+    @LuaMethod(name = "knoxAvatarTryOn", global = true)
+    public static boolean knoxAvatarTryOn(UI3DModel ui, IsoGameCharacter chr, InventoryItem item) {
+        return fit(ui, chr, item, null);
+    }
+
+    // Author 2026-12-29. A clothing-extra row uses B42's shared tooltip sample.
+    // Never dress that sample, transfer its contents or run a clothing action on hover.
+    @LuaMethod(name = "knoxAvatarTryVariant", global = true)
+    public static boolean knoxAvatarTryVariant(UI3DModel ui, IsoGameCharacter chr, InventoryItem original,
+                                               InventoryItem sample) {
+        return original != null && fit(ui, chr, sample, original);
+    }
+
+    private static boolean fit(UI3DModel ui, IsoGameCharacter chr, InventoryItem item, InventoryItem original) {
+        AnimatedModel model = ui == null ? null : modelOf(ui);
+        if (model == null || chr == null || item == null || fittingModel != null || !HANDS.containsKey(model)) return false;
+        try {
+            if (!item.IsClothing() || item.getBodyLocation() == null || chr.getWornItems().contains(item)
+                    || chr.getBodyLocationGroup().getLocation(item.getBodyLocation()) == null) return false;
+            WornItems outfit = new WornItems(chr.getWornItems());
+            if (original != null) {
+                if (!original.IsClothing() || original.isBroken() || original.getVisual() == null) return false;
+                // Open coats, hoods and left/right pieces can move to a different slot.
+                // The old piece must leave the *copy* even when the slots can coexist.
+                outfit.remove(original);
+            }
+            outfit.setItem(item.getBodyLocation(), item);
+            ItemVisuals visuals = new ItemVisuals();
+            for (int i = 0; i < outfit.size(); i++) {
+                InventoryItem part = outfit.get(i).getItem();
+                ItemVisual source = part.getVisual();
+                if (source == null) {
+                    if (part == item) return false;
+                    continue;
+                }
+                ItemVisual copy;
+                if (original != null && part == item) {
+                    // Copy the real fabric, dye, decal, blood, dirt, holes and patches.
+                    // Only the shape and its script identity come from the menu.
+                    copy = new ItemVisual(original.getVisual());
+                    copy.setItemType(item.getFullType());
+                    copy.setClothingItemName(source.getClothingItemName());
+                    copy.setAlternateModelName(source.getAlternateModelName());
+                } else {
+                    copy = new ItemVisual(source);
+                }
+                copy.setInventoryItem(part);
+                visuals.add(copy);
+            }
+            fittingOutfit = visuals;
+            fittingModel = model;
+            ui.setCharacter(chr);
+            return true;
+        } catch (RuntimeException e) {
+            // A modded garment without a usable location or visual: show the usual outfit.
+            return false;
+        } finally {
+            fittingModel = null;
+            fittingOutfit = null;
+        }
+    }
+
     /**
      * The world model applies a hand item's model script scale
      * (ModelManager.addStaticForcedTex -> applyModelScriptScale); AnimatedModel
@@ -190,7 +265,7 @@ public class KnoxAvatar {
     private static void useLayeredClothing(AnimatedModel avatar, ModelInstance root) {
         IsoGameCharacter chr = avatar.getCharacter();
         if (chr == null) return;
-        ItemVisuals worn = null;
+        ItemVisuals worn = avatar == fittingModel ? fittingOutfit : null;
         ModelManager models = ModelManager.instance;
         for (ModelInstance part : root.sub) {
             ItemVisual visual = part.getItemVisual();
@@ -234,6 +309,11 @@ public class KnoxAvatar {
     public static void addHeldVisuals(AnimatedModel model, ItemVisuals visuals) {
         IsoGameCharacter chr = model.getCharacter();
         if (chr == null || visuals == null) return;
+        // AnimatedModel.setCharacter has just filled its own list from the player.
+        if (model == fittingModel) {
+            visuals.clear();
+            visuals.addAll(fittingOutfit);
+        }
         InventoryItem primary = chr.getPrimaryHandItem();
         InventoryItem secondary = chr.getSecondaryHandItem();
         if (chr.isHideWeaponModel()) {

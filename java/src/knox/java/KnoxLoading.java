@@ -6,7 +6,9 @@ import zombie.core.Core;
 import zombie.core.SpriteRenderer;
 import zombie.core.Translator;
 import zombie.core.fonts.AngelCodeFont;
+import zombie.core.skinnedmodel.ModelManager;
 import zombie.core.textures.Texture;
+import zombie.iso.WorldStreamer;
 import zombie.ui.UIFont;
 
 /**
@@ -125,6 +127,20 @@ public class KnoxLoading {
         active = false;
     }
 
+    // Author, 2026-12-29: Viewpoint replaces getText(UI_ClickToSkip) with
+    // warmup progress while it blocks update. getTextOrNull still returns
+    // the original localized prompt. B42 also draws it before accepting input.
+    static boolean canStart(String text) {
+        String prompt = tr("UI_ClickToSkip");
+        if (prompt != null && !prompt.equals(text)) return false;
+        try {
+            return KnoxMusic.loaded(true) && !WorldStreamer.instance.isBusy()
+                && !ModelManager.instance.isLoadingAnimations();
+        } catch (RuntimeException | LinkageError e) {
+            return true; // On other builds trust the game's own start prompt.
+        }
+    }
+
     /** A centred text of the game's loading render: taken (true) or left to the game. */
     public static boolean caught(UIFont font, String text, double a) {
         if (!active || font == null || text == null) return false;
@@ -145,8 +161,10 @@ public class KnoxLoading {
             return true;
         }
         if (font == UIFont.NewLarge) {
-            start = text;
-            startAlpha = alpha;
+            if (canStart(text)) {
+                start = text;
+                startAlpha = alpha;
+            }
             return true;
         }
         if (font == UIFont.NewMedium) {

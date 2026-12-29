@@ -10,5 +10,5 @@ $run = (Join-Path $PSScriptRoot '..\..\java\tools\luacheck\LuaRun.java')
 if (-not $file) { $file = Join-Path $mod '42\media\lua\client\Knox\KnoxCrosshair.lua' }
 Push-Location $game
 try {
-    & $java -cp "$game\projectzomboid.jar" $run (Join-Path $here 'stubs.lua') $file (Join-Path $mod '42\media\lua\client\Knox\KnoxCrosshairDemo.lua') (Join-Path $here 'test.lua')
+    & $java -cp "$game\projectzomboid.jar" $run (Join-Path $here 'stubs.lua') (Join-Path $mod '42\media\lua\client\Knox\KnoxCrosshairLook.lua') $file (Join-Path $mod '42\media\lua\client\Knox\KnoxCrosshairDemo.lua') (Join-Path $here 'test.lua')
 } finally { Pop-Location }

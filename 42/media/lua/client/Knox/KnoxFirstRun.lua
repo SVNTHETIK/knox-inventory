@@ -628,7 +628,6 @@ function U:cardPic(st, c, i, x, y, w, h, z, t)
         T.unclip(self)
     elseif c.pic == "vp" then
         P.vp(self, p.vp[i], x0, y0, w1, h1, z, t)
-        T.unclip(self)
     end
 end
 

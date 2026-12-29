@@ -160,6 +160,7 @@ local function makeSrc(w, demo)
     function src.isBag(it) return it.inv ~= nil end
     function src.weight(it) return it.kg end
     function src.category(it) return it.cat end
+    function src.color(it, c) return c end
     function src.icon(ui, it, x, y, a, s)
         local t = icon(it.tex)
         if t then ui:drawTextureScaledAspect(t, x, y, s, s, a, 1, 1, 1) end
@@ -250,17 +251,21 @@ function D:new(which)
     self.__index = self
     o.world = {which = which}
     fill(o.world)
-    o.st = {metrics = {}}
+    o.st = {metrics = {}, classic = T.switch("vp.classic") == true}
     o.clip = {0, 0, 0, 0}
     return o
 end
 
 --- The state the panel starts a plate with (P.reset's, kept in o.st while not drawn).
 function D:fresh(now)
+    local classic = T.switch("vp.classic") == true
+    if self.fitW and self.st.classic ~= classic then self:demoSize(self.fitW, self.fitH, self.fitMaxScale) end
     P.swap(self.st)
+    P.classic = classic
     P.src = makeSrc(self.world, self)
+    P.src.fitScale = self.fitScale
     P.reset(now)
-    P.target, P.visible = {}, true
+    P.target, P.visible, P.expanded = {}, true, not P.classic
     P.swap(self.st)
 end
 
@@ -292,29 +297,46 @@ function P.newsDemo(host, key, which)
     return d
 end
 
---- How big: the crosshair, the plate's way from it and the widest plate; as tall as the
---- plate can get (its list scrolled at its most, the keys under it) - the post's text
---- doesn't move as the plate grows and shrinks.
+local function classicHeight(w, Z)
+    local labels = #w.boxes > 1 and Z.LABEL or 0
+    return 2 * Z.GAP + Z.PH_SUB + Z.MAXV * Z.ROW + labels + Z.GROW_H + Z.GAP + 1 + Z.GAP + Z.KH + Z.GAP
+end
+
+-- Reserve the full plate even during a search. The post never moves.
 function D:demoSize(maxW, maxH, maxScale)
-    P.swap(self.st)
-    if maxH and (self.fitW ~= maxW or self.fitH ~= maxH or self.fitCell ~= T.cell or self.fitMaxScale ~= maxScale) then
-        P.sizes(1)
-        local Z = P.Z
-        -- Settings demo, 2026-11-23: fit the full panel in the scene's visible area.
-        local labels = #self.world.boxes > 1 and Z.LABEL or 0
-        local height = 2 * Z.GAP + Z.PH_SUB + Z.MAXV * Z.ROW + labels + Z.GROW_H
-            + Z.GAP + 1 + Z.GAP + Z.KH + Z.GAP
-        self.fitW, self.fitH, self.fitCell, self.fitMaxScale = maxW, maxH, T.cell, maxScale
-        self.fitScale = math.min(maxScale or 1, maxW / (Z.SRC + Z.AWAY + Z.MAXW + 8), maxH / (height + 12))
-        if P.src then P.src.fitScale = self.fitScale end
+    local classic = T.switch("vp.classic") == true
+    if self.st.classic ~= classic then
+        -- The author's two styles (2026-12-29): keep the cupboard, discard the old layout and hit targets.
+        self.st = {metrics = {}, classic = classic}
+        self.fitW, self.fitScale, self.previewAt = nil, nil, nil
+        self.press, self.pressing, self.wheelN = nil, false, 0
     end
-    P.sizes(maxH and self.fitScale or 1)
-    local Z = P.Z
-    self.cx = Z.SRC
-    self.ox = self.cx + Z.AWAY
-    local labels = #self.world.boxes > 1 and Z.LABEL or 0
-    local h = Z.GAP + Z.PH_SUB + Z.GAP + Z.MAXV * Z.ROW + labels + Z.GROW_H + Z.GAP + 1 + Z.GAP + Z.KH + Z.GAP
-    self.w, self.h = self.ox + Z.MAXW, h
+    P.swap(self.st)
+    if self.fitW ~= maxW or self.fitH ~= maxH or self.fitCell ~= T.cell or self.fitMaxScale ~= maxScale then
+        P.sizes(1)
+        self.fitW, self.fitH, self.fitCell, self.fitMaxScale = maxW, maxH, T.cell, maxScale
+        if classic then
+            local Z = P.Z
+            self.fitScale = maxH and math.min(maxScale or 1, maxW / (Z.SRC + Z.AWAY + Z.MAXW + 8),
+                maxH / (classicHeight(self.world, Z) + 12)) or 1
+        else
+            local z = P.Z.look
+            local height = z.above + z.gap + z.extra + 2 * z.row + z.left
+            self.fitScale = math.min(maxScale or 1, maxW / (z.width + 4 * z.left), maxH and maxH / (height + 4) or 1)
+        end
+    end
+    if P.src then P.src.fitScale = self.fitScale end
+    P.sizes(self.fitScale)
+    if classic then
+        local Z = P.Z
+        self.cx, self.ox = Z.SRC, Z.SRC + Z.AWAY
+        self.w, self.h = self.ox + Z.MAXW, classicHeight(self.world, Z)
+    else
+        local z = P.Z.look
+        self.ox = 2 * z.left
+        self.cx = self.ox + math.floor(z.width / 2)
+        self.w, self.h = z.width + 2 * self.ox, z.above + z.gap + z.extra + 2 * z.row + z.left
+    end
     P.swap(self.st)
     self:setWidth(self.w)
     self:setHeight(self.h)
@@ -365,6 +387,11 @@ local function crosshair(ui, x, y, s, a)
     ui:drawRect(x - 1, y + g, 2, l, a, c.r, c.g, c.b)
 end
 
+local function sightY(Z, classic)
+    if classic then return math.floor(Z.GAP + Z.PH_SUB / 2 + 0.5) + Z.ROW end
+    return Z.look.above
+end
+
 function D:frame(now)
     local w = self.world
     P.sizes(self.fitScale)
@@ -372,18 +399,19 @@ function D:frame(now)
     local dt = math.min(100, now - (P.ms or now))
     P.ms = now
     if tick(w, now) then P.dirty, P.seen = true, {} end   -- (filled again: its things enter anew)
-    local cy = math.floor(Z.GAP + Z.PH_SUB / 2 + 0.5) + Z.ROW
+    local cy = sightY(Z, P.classic)
     local c = self.clip
     P.pushClip(self, c[1], c[2], c[3], c[4])
     crosshair(self, self.cx, cy, Z.SRC, self.away and 0.5 or 0.85)
     if self.away then
-        -- looked away: the plate folds back into the crosshair
+        -- Looked away: the same transition as in play.
         P.drawGhost(self, now)
         P.popClip(self)
         return
     end
     P.step(nil, now, dt)
-    P.paint(self, self.ox, 0, self.cx, cy, now)
+    local oy = P.classic and 0 or cy + (P.expanded and Z.PH or Z.look.gap)
+    P.paint(self, self.ox, oy, self.cx, cy, now)
     P.popClip(self)
 end
 
@@ -433,13 +461,17 @@ end
 function D:rowAt(x, y)
     local st = self.st
     local L, b = st.L, st.box
-    if not L or not b or not L.viewY then return nil end
-    for i, r in ipairs(st.pick) do
-        local ry = r.region == "list" and (b.y + L.viewY + r.y - math.floor(st.scroll + 0.5)) or (b.y + r.y)
-        local inView = r.region ~= "list" or (y >= b.y + L.viewY and y < b.y + L.viewY + L.viewH)
-        if inView and y >= ry and y < ry + (r.h or 0) then return i end
+    if not L or not b then return nil end
+    if st.classic then
+        if not L.viewY then return nil end
+        for i, r in ipairs(st.pick) do
+            local ry = r.region == "list" and (b.y + L.viewY + r.y - math.floor(st.scroll + 0.5)) or (b.y + r.y)
+            local inView = r.region ~= "list" or (y >= b.y + L.viewY and y < b.y + L.viewY + L.viewH)
+            if inView and y >= ry and y < ry + (r.h or 0) then return i end
+        end
+        return nil
     end
-    return nil
+    return KnoxCrosshairLook.tileAt(L, st.metrics.look, x - b.x, y - b.y - L.lift)
 end
 
 --- The key at the foot under (x, y): its name as shown, or nil.
@@ -447,7 +479,7 @@ function D:keyAt(x, y)
     local st = self.st
     local L, b = st.L, st.box
     if not L or not L.hasFoot or not b then return nil end
-    local ky = b.y + L.footY + 1 + st.metrics.GAP
+    local ky = b.y + L.footY + (st.classic and (1 + st.metrics.GAP) or (L.lift + st.metrics.look.two))
     if y < ky - 2 or y >= ky + st.metrics.KH + 2 then return nil end
     for i = 1, st.hintCount or 0 do
         local x0, x1 = st.hintAt[i * 2 - 1], st.hintAt[i * 2]
@@ -468,7 +500,7 @@ end
 function D:onMouseDown(x, y)
     if not self:inClip(x, y) then return self:toHost("onMouseDown", x, y) end
     local Z = self.st.metrics
-    local cy = math.floor(Z.GAP + Z.PH_SUB / 2 + 0.5) + Z.ROW
+    local cy = sightY(Z, self.st.classic)
     if math.abs(x - self.cx) <= Z.SRC and math.abs(y - cy) <= Z.SRC then
         -- the crosshair: look away, and back
         self.away = not self.away
@@ -482,6 +514,13 @@ function D:onMouseDown(x, y)
         return true
     end
     if not self:onPlate(x, y) then return self:toHost("onMouseDown", x, y) end
+    local st = self.st
+    if not st.classic and st.L.grid and x >= st.box.x + st.L.backX and y < st.box.y + st.L.lift + st.L.ph then
+        P.swap(st)
+        P.collapse()
+        P.swap(st)
+        return true
+    end
     local key = self:keyAt(x, y)
     if key then
         if key == P.keys.take then self.press, self.pressing = 1, true

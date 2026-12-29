@@ -428,10 +428,12 @@ function KnoxLootPanel:select(container, byUser)
     -- the chosen row's sand frame slides from the old row to the new one
     for i, c in ipairs(self.containers) do
         if c.container == self.selected then
-            self.selFrom = (i - 1) * (self.m.rowH + self.m.gap)
+            -- A second notch can arrive while the list is still moving (author, 2026-12-29).
+            self.selFrom = self.selDrawY or (i - 1) * (self.m.rowH + self.m.gap)
             self.selMs = getTimestampMs()
         end
     end
+    self.listTarget = nil
     self.selected = container
     local page = getPlayerLoot(self.playerNum)
     if container and page then
@@ -781,6 +783,7 @@ end
 -- for good (the inventory's FPS, stage 2 - the author, 2026-10-29)
 local rowLists = {}
 local ROW_FRAME = 3
+local LIST_BAR_W = 3
 local HEADER_BUTTON_FRAME = 3
 
 function KnoxLootPanel.knoxHotReload()
@@ -805,11 +808,25 @@ function KnoxLootPanel:prerender()
     -- (a shop, a car with all its parts), clipped to the column
     local listH = self:getHeight()
     local total = #self.containers * (m.rowH + m.gap) - m.gap
+    local nowMs = getTimestampMs()
+    local t = self.selMs and T.anim(math.min(1, (nowMs - self.selMs) / 140), "anim.switch") or 1
+    local slide = 1 - (1 - t) * (1 - t)
+    -- Move the rows, their hit boxes and the thumb with the selection frame.
+    if self.listTarget then
+        self.listScroll = math.floor(self.listFrom + (self.listTarget - self.listFrom) * slide + 0.5)
+        if t >= 1 then self.listTarget = nil end
+    end
     self.listScroll = math.max(0, math.min(self.listScroll or 0, total - listH))
-    self:setStencilRect(0, 0, m.listW, listH)
+    local listW = m.listW
+    if total > listH then
+        -- Equal whole-pixel margins around the 3 px thumb, without moving the grid (author, 2026-12-29).
+        local free = m.gridX - KnoxGridView.FRAME_OUTSET - listW - LIST_BAR_W
+        listW = listW - free % 2
+    end
+    self:setStencilRect(0, 0, listW, listH)
     local listBox = self.listBox or {0, 0, 0, 0}
     self.listBox = listBox
-    listBox[3], listBox[4] = m.listW, listH
+    listBox[3], listBox[4] = listW, listH
     self.rowRects = {}
     local y = -self.listScroll
     local lists = rowLists[self.playerNum]
@@ -818,12 +835,12 @@ function KnoxLootPanel:prerender()
         rowLists[self.playerNum] = lists
     end
     for i, c in ipairs(self.containers) do
-        local r = {0, y, m.listW, m.rowH}
+        local r = {0, y, listW, m.rowH}
         table.insert(self.rowRects, {rect = r, entry = c})
         local active = c.container == self.selected
         local hover = over and inRect(mx, my, r) and not c.locked
         -- (while the chosen row's frame is sliding to it, the row has a plain one)
-        local sliding = active and self.selMs ~= nil and T.anim((getTimestampMs() - self.selMs) / 140, "anim.switch") < 1
+        local sliding = active and t < 1
         if sliding then self.selRow = r end
         local dragOver = hover and KnoxDrag.isActive()
         local ix = 12
@@ -869,16 +886,15 @@ function KnoxLootPanel:prerender()
         local cf = T.fontCaps
         local boxH = ft + 4
         local boxW = math.max(boxH, T.measure(cf, countText) + 10)
-        local boxX = m.listW - 10 - boxW
+        local boxX = listW - 10 - boxW
         local cw = boxW + 4
         local nameX = ix + iconS + 12
-        local nameW = m.listW - nameX - cw - 12
+        local nameW = listW - nameX - cw - 12
         local nameC = c.locked and T.color.dim or (active and T.color.bright or (seen and T.color.dim or T.color.text))
         -- The plate turns from grey to sand over a moment (a container just
         -- looked into, a search begun), and its number rolls when it changes.
         self.plates = self.plates or {}
         local st = self.plates[c.container]
-        local nowMs = getTimestampMs()
         if not st then
             st = {mix = (unknown or partial) and 0 or 1, part = partial and 1 or 0, ms = nowMs}
             self.plates[c.container] = st
@@ -923,7 +939,7 @@ function KnoxLootPanel:prerender()
                 end
                 local flags = (active and 1 or 0) + (hover and 2 or 0) + (c.locked and 4 or 0) + (seen and 8 or 0)
                     + (zero and 16 or 0) + (partial and 32 or 0) + (plateOff and 64 or 0)
-                if T.listDraw(self, L, c, y, flags, countText, c.name, c.icon or false, m, ROW_FRAME) then L = false end
+                if T.listDraw(self, L, c, y, flags, countText, c.name, c.icon or false, m, listW) then L = false end
             end
         end
         if L ~= false then
@@ -998,28 +1014,34 @@ function KnoxLootPanel:prerender()
         y = y + m.rowH + m.gap
     end
     -- the chosen row's frame on its way from the row chosen before
-    if self.selRow and self.selMs and self.selFrom then
-        local t = T.anim((getTimestampMs() - self.selMs) / 140, "anim.switch")
-        if t < 1 then
-            local k = 1 - (1 - t) * (1 - t)
-            local r = self.selRow
-            local from = self.selFrom - self.listScroll
-            T.tileFrame(self, r[1], math.floor(from + (r[2] - from) * k + 0.5), r[3], r[4], T.color.accent, 1, ROW_FRAME)
-        end
+    if self.selRow and self.selFrom then
+        local r = self.selRow
+        local targetY = r[2] + self.listScroll
+        self.selDrawY = math.floor(self.selFrom + (targetY - self.selFrom) * slide + 0.5)
+        T.tileFrame(self, r[1], self.selDrawY - self.listScroll, r[3], r[4], T.color.accent, 1, ROW_FRAME)
+    else
+        self.selDrawY = nil
     end
     self.selRow = nil
-    self:clearStencilRect()
-    if total > listH then
-        local barH = math.max(T.cell, math.floor(listH * listH / total))
-        local barY = math.floor(self.listScroll / (total - listH) * (listH - barH))
-        local c = T.color.tileEdge
-        self:drawRect(m.listW + 2, barY, 3, barH, 1, c.r, c.g, c.b)
+    -- The rows move, not the panel: only the remaining height can fade at the bottom (author, 2026-12-29).
+    if total > listH or (self.fadeBottom or 0) > 0.01 then
+        local dt = math.min(100, nowMs - (self.fadeMs or nowMs))
+        T.edgeFades(self, total - self.listScroll, 0, listW, dt)
     end
+    self.fadeMs = nowMs
+    self:clearStencilRect()
 
     -- header of the chosen container
     local gx = m.gridX
     local H = self:headerLayout()
     local hx = H.x
+    if total > listH then
+        local barX = listW + (hx - listW - LIST_BAR_W) / 2
+        local barH = math.max(T.cell, math.floor(listH * listH / total))
+        local barY = math.floor(self.listScroll / (total - listH) * (listH - barH))
+        local c = T.color.tileEdge
+        self:drawRect(barX, barY, LIST_BAR_W, barH, 1, c.r, c.g, c.b)
+    end
     self.header = H
     if self.view then
         local offset = self:gridOffset()
@@ -1158,7 +1180,7 @@ function KnoxLootPanel:onMouseWheel(del)
     -- the next or the previous container (as over the game's own loot window),
     -- skipping locked ones, and the list follows so the chosen row stays in view
     local m = self.m
-    if self:getMouseX() < m.listW or self:getMouseY() < m.headerH then
+    if self:getMouseX() < (self.listBox and self.listBox[3] or m.listW) or self:getMouseY() < m.headerH then
         local n = #self.containers
         if n == 0 then return true end
         local at = 0
@@ -1174,9 +1196,10 @@ function KnoxLootPanel:onMouseWheel(del)
                 self:select(self.containers[i].container, true)
                 local top = (i - 1) * (m.rowH + m.gap)
                 local scroll = self.listScroll or 0
-                if top < scroll then scroll = top end
-                if top + m.rowH > scroll + self:getHeight() then scroll = top + m.rowH - self:getHeight() end
-                self.listScroll = scroll
+                local target = math.max(top + m.rowH - self:getHeight(), math.min(top, scroll))
+                if target ~= scroll then
+                    self.listFrom, self.listTarget = scroll, target
+                end
                 break
             end
         end

@@ -224,4 +224,96 @@ do
     check("worn: cleared", #c.face == 0 and #c.head == 0)
 end
 
+-- Author 2026-12-29. Drive the real equipment refresh through a pooled
+-- submenu option. The two shirts share the game's one cached OPEN sample.
+do
+    local function garment(id)
+        return {getID = function() return id end, getFullType = function() return "Base.Shirt" end,
+            IsClothing = function() return true end, isBroken = function() return false end}
+    end
+    local worn, spare, sample = garment(1), garment(2), garment(3)
+    local list = {size = function() return 1 end, get = function() return {getItem = function() return worn end} end}
+    local player = {getWornItems = function() return list end, getAttachedItems = function() return {size = function() return 0 end} end,
+        getPrimaryHandItem = function() end, getSecondaryHandItem = function() end, getVehicle = function() end}
+    local function model()
+        return {javaObject = {}, setVisible = function(self, on) self.visible = on end,
+            getDirection = function() return 3 end, setDirection = function() end, setCharacter = function() end}
+    end
+    local panel = {model = model(), fitModel = model(), playerNum = 0}
+    local enabled, dragging, calls, normal, clicks = true, false, 0, 0, 0
+    local last, dest
+    T.animOn = function() return false end
+    T.switch = function(key) return enabled and key == "tryOn" end
+    KnoxDrag = {isActive = function() return dragging end}
+    KnoxTooltip = {}
+    knoxAvatarHands = function() end
+    knoxAvatarMirror = function() end
+    knoxAvatarTryOn = function() normal = normal + 1 return true end
+    knoxAvatarTryVariant = function(ui, p, original, item)
+        calls, last, dest = calls + 1, original, item
+        return p == player and ui == panel.fitModel.javaObject
+    end
+    ISInventoryPaneContextMenu = {
+        onClothingItemExtra = function() clicks = clicks + 1 end,
+        getItemInstance = function(t) if t == "Base.ShirtOPEN" then return sample end end,
+    }
+    local option = {onSelect = ISInventoryPaneContextMenu.onClothingItemExtra, target = worn,
+        param1 = "Base.ShirtOPEN", param2 = player}
+    local menu = {options = {option}, mouseOver = 1, isMouseOut = function(self) return self.outside end}
+    KnoxContextMenu = {hover = {}, hoveredOption = function() return option, menu end}
+    local function frame(ms)
+        clock = clock + ms
+        KnoxEquipmentPanel.updateModel(panel, player)
+    end
+    frame(0)
+    frame(299)
+    check("variant waits for hover", calls == 0)
+    frame(1)
+    check("worn shirt preview", calls == 1 and last == worn and dest == sample and panel.fitOnly)
+    frame(10)
+    check("stable hover", calls == 1)
+    option.target = spare
+    frame(20)
+    check("same option, different source", not panel.fitOnly and calls == 1)
+    frame(300)
+    check("source dye changes", calls == 2 and last == spare)
+    menu.outside = true
+    frame(5)
+    check("leave restores avatar", not panel.fitOnly and not panel.fitSample and not panel.fitOriginal)
+    menu.outside = false
+    for _, key in ipairs({"isDisabled", "notAvailable", "subOption"}) do
+        option[key] = true
+        frame(0)
+        frame(400)
+        check(key .. " never fits", calls == 2 and not panel.fitOnly)
+        option[key] = nil
+    end
+    option.param2 = {}
+    frame(0)
+    frame(400)
+    option.param2, enabled = player, false
+    frame(0)
+    frame(400)
+    enabled, dragging = true, true
+    frame(0)
+    frame(400)
+    dragging, option.param1 = false, "Base.Missing"
+    frame(0)
+    frame(400)
+    check("invalid, other player, disabled or dragging", calls == 2 and normal == 0 and not panel.fitOnly)
+    option.param1 = "Base.Shirt"
+    frame(0)
+    frame(300)
+    check("Spongie wear current", normal == 1 and panel.fitItem == spare)
+    KnoxContextMenu.hover = nil
+    frame(10)
+    KnoxTooltip = {tip = {item = spare, knoxShown = true, knoxShowMs = clock}, lastHover = spare, playerNum = 0}
+    frame(300)
+    check("ordinary grid preview still works", normal == 2 and panel.fitItem == spare)
+    KnoxTooltip.tip.item, KnoxTooltip.lastHover = worn, worn
+    frame(30)
+    check("worn grid item skipped", normal == 2 and not panel.fitOnly)
+    check("no click while hovering", clicks == 0)
+end
+
 print("slot: " .. pass .. " pass, " .. fail .. " fail")

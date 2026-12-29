@@ -1,0 +1,25 @@
+[h1]Knox Inventory 1.0 BETA: a small fix[/h1]
+[b]Viewpoint[/b]
+Aim at a cupboard and you'll see a short prompt under the crosshair. Press Take to inspect it or Take all to empty it right away. On a door, Take performs the action you see. Scroll to open the grid of items and actions, then scroll to move through it. Press Esc to fold it away.
+
+Prefer the previous list beside the crosshair? Turn on [b]Classic Knox menu[/b] in Knox settings > Loot and bags > Loot Menu.
+
+[b]Try on clothes[/b]
+Hover over clothing or a way to wear it in the right-click menu. Your character tries it on in the equipment panel. Orange shows what it would replace. Move away to see your own outfit again. You can turn this off in Loot and bags.
+
+[b]Project Crossed[/b]
+Contaminated gear is marked in the inventory and both Viewpoint menus. Clean and contaminated copies appear separately. Take all still picks up both. Hiding mod buttons no longer hides the difficulty and start time screens.
+
+[b]Other fixes[/b]
+[list]
+[*]The loading screen waits for Viewpoint before asking you to click.
+[*]Finishing a bottle in single player should no longer cancel transfers queued while drinking.
+[*]Being full no longer stops you from lighting a cigarette.
+[*]The red Kentucky cap now faces the right way when worn backwards.
+[*]Look under Use to barricade a window or door with a plank.
+[*]Improved scrolling in the container list and adjusted grid sizes for 39 items.
+[/list]
+
+[b]The Java part has changed. If ZombieBuddy asks about KnoxInventoryJava.jar, choose Yes or Allow and confirm.[/b]
+
+Join us on [url=https://discord.gg/HKpREqdDqD]Discord[/url].

@@ -264,6 +264,16 @@ local function hintsOf(option, menu, set, player, replace)
         for _, o in ipairs(sub and sub.options or {}) do
             if o.onSelect == ISHotbar.attachItem then add(set, "quick:" .. tostring(o.param3)) end
         end
+    elseif f and f == ISInventoryPaneContextMenu.onClothingItemExtra then
+        if option.param2 == player and not option.notAvailable and not option.isDisabled then
+            local sample = ISInventoryPaneContextMenu.getItemInstance(option.param1)
+            if sample and sample:IsClothing() then
+                add(set, E.wearTarget(sample))
+                for _, other in ipairs(E.replacedBy(player, sample)) do
+                    if other ~= option.target then replace[other] = true end
+                end
+            end
+        end
     elseif f == ISInventoryPaneContextMenu.onWearItems or option.name == getText("ContextMenu_Wear") then
         addWearTargets(set, targetItems(), player, replace)
     elseif f == ISInventoryPaneContextMenu.OnPrimaryWeapon then
@@ -885,9 +895,11 @@ function KnoxEquipSlot:render()
         if showOffer then T.target(self, 0, 0, w, h, nil, nil, E.SLOT_FRAME) end
         if L then T.listEnd(L) end
     end
-    -- what the hinted move would take off: red frame
+    -- Keep both the tint and the breathing target orange on a displaced layer.
+    local replacement
     if not preview and E.isReplaced(items) then
-        T.replaceMark(self, 0, 0, w, h, E.SLOT_FRAME, slotHintColor(id, T.color.bad))
+        if self.kind == "wear" then replacement = T.color.wearReplace end
+        T.replaceMark(self, 0, 0, w, h, E.SLOT_FRAME, replacement or slotHintColor(id, T.color.bad))
     end
     if live and KnoxContextMenu and KnoxContextMenu.isTarget(item) then
         KnoxContextMenu.drawTarget(self, 0, 0, w, h, E.SLOT_FRAME)   -- its context menu is open
@@ -902,7 +914,7 @@ function KnoxEquipSlot:render()
     local use = live and KnoxGrid.useOf(items)
     if use then T.inUse(self, 0, 0, w, h, use, E.SLOT_FRAME) end
     if KnoxGrid.arrivingSlot(self.panel.pendingNow, id) or E.isHinted(id) then
-        local color = E.hint[id] and slotHintColor(id, T.color.accent)
+        local color = replacement or (E.hint[id] and slotHintColor(id, T.color.accent))
         T.target(self, 0, 0, w, h, color, nil, E.SLOT_FRAME)
     end
 
@@ -1209,11 +1221,53 @@ end
 -- change, and every couple of seconds (blood, dirt).
 local LOOK_MS = 2000
 
-local function lookSignature(player, hands)
+-- Author, 2026-12-29. Vanilla, Spongie and the wardrobe use the same leaf
+-- callback. Context rows are pooled: identify both the source and the new type.
+local function tryOnItem(panel, player, now)
+    local option, menu
+    if KnoxContextMenu and KnoxContextMenu.hover then option, menu = KnoxContextMenu.hoveredOption() end
+    if option and option.onSelect and option.onSelect == ISInventoryPaneContextMenu.onClothingItemExtra
+            and option.param2 == player and type(option.param1) == "string" and option.target
+            and not option.notAvailable and not option.isDisabled and not option.subOption
+            and menu.options[menu.mouseOver] == option and not menu:isMouseOut()
+            and knoxAvatarTryVariant and T.switch("tryOn") and not KnoxDrag.isActive()
+            and not (KnoxSettings and KnoxSettings.instance) then
+        panel.fitHover = nil
+        local item, extra = option.target, option.param1
+        if panel.fitOption ~= option or panel.fitOrigin ~= item or panel.fitExtra ~= extra then
+            panel.fitOption, panel.fitOrigin, panel.fitExtra, panel.fitSince = option, item, extra, now
+            panel.fitSample = nil
+            if item:IsClothing() and not item:isBroken() then
+                panel.fitSample = item:getFullType() == extra and item or ISInventoryPaneContextMenu.getItemInstance(extra)
+            end
+        end
+        if now - panel.fitSince < 300 or not panel.fitSample then return nil end
+        if panel.fitSample == item then return item end
+        return panel.fitSample, item
+    end
+    if panel.fitOption then panel.fitOption, panel.fitOrigin, panel.fitExtra, panel.fitSample = nil, nil, nil, nil end
+    -- Normal grid fitting uses the tooltip's own clock.
+    local tip = KnoxTooltip.tip
+    if not (not option and tip and tip.knoxShown and tip.knoxShowMs and now - tip.knoxShowMs >= 300
+            and tip.item and tip.item == KnoxTooltip.lastHover and KnoxTooltip.playerNum == panel.playerNum
+            and not KnoxTooltip.fold and not KnoxDrag.isActive() and not (KnoxSettings and KnoxSettings.instance)
+            and knoxAvatarTryOn and T.switch("tryOn")) then
+        panel.fitHover = nil
+        return nil
+    end
+    if panel.fitHover ~= tip.item then
+        panel.fitHover = tip.item
+        panel.fitClothing = tip.item:IsClothing()
+    end
+    if panel.fitClothing then return tip.item end
+end
+
+local function lookSignature(player, hands, fitting)
     local parts = {hands or ""}
     local worn = player:getWornItems()
     for i = 0, worn:size() - 1 do
         local it = worn:get(i):getItem()
+        if it == fitting then fitting = nil end   -- already worn: no preview rebuild
         if it then table.insert(parts, tostring(it:getID())) end
     end
     local attached = player:getAttachedItems()
@@ -1223,26 +1277,115 @@ local function lookSignature(player, hands)
     end
     local p, s = player:getPrimaryHandItem(), player:getSecondaryHandItem()
     table.insert(parts, "p" .. (p and tostring(p:getID()) or "-") .. "s" .. (s and tostring(s:getID()) or "-"))
-    return table.concat(parts, ",")
+    return table.concat(parts, ","), fitting
+end
+
+-- Author, 2026-12-29. Both poses are live only during the dissolve. The
+-- second child draws last, after the normal avatar and before panel:render.
+local FIT_MS = 200
+
+local function fittingModel(panel)
+    local b = panel.modelBox
+    local av = ISUI3DModel:new(b.x, b.y, b.w, b.h)
+    av:initialise()
+    av:instantiate()
+    av:setIsometric(false)
+    av:setZoom(0)
+    av:setYOffset(0)
+    av:setDoRandomExtAnimations(false)
+    av:setAnimSetName("player-avatar")
+    av:setState("idle")
+    av.animateWhilePaused = true
+    av.onMouseUp = panel.model.onMouseUp
+    function av:prerender()
+        ISUI3DModel.prerender(self)
+        if panel.fitBlend then knoxAvatarBlend(self.javaObject, 1, 0) end
+    end
+    panel:addChild(av)
+    av:setVisible(false)
+    panel.fitModel = av
+    return av
+end
+
+local function dress(av, player, hands, item, original)
+    if hands and knoxAvatarSetHands then
+        local p, s = string.match(hands, "^([^|]*)|(.*)$")
+        knoxAvatarSetHands(av.javaObject, p, s)
+    end
+    if original then return knoxAvatarTryVariant(av.javaObject, player, original, item) end
+    if item then return knoxAvatarTryOn(av.javaObject, player, item) end
+    av:setCharacter(player)
 end
 
 function KnoxEquipmentPanel:updateModel(player)
-    local av = self.model
+    local av, other = self.model, self.fitModel
     local hands = knoxAvatarHands(player)
-    local sig = lookSignature(player, hands)
     local now = getTimestampMs()
-    if sig ~= self.lookSig or now - (self.lookMs or 0) > LOOK_MS then
-        self.lookSig, self.lookMs = sig, now
-        if hands and knoxAvatarSetHands then
-            local p, s = string.match(hands, "^([^|]*)|(.*)$")
-            knoxAvatarSetHands(av.javaObject, p, s)
-        end
-        av:setCharacter(player)
+    local candidate, original = tryOnItem(self, player, now)
+    local sig, fitting = lookSignature(player, hands, candidate)
+    if not other and self.fitItem then
+        -- DEV reload from the original single-model fitting.
+        self.fitItem, self.lookSig = nil, nil
     end
-    -- In a car the character's skeleton is placed and scaled for its seat in
-    -- that vehicle: copied here it came out huge and half out of the box (and
-    -- differently in every car). There the model keeps its own standing pose.
-    knoxAvatarMirror(av.javaObject, player, player:getVehicle() == nil)
+    local changed = sig ~= self.lookSig
+    local refresh = changed or now - (self.lookMs or 0) > LOOK_MS
+    if refresh then
+        self.lookSig, self.lookMs = sig, now
+        dress(av, player, hands)
+    end
+    -- In a car keep the standing pose instead of copying the seat's skeleton.
+    local mirror = player:getVehicle() == nil
+    local t = self.fitAmount or 0
+    local dt = self.fitTime and math.max(0, now - self.fitTime) or 0
+    self.fitTime = now
+    local newFit = fitting ~= self.fitItem or original ~= self.fitOriginal
+    if fitting and (newFit or refresh) then
+        other = other or fittingModel(self)
+        if newFit then
+            other:setDirection(av:getDirection())
+            E.fitRequest = (E.fitRequest or 0) + 1
+            self.fitRequest, self.fitStart, self.fitReady = E.fitRequest, now, false
+            t, dt = 0, 0
+        end
+        self.fitItem, self.fitOriginal = fitting, original
+        self.fitValid = dress(other, player, hands, fitting, original)
+    elseif not fitting and self.fitItem and changed then
+        t = 0   -- the outfit or hands actually changed
+    end
+    local want = fitting and self.fitValid
+    if want or self.fitItem then
+        if not knoxAvatarBlend or not T.animOn() or (KnoxSettings and KnoxSettings.instance) then
+            t = want and 1 or 0
+        elseif want and not self.fitReady and self.fitStart and now - self.fitStart < 800 then
+            t = 0
+        elseif want then
+            t = math.min(1, t + dt / FIT_MS)
+        else
+            t = math.max(0, t - dt / FIT_MS)
+        end
+        local baseVisible, fitVisible = t < 1, want or t > 0
+        if self.fitOnly ~= (not baseVisible) then
+            self.fitOnly = not baseVisible
+            av:setVisible(baseVisible)
+        end
+        if self.fitVisible ~= fitVisible then
+            self.fitVisible = fitVisible
+            other:setVisible(fitVisible)
+        end
+        self.fitAmount = t
+        self.fitBlend = baseVisible and fitVisible and t * t * (3 - 2 * t) or nil
+        if fitVisible then
+            if not want and other.mouseDown then av:setDirection(other:getDirection()) end
+            knoxAvatarMirror(other.javaObject, player, mirror)
+        elseif not fitting then
+            self.fitItem, self.fitOriginal, self.fitValid = nil, nil, nil
+        end
+    end
+    if not self.fitOnly then knoxAvatarMirror(av.javaObject, player, mirror) end
+end
+
+function KnoxEquipmentPanel:render()
+    if self.fitBlend then self.fitReady = knoxAvatarBlend(self.fitModel.javaObject, 2, self.fitBlend) end
 end
 
 -- The panel's title and the model's box: a ready list per player, for good (the
@@ -1306,5 +1449,9 @@ function KnoxEquipmentPanel:prerender()
         T.rect(self, b.x, b.y, b.w, b.h, T.color.cell, T.modelAlpha())
         T.tileFrame(self, b.x, b.y, b.w, b.h, T.color.tileEdge, 1, E.SLOT_FRAME)
         T.listEnd(L)
+    end
+    if self.fitBlend and not knoxAvatarBlend(self.model.javaObject, 0, self.fitRequest or 0) then
+        self.fitBlend = nil
+        self.fitReady = true
     end
 end

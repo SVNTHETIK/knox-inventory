@@ -120,7 +120,11 @@ public class KnoxModels {
     /** Version of the Java part, for the Lua side to check it is loaded. */
     @LuaMethod(name = "knoxJavaVersion", global = true)
     public static String knoxJavaVersion() {
-        return "236";   // Upgrade verified winter DLSS installations (author, 2026-12-26)
+        return "240";   // Preview clothing extras on the inventory avatar (author, 2026-12-29)
+                        // 239: Wait for Viewpoint and B42 before showing the click hint
+                        // 238: Crossfade the two live outfits
+                        // 237: Try on clothing in the inventory avatar
+                        // 236: Upgrade verified winter DLSS installations (author, 2026-12-26)
                         // 235: Retire winter DLSS without WGL/DX unregister
                         // 234: Keep broken icons sharp on rebind
                         // 232: Scale and fade equipped container sections (author, 2026-12-25)

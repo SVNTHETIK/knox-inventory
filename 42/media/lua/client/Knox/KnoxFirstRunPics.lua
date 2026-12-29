@@ -12,6 +12,7 @@
 -- Drawn from the window's render: no tables, strings or fonts made per frame (all kept, by number).
 
 require "Knox/KnoxTheme"
+if not KnoxCrosshairLook then require "Knox/KnoxCrosshairLook" end
 
 KnoxFirstRunPics = KnoxFirstRunPics or {}
 local P = KnoxFirstRunPics
@@ -53,14 +54,12 @@ local function hex(s)
 end
 local SCREEN0 = hex("#0b0c0c")      -- (the bag's picture: the mockup's own backdrop)
 local PLATE = hex("#2b2f2e")
-local BLACK = {r = 0, g = 0, b = 0}
 local WHITE = {r = 1, g = 1, b = 1}
 local OK, BAD = hex("#6ca050"), hex("#be463c")
 local GOOD, WARN = hex("#9fb36a"), hex("#c9a24a")
 
 local function clamp01(v) return math.max(0, math.min(1, v)) end
 local function ease(p) p = clamp01(p) return 1 - (1 - p) ^ 3 end
-local function easeIO(k) if k < 0.5 then return 2 * k * k end return 1 - (-2 * k + 2) ^ 2 / 2 end
 
 -- (scratch colours: mixed into, never made anew)
 local MIX1, MIX2, MIX3 = {r = 0, g = 0, b = 0}, {r = 0, g = 0, b = 0}, {r = 0, g = 0, b = 0}
@@ -337,15 +336,18 @@ function P.words()
     W.floor = getText("IGUI_ContainerTitle_floor")
     W.counterCaps = T.upper(W.counter)
     W.vpOff = getText("IGUI_KnoxFR_VPOff")
-    W.searching = getText("IGUI_Knox_VPSearching")
-    W.take, W.takeAll, W.open, W.place = getText("IGUI_Knox_VPTake"), getText("IGUI_Knox_VPTakeAll"), getText("IGUI_Knox_VPOpen"), getText("IGUI_Knox_VPPlace")
+    W.searching = getText("IGUI_Knox_VPScan")
+    W.classicScan = getText("IGUI_Knox_VPSearching")
+    W.open, W.place = getText("IGUI_Knox_VPOpen"), getText("IGUI_Knox_VPPlace")
+    W.classicHead = {}
+    W.inspect = getText("IGUI_Knox_VPInspect")
+    W.take, W.takeAll = getText("IGUI_Knox_VPTake"), getText("IGUI_Knox_VPTakeAll")
     W.drink, W.hands = getText("IGUI_Knox_VPUseDrink"), getText("IGUI_Knox_VPUseHands")
     W.thing1, W.thing2, W.thing5 = getText("IGUI_Knox_VPThing1"), getText("IGUI_Knox_VPThing2"), getText("IGUI_Knox_VPThing5")
     W.plural = getText("IGUI_Knox_VPPlural")
     W.meter = {}
     W.found = {}
     W.vpHead = {}
-    W.vpKg = {}
     W.kgTxt = {}
     W.vpNames = nil
 end
@@ -916,7 +918,9 @@ function P.skin(ui, st, x, y, w, h, z, now, skinId, small, framePx)
 end
 
 -- Knox's crosshair panel (KnoxCrosshair at 100 %): the cupboard's things found, the wheel going down them ----------
-local VPC_HOVER, VPC_EDGE = hex("#23272a"), hex("#4a4f4f")
+-- Author, 2026-12-29. Use the same drawing as the HUD. Only the cupboard
+-- and the search / wheel timeline belong to the preview.
+local VP = KnoxCrosshairLook
 local VPITEMS = {
     {type = "Base.WaterBottle", ic = "Item_WaterBottle", cat = "food", kg = 1.2, c = 1, w = 1, h = 2, use = "drink"},
     {type = "Base.Pop", ic = "Item_Pop", cat = "food", kg = 0.3, c = 3, w = 1, h = 1, use = "drink"},
@@ -924,11 +928,13 @@ local VPITEMS = {
     {type = "Base.Candle", ic = "Item_Candle", cat = "misc", kg = 0.2, c = 1, w = 1, h = 1, use = "hands"},
 }
 local VP_FIND = {1, 4, 2, 3}   -- the order the search finds them
+-- The classic key hint is also used by other modules' little help pictures.
 local function px1(n) return math.max(1, math.floor(n + 0.5)) end
 local VZ = {GAP = px1(8), M = px1(7), ROW = px1(32), CELL = px1(26), IC = px1(22), MINW = px1(260), MAXW = px1(340),
     KH = px1(20), HINT_GAP = px1(16), HINT_ROW = px1(6), GROW_H = px1(6), GROW_CELL = px1(4), AWAY = px1(48), SRC = px1(18),
     PH = px1(7) * 2 + px1(43), HC = px1(43), P5 = px1(5), P10 = px1(10), fText = math.floor(48 * 0.31 + 0.5),
     fHead = math.floor(48 * 0.42 + 0.5), fTile = math.floor(48 * 0.25 + 0.5), fBig = math.floor(48 * 0.31 + 2 + 0.5)}
+local VLOOK = {}
 
 local function vpNames(items, st)
     local cached = items == VPITEMS and W.vpNames or st.names
@@ -956,18 +962,16 @@ local function kgOf(v)
     if not s then s = tostring(key / 100) .. " " .. W.kg W.kgTxt[key] = s end
     return s
 end
-local function vpHeadText(n, kg)
-    local key = n * 100000 + math.floor(kg * 100 + 0.5)
-    local s = W.vpHead[key]
-    if not s then s = " " .. thingsWord(n) .. "  " .. string.char(183) .. "  " .. kgOf(kg) W.vpHead[key] = s end
-    return s
+local function vpHeadText(n)
+    if n == 0 then return W.searching end
+    if not W.vpHead[n] then W.vpHead[n] = n .. " " .. thingsWord(n) end
+    return W.vpHead[n]
 end
 
 local function keyW(k)
     if string.len(k) == 1 then return math.floor(math.max(measure("M", VZ.fTile, 600), measure("W", VZ.fTile, 600)) + 10 + 0.5) end
     return math.floor(measure(k, VZ.fTile, 600) + 10 + 0.5)
 end
-local function hintW(k, l) return keyW(k) + 6 + measure(l, VZ.fText, 500) end
 --- A key's hint (T.keyHint): the key on a small framed plate, what it does beside it.
 local function keyHint(x, y, k, l)
     local c = T.color
@@ -988,17 +992,30 @@ local function crosshair(x, y, s, a)
     box(x - 1, y - g - l, 2, l, c, a)
     box(x - 1, y + g, 2, l, c, a)
 end
+-- Author, 2026-12-29. The shipped update-14-fix3 list and its own timing.
+-- Reuse the cupboard, translated names and search order of the grid.
+local BLACK = {r = 0, g = 0, b = 0}
+local VPC_HOVER, VPC_EDGE = hex("#23272a"), hex("#4a4f4f")
+local function easeIO(k) if k < 0.5 then return 2 * k * k end return 1 - (-2 * k + 2) ^ 2 / 2 end
+local function hintW(k, l) return keyW(k) + 6 + measure(l, VZ.fText, 500) end
+local function classicHeadText(n, kg)
+    local key = n * 100000 + math.floor(kg * 100 + 0.5)
+    local s = W.classicHead[key]
+    if not s then s = " " .. thingsWord(n) .. "  " .. string.char(183) .. "  " .. kgOf(kg) W.classicHead[key] = s end
+    return s
+end
+
 local function vpKeys()
     local k = KnoxCrosshair and KnoxCrosshair.keysNow and KnoxCrosshair.keysNow()
     return k and k.take or "F", k and k.all or "R", k and k.open or "Tab", k and k.place or "Z", k and k.use or "G"
 end
-local function vpWidth(items, names, kTake, kAll, kOpen, kPlace, kUse)
+local function vpWidth(rows, kTake, kAll, kOpen, kPlace, kUse)
     local L = VZ.GAP + VZ.M
     local need = 0
-    for i, r in ipairs(items) do
-        local nm = math.max(measure(names[i], VZ.fText, 500), measure(names[i], VZ.fBig, 500))
-        need = math.max(need, L + VZ.CELL + VZ.P10 + nm + (r.c > 1 and (VZ.P5 + measure(string.char(215) .. r.c, VZ.fText, 500)) or 0) + 16
-            + measure(kgOf(r.kg * r.c), VZ.fText, 500) + L)
+    for _, r in ipairs(rows) do
+        local nm = math.max(measure(r.name, VZ.fText, 500), measure(r.name, VZ.fBig, 500))
+        need = math.max(need, L + VZ.CELL + VZ.P10 + nm + (r.ntext and (VZ.P5 + measure(r.ntext, VZ.fText, 500)) or 0) + 16
+            + measure(r.wtext, VZ.fText, 500) + L)
     end
     local col1 = math.max(hintW(kTake, W.take), hintW(kPlace, W.place), hintW(kUse, W.drink), hintW(kUse, W.hands))
     local col2 = math.ceil(col1) + VZ.HINT_GAP
@@ -1006,7 +1023,7 @@ local function vpWidth(items, names, kTake, kAll, kOpen, kPlace, kUse)
     return math.max(VZ.MINW, math.ceil(foot), math.min(VZ.MAXW, math.ceil(need))), col2
 end
 local function vpTail() return VZ.GAP + 1 + VZ.GAP + 3 * VZ.KH + 2 * VZ.HINT_ROW + VZ.GAP end
-local function vpHeight(n)
+local function classicHeight(n)
     -- The active search uses a row in place of the next undiscovered item.
     return VZ.GAP + VZ.PH + VZ.GAP + (n or #VPITEMS) * VZ.ROW + VZ.GROW_H + vpTail()
 end
@@ -1035,103 +1052,52 @@ local function fitName(s, px, max)
     return out
 end
 
-local X_ = string.char(215)   -- (the game reads Lua as single bytes: ×)
-local TIMES = {X_ .. "1", X_ .. "2", X_ .. "3", X_ .. "4", X_ .. "5"}
-local VROWS = {}   -- (the rows of a frame: kept, filled in)
-for i = 1, #VPITEMS do VROWS[i] = {} end
-local SORTED = {}
-
-function P.newVp(on, items, order) return {on = on, items = items, order = order} end
-function P.resetVp(st) st.t0 = nil end
-
---- The crosshair panel in the box x, y, w, h: the cupboard looked at, searched (with the search on), the wheel going
---- down its rows; or (off) the crosshair alone and a line saying Viewpoint's own panel is there.
-function P.vp(ui, st, x, y, w, h, z, now, fit)
-    UI = ui
+local function classicVp(ui, st, x, y, w, h, z, now, fit)
     local c = T.color
-    at(ui, x, y, z)
-    box(0, 0, w / z, h / z, c.screen)
     local L = VZ.GAP + VZ.M
     local TX = L + VZ.CELL + VZ.P10
-    local items = st.items or VPITEMS
-    local order = st.order or VP_FIND
-    local names = vpNames(items, st)
     local kTake, kAll, kOpen, kPlace, kUse = vpKeys()
-    local Wp, col2 = vpWidth(items, names, kTake, kAll, kOpen, kPlace, kUse)
-    local H = vpHeight(#items)
+    local Wp, col2 = vpWidth(st.rows, kTake, kAll, kOpen, kPlace, kUse)
+    local H = classicHeight(#st.rows)
     local cx = VZ.SRC
     local ox = cx + VZ.AWAY
     local sw, sh = ox + Wp + 6, H + 6
-    local on = st.on
-    if fit then
-        -- Settings controls use a fixed-height card. Reserve air around the full panel and its shadow.
-        z = math.min(z, w / (sw + 24), h / (sh + 28 + (on and 0 or 26)))
-    end
-    local Wc, Hc = w / z, h / z
-    placeAt(x, y, w, h - (on and 0 or 26 * z), z, sw, sh, 1)
+    if fit then z = math.min(z, w / (sw + 24), h / (sh + 28)) end
+    placeAt(x, y, w, h, z, sw, sh, 1)
+    T.clip(ui, x, y, w, h)
     local cy = math.floor(H / 2)
     crosshair(cx, cy, VZ.SRC, 0.85)
-    if not on then
-        at(ui, x, y, z)
-        txt(W.vpOff, Wc / 2, Hc - 16, 14, 500, c.dim, "centre", 0.75)
-        return
-    end
-    local srch = T.switch("search")
-    local pace = T.look("search.time") / 100
-    local sig = pace * 2 + (srch and 1 or 0)
-    if st.sig ~= sig then st.sig, st.t0 = sig, now end
-    st.t0 = st.t0 or now
-    local s = now - st.t0
-    local sEnd, sStart = 0, 0.3
-    local foundAt = st.foundAt or {}
-    st.foundAt = foundAt
-    for i = 1, #items do foundAt[i] = srch and math.huge or -1 end
-    local acc = sStart
-    for j = 1, #order do
-        local i = order[j]
-        acc = acc + findSec(items[i], pace)
-        foundAt[i] = srch and acc or -1
-    end
-    if srch then sEnd = acc end
-    local TT = sEnd + 1.3 * #items + 1.0
-    local t = s % TT
-    local cur, cf = -1, 0
-    acc = sStart
-    if srch then
-        for j = 1, #order do
-            local i = order[j]
-            local d = findSec(items[i], pace)
-            if t >= acc and t < acc + d then cur, cf = i, (t - acc) / d end
-            acc = acc + d
+    local sEnd = st.finish
+    local t = (now - st.t0) % (sEnd + 1.3 * #st.rows + 1)
+    local cf
+    local busy = t < sEnd
+    local n = 0
+    for _, row in ipairs(st.rows) do
+        if t >= row.found then
+            n = n + 1
+            st.pick[n] = row
+        elseif t >= row.start then
+            cf = (t - row.start) / (row.found - row.start)
         end
     end
-    local busy = srch and t < sEnd
-    -- the rows found, by name (as the game sorts them)
-    local n = 0
-    for i = 1, #items do
-        if t - foundAt[i] >= 0 then n = n + 1 SORTED[n] = i end
-    end
-    for i = n + 1, #SORTED do SORTED[i] = nil end
-    table.sort(SORTED, function(a, b) return names[a] < names[b] end)
+    for i = #st.pick, n + 1, -1 do st.pick[i] = nil end
     local step = busy and 0 or math.min(n - 1, math.max(0, math.floor((t - sEnd) / 1.3)))
     local chosen = n > 0 and step + 1 or 0
     local sumRH, sumHeld = 0, 0
     for j = 1, n do
-        local i = SORTED[j]
-        local r = VROWS[j]
-        if not r then r = {} VROWS[j] = r end
-        local since = t - foundAt[i]
+        local r = st.pick[j]
+        local since = t - r.found
         local sel = j == chosen
         local enter = easeIO(clamp01(since / 0.22))
         local g = 0
         if sel then g = (busy or j == 1) and 1 or clamp01((t - sEnd - 1.3 * (j - 1)) / 0.12) end
         local full = VZ.ROW + VZ.GROW_H * g
-        r.i, r.sel, r.g, r.full = i, sel, g, full
+        r.sel, r.g, r.full = sel, g, full
         r.RH = math.floor(full * enter + 0.5)
         sumRH = sumRH + r.RH
         sumHeld = sumHeld + math.floor((VZ.ROW + (sel and VZ.GROW_H or 0)) * enter + 0.5)
     end
-    local srow = (busy and cur >= 1) and VZ.ROW or 0
+    local srow = cf and VZ.ROW or 0
     local top = VZ.GAP + VZ.PH + VZ.GAP
     local PHt = top + sumRH + srow + vpTail()
     local heldH = top + sumHeld + srow + vpTail()
@@ -1157,7 +1123,7 @@ function P.vp(ui, st, x, y, w, h, z, now, fit)
     txt(W.counter, tx, math.floor(mid - VZ.P10 + 0.5), VZ.fHead, 700, c.bright)
     local things, kg = 0, 0
     for j = 1, n do
-        local r = items[SORTED[j]]
+        local r = st.pick[j].sample
         things = things + r.c
         kg = kg + r.kg * r.c
     end
@@ -1171,13 +1137,13 @@ function P.vp(ui, st, x, y, w, h, z, now, fit)
         local col = busy and c.accent or c.dim
         T.rollNumber(ui, st.roll, numS, sx(tx), math.floor(OY + hy2 * K - bh / 2 + 0.5), math.ceil(nw * K) + 2, bh, col.r, col.g, col.b, 1, f)
     end
-    txt(vpHeadText(things, kg), tx + nw, hy2, VZ.fTile, 600, c.dim)
+    txt(classicHeadText(things, kg), tx + nw, hy2, VZ.fTile, 600, c.dim)
     -- the list
     local yy = oy + top
     for j = 1, n do
-        local r = VROWS[j]
+        local r = st.pick[j]
         if r.RH > 0 then
-            local it = items[r.i]
+            local it = r.sample
             local ry = yy - math.floor((r.full - r.RH) / 2)
             local ra = clamp01(r.RH / r.full)
             local y0 = sy(yy)
@@ -1195,13 +1161,12 @@ function P.vp(ui, st, x, y, w, h, z, now, fit)
             icon(it.ic, math.floor(tcx - isz / 2 + 0.5), math.floor(tcy - isz / 2 + 0.5), isz, isz, 1, 0, ra)
             local catc = T.category[it.cat]
             frame(fx, fy, cs, cs, mix(MIX3, catc, WHITE, 0.3), 1, ra)
-            local kgs = kgOf(it.kg * it.c)
+            local kgs = r.wtext
             local kw = txt(kgs, ox + Wp - L, tcy, VZ.fText, 500, c.dim, "right", ra)
             local fsz = r.g >= 0.5 and VZ.fBig or VZ.fText
-            local counter = it.c > 1 and TIMES[it.c] or nil
-            if it.c > 1 and not counter then counter = X_ .. num(it.c) TIMES[it.c] = counter end
+            local counter = r.ntext
             local xw = counter and VZ.P5 + measure(counter, VZ.fText, 500) or 0
-            local nm = fitName(names[r.i], fsz, Wp - L - kw - 8 - TX - xw)
+            local nm = fitName(r.name, fsz, Wp - L - kw - 8 - TX - xw)
             local nmW = txt(nm, ox + TX, tcy, fsz, 500, r.sel and c.bright or c.text, "left", ra)
             if counter then txt(counter, ox + TX + math.floor(nmW + VZ.P5 + 0.5), tcy, VZ.fText, 500, c.dim, "left", ra) end
             T.unclip(ui)
@@ -1211,19 +1176,133 @@ function P.vp(ui, st, x, y, w, h, z, now, fit)
     -- the search's row: the thing being looked for and "Обыскиваю..."
     if srow > 0 then
         drawCurrent(ox + L, yy + math.floor((VZ.ROW - VZ.CELL) / 2), VZ.CELL, VZ.CELL, cf, now)
-        txt(W.searching, ox + TX, yy + VZ.ROW / 2, VZ.fText, 500, c.dim)
+        txt(W.classicScan, ox + TX, yy + VZ.ROW / 2, VZ.fText, 500, c.dim)
         yy = yy + srow
     end
     -- the keys under the rows: take / take all, use / open, place
     local footY = yy + VZ.GAP
     box(ox + L, footY, Wp - 2 * L, 1, c.border)
     local ky = footY + 1 + VZ.GAP
-    local use = (chosen >= 1 and items[SORTED[chosen]].use == "hands") and W.hands or W.drink
+    local use = chosen >= 1 and st.pick[chosen].use or W.drink
     keyHint(ox + L, ky, kTake, W.take)
     keyHint(ox + L + col2, ky, kAll, W.takeAll)
     keyHint(ox + L, ky + VZ.KH + VZ.HINT_ROW, kUse, use)
     keyHint(ox + L + col2, ky + VZ.KH + VZ.HINT_ROW, kOpen, W.open)
     keyHint(ox + L, ky + 2 * (VZ.KH + VZ.HINT_ROW), kPlace, W.place)
+    T.unclip(ui)
+end
+
+local function gridHeight(n)
+    -- The sight, the gap below it and the full two-row grid, at a 48 px cell.
+    return 14 + 26 + 107 + 56 * math.min(2, math.ceil((n or #VPITEMS) / 5))
+end
+
+local function vpHeight(n)
+    if T.switch("vp.classic") and T.switch("vp.panel") then return classicHeight(n) end
+    return gridHeight(n)
+end
+
+local X_ = string.char(215)   -- (the game reads Lua as single bytes: ×)
+
+function P.newVp(on, items, order) return {on = on, items = items, order = order} end
+function P.resetVp(st) st.t0 = nil end
+
+-- Author 2026-12-29. A card has its own search clock and simulated wheel, but
+-- shares the HUD's prompt, grid, icon sizes, key placement and text fitting.
+local function planVp(st, items, names, search, pace)
+    local rows = {}
+    for i, it in ipairs(items) do
+        rows[i] = {kind = "item", sample = it, name = names[i], picture = iconTex(it.ic), n = it.c,
+            wtext = kgOf(it.kg * it.c), ntext = it.c > 1 and X_ .. num(it.c) or nil,
+            use = it.use == "hands" and W.hands or W.drink, found = 0}
+    end
+    local finish, first = 0, 0
+    if search then
+        finish = 0.3
+        for j, i in ipairs(st.order or VP_FIND) do
+            rows[i].start = finish
+            finish = finish + findSec(items[i], pace)
+            rows[i].found = finish
+            if j == 1 then first = finish end
+        end
+    end
+    table.sort(rows, function(a, b) return a.name < b.name end)
+    st.rows, st.words, st.finish = rows, names, finish
+    st.reveal = first + 1.1
+    st.turn = math.max(st.reveal, finish)
+    st.fold = st.turn + 1.3 * #rows
+    st.loot, st.title = true, W.counter
+    st.L, st.pick, st.shownKeys, st.shownLabels, st.hintAt = {}, {}, {}, {}, {}
+end
+
+--- Keep the sight fixed as the prompt opens, the wheel selects and the grid folds.
+function P.vp(ui, st, x, y, w, h, z, now, fit)
+    at(ui, x, y, z)
+    box(0, 0, w / z, h / z, T.color.screen)
+    local items = st.items or VPITEMS
+    local on = st.on
+    if on then
+        local classic = T.switch("vp.classic")
+        if st.classic ~= classic then st.t0, st.classic = now, classic end
+        local names = vpNames(items, st)
+        local search = T.switch("search")
+        local pace = T.look("search.time") / 100
+        local sig = pace * 2 + (search and 1 or 0)
+        if st.sig ~= sig or st.words ~= names or not st.rows or (st.rows[1] and not st.rows[1].sample) then
+            st.sig, st.t0 = sig, now
+            planVp(st, items, names, search, pace)
+        end
+        st.t0 = st.t0 or now
+        if classic then return classicVp(ui, st, x, y, w, h, z, now, fit) end
+    end
+    local sw, sh = 335, gridHeight(#items)
+    if fit then
+        z = math.min(z, w / (sw + 64), h / (sh + 28 + (on and 0 or 26)))
+    end
+    placeAt(x, y, w, h, z, sw, sh, 1)
+    if not on then
+        crosshair(sw / 2, 14, 12, 0.85)
+        at(ui, x, y, z)
+        txt(W.vpOff, w / z / 2, h / z - 16, 14, 500, T.color.dim, "centre", 0.75)
+        return
+    end
+    local t = (now - st.t0) % (st.fold + 0.9)
+    local ms = now * 1000
+    local n, count = 0, 0
+    for _, r in ipairs(st.rows) do
+        if t >= r.found then
+            n, count = n + 1, count + r.n
+            st.pick[n] = r
+            r.enterMs = ms - (t - r.found) * 1000
+        end
+    end
+    for i = #st.pick, n + 1, -1 do st.pick[i] = nil end
+    st.expanded = n > 0 and t >= st.reveal and t < st.fold
+    st.openGridAt = st.expanded and ms - (t - st.reveal) * 1000 or nil
+    st.sel = st.expanded and math.min(n, 1 + math.max(0, math.floor((t - st.turn) / 1.3))) or math.min(n, 1)
+    st.tex = tex("media/ui/Container_Counter.png")
+    st.count, st.countText, st.scan = count, vpHeadText(count), t < st.finish or nil
+    local keys = KnoxCrosshair and KnoxCrosshair.keysNow and KnoxCrosshair.keysNow()
+    local k, words = st.shownKeys, st.shownLabels
+    st.hintCount = n == 0 and 0 or st.expanded and 3 or 2
+    k[1], words[1] = keys and keys.take or "F", st.expanded and W.take or W.inspect
+    if st.expanded then
+        k[2], words[2] = keys and keys.use or "G", st.pick[st.sel].use
+        k[3], words[3] = keys and keys.all or "R", W.takeAll
+    else
+        k[2], words[2] = keys and keys.all or "R", W.takeAll
+        k[3], words[3] = nil, nil
+    end
+    local v = VLOOK
+    VP.sizes(v, K)
+    local ox, oy = sx(0), sy(14) + v.gap
+    local animated = T.animOn("anim.vp")
+    local a = animated and VP.smooth(t / 0.12) or 1
+    VP.layout(st, v, ms, animated)
+    T.clip(ui, x, y, w, h)
+    VP.draw(ui, st, v, ox, oy, ms, a, animated)
+    crosshair(sw / 2, 14, 12, 0.85)
+    T.unclip(ui)
 end
 
 -- The menus' recordings ------------------------------------------------------------------------------------------------

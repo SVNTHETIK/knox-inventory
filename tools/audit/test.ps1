@@ -55,6 +55,9 @@ Push-Location $game
 try {
     & "$jdk\java.exe" -cp $lua LuaRun @files
     if ($LASTEXITCODE -ne 0) { throw 'Transfer tests failed' }
+    & "$jdk\java.exe" -cp $lua LuaRun "$root\tools\settings\stubs.lua" "$client\KnoxTheme.lua" `
+        "$client\KnoxCrossed.lua" "$PSScriptRoot\crossed.lua"
+    if ($LASTEXITCODE -ne 0) { throw 'Crossed tests failed' }
     $bench = $files[0..($files.Length-2)] + @(
         "$client\KnoxWindowDrag.lua", "$client\KnoxTestBench.lua", "$PSScriptRoot\bench.lua"
     )

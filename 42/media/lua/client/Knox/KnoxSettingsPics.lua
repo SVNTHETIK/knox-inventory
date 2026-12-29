@@ -450,7 +450,8 @@ end
 function D.vpH(panel)
     local scale = T.look("vp.scale") / 100
     if panel then return math.max(352, math.ceil((K.vpHeight() + 34) * scale)) end
-    return math.max(352, math.ceil((K.vpHeight() + 6) * scale) + 28)
+    -- The loot scope example keeps its original 179 px scene (author, 2026-12-29).
+    return math.max(352, math.ceil((179 + 6) * scale) + 28)
 end
 
 -- The page «Вид» ---------------------------------------------------------------------------------------------------------

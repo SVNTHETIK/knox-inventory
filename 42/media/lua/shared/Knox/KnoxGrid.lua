@@ -717,6 +717,8 @@ end
 --- between the same two containers into the first one (its queueList), and
 --- the merged actions are wiped from the queue.
 function KnoxGrid.track(player, items, source, target, queueFn)
+    -- Optional local observation only. A diagnostic must never block the move.
+    if KnoxCrossed and KnoxCrossed.active then pcall(KnoxCrossed.request, player, items, target) end
     local before = queueOf(player)
     local n0 = before and #before or 0
     queueFn()

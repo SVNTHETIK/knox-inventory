@@ -814,6 +814,7 @@ function KnoxGridView:tileInfo(e)
     d.done = isDone(item, self:player())
     -- the game's Favorite mark (its context menu): a star in the corner, as the
     -- game's own inventory shows it (it showed nothing: Sharp, 2026-10-15)
+    if KnoxCrossed and KnoxCrossed.mode then KnoxCrossed.tile(d, item) end
     d.fav = item:isFavorite() == true
     d.locked = not e.ghost and KnoxActions.isLocked(e)
     if instanceof(item, "Food") then
@@ -1134,7 +1135,7 @@ function KnoxGridView:isQuiet(e)
     -- here, not by the Java part: the frame showed only under the mouse - 2026-10-18)
     -- (a broken thing's grey icon and a magazine's stripes too: few, and not worth the Java part's time)
     local d = self:tileInfo(e)
-    if d.fav or d.heat or d.frozen or d.broken or d.level == T.LEVEL_UNKNOWN then return false end
+    if d.crossed or d.fav or d.heat or d.frozen or d.broken or d.level == T.LEVEL_UNKNOWN then return false end
     if d.mag and KnoxGridView.magsSeen(e) then return false end   -- (its rounds on a plate: drawn here)
     if gunParts(d, item) then return false end   -- (its parts' cells: drawn here)
     return true
@@ -1183,7 +1184,7 @@ function KnoxGridView:drawTile(e, alpha)
     -- went over the bag's header (the author, 2026-10-19)
     if y < 0 then y = 0 end
 
-    T.tileFill(self, x, y, pw, ph, d.level, d.cat, alpha)
+    T.tileFill(self, x, y, pw, ph, d.level, d.crossed and KnoxCrossed.color or d.cat, alpha)
     -- (food frozen, cooking, done, burning; hot or cold: in d.cat itself - tileInfo)
     if d.cookBar then
         local fh = math.floor(ph * d.cookFrac + 0.5)
@@ -1278,6 +1279,14 @@ function KnoxGridView:drawTile(e, alpha)
     end
 
 
+    -- Crossed: keep the mark on the right, with the favorite to its left (author, 2026-12-27).
+    local crossSpace = 0
+    if d.crossed and not e.ghost then
+        local n = math.max(12, math.floor(cs * 0.30 + 0.5))
+        local pad = math.max(2, math.floor(cs * 0.055))
+        KnoxCrossed.draw(self, x + pw - n - 3 - pad, y + 3 + pad, n, alpha)
+        crossSpace = n + pad + 2
+    end
     -- read / watched already
     if d.done then drawDone(self, x, y, pw, alpha) end
     -- the game's favorite: a star in the top right corner (left of the read mark),
@@ -1287,7 +1296,7 @@ function KnoxGridView:drawTile(e, alpha)
         starTex = starTex or getTexture("media/ui/knox_star.png")
         if starTex then
             local s = math.max(12, math.floor(cs * 0.27))
-            local sx = x + pw - s - 4 - (d.done and math.max(8, math.floor(cs / 4)) or 0)
+            local sx = x + pw - s - 4 - crossSpace - (d.done and math.max(8, math.floor(cs / 4)) or 0)
             local c = T.color.accent
             self:drawTextureScaledAspect(starTex, sx, y + 4, s, s, alpha, c.r, c.g, c.b)
         end
@@ -1716,6 +1725,7 @@ function KnoxGridView:renderGrid(foldBottom, foldTop)
     -- settling, flashing, marked, on their way - are drawn live as the loop draws them,
     -- in its order. A bag with compartments draws its tiles one by one: its list holds
     -- them all, and is kept only while all of them in sight are quiet.
+    if KnoxCrossed and KnoxCrossed.mode then KnoxCrossed.refresh(self, L) end
     local TL = calmNow(self) and gridList(self, "tilesList") or nil
     local run = self.tileRun
     local mode = nil   -- "play": from the list; "write": the loop, the list written; nil: the loop as ever

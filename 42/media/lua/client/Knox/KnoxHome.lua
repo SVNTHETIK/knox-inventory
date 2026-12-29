@@ -28,6 +28,7 @@ require "Knox/KnoxTheme"
 require "Knox/KnoxGrid"
 require "Knox/KnoxDrag"
 require "TimedActions/ISInventoryTransferAction"
+require "TimedActions/ISEatFoodAction"
 require "TimedActions/ISDropWorldItemAction"
 require "ISUI/ISCraftingUI"
 require "TimedActions/ISWashClothing"
@@ -413,6 +414,19 @@ end
 
 local function mine(character)
     return character ~= nil and instanceof(character, "IsoPlayer") and character:isLocalPlayer()
+end
+
+-- Author, 2026-12-29: after fetching matches B42 checks the queued
+-- smoke as a meal and clears the queue if full. Keep the usual start
+-- and lighter consumption, only exempt smokables from that fullness check.
+if ISEatFoodAction and ISEatFoodAction.isValidStart then
+    local validStart = ISEatFoodAction.isValidStart
+    function ISEatFoodAction:isValidStart()
+        local ok = validStart(self)
+        if ok or not self.item or not KnoxFootprint.isSmoke(self.item)
+                or not mine(self.character) or not T.on("inventory") then return ok end
+        return self.character:getMoodles():getMoodleLevel(MoodleType.FOOD_EATEN) >= 3
+    end
 end
 
 -- Author, 2026-12-26: a floor transfer loses the surface and offset. Wait

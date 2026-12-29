@@ -886,6 +886,8 @@ local stockMenuFields = {
     "multiplayer", "workshopSubmit", "serverWorkshopItem", "serverSettingsScreen", "mainOptions",
     "resetLua", "reportBug", "modListDetail", "termsOfService", "versionBtn", "seedLabel", "threeD",
     "demoMessagePanel", "knoxSettingsTab", "alifeAliveMark",
+    -- Crossed opens full screens in place of the menu, not extra menu buttons (author, 2026-12-27).
+    "crossedDifficulty", "crossedStartTime",
 }
 local stockMenuRoots = {}
 S.modMenuHidden = S.modMenuHidden or setmetatable({}, {__mode = "k"})

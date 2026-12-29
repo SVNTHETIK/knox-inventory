@@ -19,7 +19,7 @@ T.MOD_ID = KnoxModId or "KnoxInventory"
 -- the game is replaced - the player gets the game's own UI and a message.
 -- (raised with every change of the jar: Lua of one release with the jar of
 -- another, both "22", failed on calls the older jar lacked - 0.9.5, 14.10.2026)
-T.JAVA_NEEDED = 236
+T.JAVA_NEEDED = 240
 -- A DEV reload can arrive before a new jar is running. Keep the current
 -- session on its loaded Java and let guarded features wait for the restart.
 function T.refreshJavaAvailability()
@@ -286,6 +286,7 @@ T.SWITCHES = {
     --       goes back to its place when let go; while in a hand or in use its place waits
     --       for it, a grey silhouette in it (KnoxHome; the author, 2026-11-07)
     {key = "home", default = true, page = "game"},
+    {key = "tryOn", default = true, page = "game"},
     -- grid.free  no limit of cells: every grid one plain grid that grows down with the things,
     --            only the game's weight limits (KnoxGrid.free; the author, 2026-11-15)
     {key = "grid.free", default = false, page = "game"},
@@ -297,6 +298,8 @@ T.SWITCHES = {
     -- vp.panel  Knox's own crosshair panel in place of Viewpoint's (KnoxCrosshair;
     --           the author, 2026-10-25) - listed only with Viewpoint here
     {key = "vp.panel", default = true, page = "game", only = "viewpoint"},
+    -- Author, 2026-12-29: keep the previous Knox list independently of the panel's master switch.
+    {key = "vp.classic", default = false, page = "game", only = "viewpoint"},
     -- hotbar.hide  the hotbar outside the inventory hides while nothing happens to it and comes
     --              up when the things in hand change, the mouse comes to its place, the interact
     --              key is pressed for nothing (KnoxHotbar; the author, 2026-11-10)
@@ -463,6 +466,7 @@ T.color = {
     capacityMid = hex(SAND_ACCENT), -- weight warning stays sand across skins
     ok       = hex("#6ca050"),
     slotDropOk = hex("#5aa263"), -- valid drop on equipment and quick slots (2026-12-11)
+    wearReplace = hex("#f59236"), -- worn layer displaced by another garment (author, 2026-12-29)
     bad      = hex("#be463c"),
     badText  = hex("#e06c5e"),   -- bad as small text on a header ("Jammed": #be463c read 3.3:1 - the critic, 2026-10-30)
     fits     = hex("#8fd16a"),   -- T.fits: what fits the hovered thing, light enough over a weapon's green tile (2026-10-30)
@@ -2172,8 +2176,7 @@ function T.itemIcon(ui, item, x, y, side, a)
     ISInventoryItem.renderItemIcon(ui, item, x, y, a, side, side)
 end
 
---- A worn item that the move being considered would take off: red tint and
---- a 2 px red frame.
+--- A worn item that the move being considered would take off: tint and frame.
 function T.replaceMark(ui, x, y, w, h, thickness, color)
     local c = color or T.color.bad
     ui:drawRect(x, y, w, h, 0.18, c.r, c.g, c.b)

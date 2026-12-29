@@ -159,9 +159,10 @@ local PAGES = {
         {kind = "switch", key = "scatter", txt = "Scatter", pic = "scatter"},
         {kind = "switch", key = "home", txt = "Home", pic = "home"},
         {kind = "choice", key = "loot.scope", txt = "Scope", pic = "loot"},
-        {kind = "switch", key = "vp.panel", txt = "Vp", pic = "vp", sub = "vp.scale", vp = true},
+        {kind = "switch", key = "vp.panel", txt = "Vp", pic = "vp", sub = "vp.scale", subSwitch = "vp.classic", vp = true},
         -- (the health's mini-games: only with the health module, no picture, its old words)
         {kind = "switch", key = "health.games", only = "health"},
+        {kind = "switch", key = "tryOn"},
     },
     -- (the page «Вид»: the skin's switch with a mark in each skin's colour, its own colour's three sliders under a line
     -- running through the hues, the opacities two to a row across both columns, the hotbar's switch and its two sliders
@@ -220,6 +221,7 @@ function S.keysOf(page)
         end
         if sp.sw then table.insert(out, sp.sw) end
         if sp.sub then table.insert(out, sp.sub) end
+        if sp.subSwitch then table.insert(out, sp.subSwitch) end
         for _, x in ipairs(sp.sliders or {}) do table.insert(out, x.key) end
     end
     return out
@@ -330,7 +332,7 @@ local function build(page, z)
         elseif sp.txt then
             -- (several sliders: one under another, or two to a row across both columns; their rows 26 high, 6 apart)
             -- (their places: two to a row on a wide card, one across both - "full"; the rows they take)
-            local n = 1
+            local n = sp.subSwitch and 2 or 1
             if sp.kind == "multi" then
                 local cols, row, col = sp.span and 2 or 1, 0, 0
                 for _, x in ipairs(sp.sliders) do
@@ -358,6 +360,7 @@ local function build(page, z)
                 end
             end
             if sp.sub then cd.subName = sc(sp.txt .. "_Sub") end
+            if sp.subSwitch then cd.subSwitchName = getText("IGUI_Knox_Switch_" .. sp.subSwitch) end
             if sp.sliders then
                 cd.sls = {}
                 for i, x in ipairs(sp.sliders) do
@@ -1049,6 +1052,12 @@ local function drawCard(win, cd, x, y, w, h, z, t, dt, mx, my, hot, ox, oy, vy0,
             if not on then T.uiPartAlpha(0.4) end
             drawSlider(cd, cd.subSl, bx + 130, x1, cy, dt, mx, my, hot, live and on)
             if not on then T.uiPartAlpha(1) end
+        end
+        -- Author, 2026-12-29. Turning the panel off keeps its style for next time.
+        if sp.subSwitch then
+            local ry = cy + ROW_H + PART_GAP
+            switchAt(cd, sp.subSwitch, T.switch(sp.subSwitch), bx, ry, dt, mx, my, live and on, live and on, on and 1 or 0.4)
+            say(cd.subSwitchName, bx + 130, ry, ROW_H, 16, 500, on and c.text or c.dim)
         end
     elseif kind == "mode" then
         local on = T.switch(sp.key) == (sp.v == "1")

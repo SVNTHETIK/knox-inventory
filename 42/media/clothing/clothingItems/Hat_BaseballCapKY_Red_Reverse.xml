@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Author report, 2026-12-29. B42.23 points both red KY variants forward.
+     Use the game's reverse models with the existing red KY item and texture. -->
+<clothingItem>
+	<m_GUID>fd46d30d-ab35-4c80-97ff-fdfd0630674c</m_GUID>
+	<m_MaleModel>static\clothes\m_baseballcapreverse</m_MaleModel>
+	<m_FemaleModel>static\clothes\f_baseballcapreverse</m_FemaleModel>
+	<m_Static>true</m_Static>
+	<m_AttachBone>Bip01_Head</m_AttachBone>
+	<m_HatCategory>Group01</m_HatCategory>
+	<m_MasksFolder>media/textures/Clothes/Hat/Masks</m_MasksFolder>
+	<textureChoices>clothes\hat\baseballcapredky</textureChoices>
+</clothingItem>

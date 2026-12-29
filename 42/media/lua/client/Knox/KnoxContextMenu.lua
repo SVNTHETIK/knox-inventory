@@ -218,7 +218,7 @@ local BY_FN = {
            "onInsertMagazine", "onEjectMagazine", "onUnloadBulletsFromMagazine", "onSetAlarm", "onStopAlarm",
            "onMakeUp", "onDyeHair", "onDryMyself", "onWringClothing", "takePill", "onPillsItems", "onConsolidateAll",
            "ISFluidContainerMenu.showInfo", "ISFluidContainerMenu.transferFluids", "AutoDrinkOn", "AutoDrinkOff"},
-    equip = {"OnPrimaryWeapon", "OnSecondWeapon", "OnTwoHandsEquip", "onWearItems", "onUnEquip",
+    equip = {"OnPrimaryWeapon", "OnSecondWeapon", "OnTwoHandsEquip", "onWearItems", "onUnEquip", "onClothingItemExtra",
              "equipHeavyItem", "grabCorpseItem", "ISHotbar.removeItem", "ISHotbar.attachItem"},
     move = {"onGrabItems", "onGrabOneItems", "onGrabHalfItems", "onMoveItemsTo", "onPutItems",
             "onPlaceItemOnGround", "ISInventoryPage.transferAll", "ISInventoryPage.lootAll"},
@@ -271,6 +271,8 @@ local WORLD_TEXT = {
            "ContextMenu_GeneratorInfo", "ContextMenu_GeneratorPlug", "ContextMenu_GeneratorUnplug", "ContextMenu_GeneratorAddFuel",
            "ContextMenu_GeneratorFix",
            "ContextMenu_Open_window", "ContextMenu_Close_window", "ContextMenu_Open_curtains", "ContextMenu_Close_curtains", "ContextMenu_Remove_curtains",
+           -- Keep the plank action beside Open window (author, 2026-12-28).
+           "ContextMenu_Barricade",
            -- Sheets use separate actions from curtains (author, 2026-12-26).
            "ContextMenu_Add_sheet", "ContextMenu_Remove_sheet",
            "ContextMenu_Open_door", "ContextMenu_Close_door", "ContextMenu_LockDoor", "ContextMenu_UnlockDoor",
