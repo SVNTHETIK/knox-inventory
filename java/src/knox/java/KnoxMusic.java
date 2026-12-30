@@ -35,8 +35,6 @@ public class KnoxMusic {
         return channel;
     }
 
-    private static String current;
-
     // Author, 2026-12-21. Called once when the menu scripts are (re)loaded.
     @LuaMethod(name = "knoxMusicMixer", global = true)
     public static void knoxMusicMixer() {
@@ -45,7 +43,6 @@ public class KnoxMusic {
 
     static void forgetMixer() {
         sound = channel = pSound = pChannel = fadeFrom = 0L;
-        current = null;
         paused = pPaused = false;
         muffle = pMuffle = -1f;
         KnoxRadioFx.forgetMixer();
@@ -57,6 +54,7 @@ public class KnoxMusic {
         KnoxCamp.CUT_VOL.clear();
         KnoxCamp.LOOPS_ON.clear();
         java.util.Arrays.fill(KnoxCamp.loopCh, 0L);
+        KnoxSettingsAudio.forgetMixer();
         KnoxBarSound.forgetMixer();
     }
 
@@ -235,7 +233,6 @@ public class KnoxMusic {
         muffle = pMuffle;
         muffleOpen = pOpen;
         paused = pPaused;
-        current = null;
         pSound = s;
         pChannel = c;
         pVolume = v;
@@ -449,7 +446,6 @@ public class KnoxMusic {
                 if (lowPass < 1f) fmod.javafmod.FMOD_Channel_SetLowPassGain(channel, lowPass);
                 if (radio) KnoxRadioFx.set(channel, true);
             }
-            current = name;
             volumeNow = (float) volume;
             fadeFrom = 0L;
             return true;
@@ -580,7 +576,6 @@ public class KnoxMusic {
         }
         channel = 0L;
         sound = 0L;
-        current = null;
         fadeFrom = 0L;
     }
 

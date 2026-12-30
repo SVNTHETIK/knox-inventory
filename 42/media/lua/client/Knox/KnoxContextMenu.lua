@@ -109,6 +109,7 @@ K.target = nil   -- {items = {item = true}, list = {item...}, playerNum, ms, pen
 function K.setTarget(items, playerNum)
     local set = {}
     for _, it in ipairs(items or {}) do set[it] = true end
+    if K.titled and K.titled.playerNum == (playerNum or 0) then K.titled = nil end
     K.target = {items = set, list = items or {}, playerNum = playerNum or 0, ms = getTimestampMs(), pending = true}
 end
 
@@ -141,7 +142,9 @@ end
 --- The option under the mouse in any open menu (last frame), and its menu.
 function K.hoveredOption()
     local h = K.hover
-    if not h or getTimestampMs() - h.ms > 150 or not h.menu:isVisible() then return nil end
+    if not h then return nil end
+    local age = getTimestampMs() - h.ms
+    if age < 0 or age > 150 or not h.menu:isVisible() then K.hover = nil return nil end
     return h.option, h.menu
 end
 
@@ -156,6 +159,9 @@ if ISWorldObjectContextMenu and ISWorldObjectContextMenu.createMenu and not ISWo
     ISWorldObjectContextMenu.knoxMarked = true
     local createMenu = ISWorldObjectContextMenu.createMenu
     ISWorldObjectContextMenu.createMenu = function(player, worldobjects, x, y, test, ...)
+        -- This wrapper may outlive a DEV reload; use the current module.
+        local state = KnoxContextMenu
+        local parent = state.world
         if not test and type(player) == "number" then
             local sq, ground = nil, 0
             pcall(function()
@@ -167,7 +173,9 @@ if ISWorldObjectContextMenu and ISWorldObjectContextMenu.createMenu and not ISWo
                 end
                 if sq then ground = sq:getWorldObjects():size() end
             end)
-            K.world = {playerNum = player, square = sq, ground = ground, ms = getTimestampMs(), pending = true}
+            state.world = {playerNum = player, square = sq, ground = ground, ms = getTimestampMs(), pending = true}
+        else
+            state.world = nil
         end
         -- (a thing whose picture has no name - a body: the game's menu breaks on it while the
         -- character carries something to clear ashes with - its ashes check reads the name.
@@ -190,13 +198,14 @@ if ISWorldObjectContextMenu and ISWorldObjectContextMenu.createMenu and not ISWo
                 end
             end)
         end
-        local a, b, c = createMenu(player, worldobjects, x, y, test, ...)
+        -- Even a failing mod must give back the original world object list
+        -- and leave no pending title for the following menu (2026-12-30).
+        local ok, a, b, c = pcall(createMenu, player, worldobjects, x, y, test, ...)
         if swapped then
             for i, o in pairs(swapped) do worldobjects[i] = o end
         end
-        -- (not taken by the time it is built: no world menu was made - no other
-        -- menu opened soon after may take it)
-        if K.world then K.world.pending = false end
+        state.world = parent
+        if not ok then error(a, 0) end
         return a, b, c
     end
 end
@@ -714,22 +723,34 @@ end
 
 --- The options of a short sub menu as chips: {label, option}, smallest first; nil
 --- when it isn't one (mouse only: on a gamepad the sub menu stays).
-local function chipsOf(menu, o)
+local function chipsOf(menu, o, row, sub)
     if not o.subOption or o.onSelect or o.notAvailable or o.isDisabled then return nil end
     if JoypadState.players[menu.player + 1] then return nil end
-    local sub = menu:getSubMenu(o.subOption)
+    sub = sub or menu:getSubMenu(o.subOption)
     if not sub then return nil end
+    -- If a row is supplied, check its existing choices without allocating
+    -- more. The game pools options; the same number is not enough.
     local kt = knownTables()
-    local list = {}
+    local shown = row and row.chips
+    local list = not row and {}
+    local n = 0
     for _, so in ipairs(sub.options) do
         if not so.isDefaultOption then
             local frac = kt.chip[so.name]
             if not frac or not so.onSelect or so.subOption or so.notAvailable or so.isDisabled then return nil end
-            table.insert(list, 1, {frac = frac, option = so})
+            n = n + 1
+            if n > 4 then return nil end
+            if shown then
+                local c = shown[#shown - n + 1]
+                if not c or c.option ~= so or c.frac ~= frac or c.fn ~= so.onSelect
+                    or c.target ~= so.target or c.p1 ~= so.param1 then return nil end
+            elseif list then
+                table.insert(list, 1, {frac = frac, option = so, fn = so.onSelect, target = so.target, p1 = so.param1})
+            end
         end
     end
-    if #list == 0 or #list > 4 then return nil end
-    return list
+    if n == 0 or (shown and #shown ~= n) then return nil end
+    return list or shown or true  -- true: the previous row can now show chips
 end
 
 --- Why an option can't be chosen: the first line of its tooltip, without the markup, or nil.
@@ -875,7 +896,7 @@ local function rowsWidth(menu, L)
         if r.kind == "opt" then
             local o = menu.options[r.i]
             w = tx + T.measure(menu.knoxFont, nameOf(o)) + gap * 2 + menu.knoxArrow + menu.knoxPadX
-            w = w + #(r.chips or {}) * chipW()
+            if r.chips then w = w + #r.chips * chipW() end
         elseif r.kind == "label" then
             w = menu.knoxPadX * 2 + T.measure(T.fontTile, T.upper(r.text)) + menu.knoxGap * 3 + menu.knoxArrow
         end
@@ -930,8 +951,6 @@ local function finish(menu, L)
     return L
 end
 
---- The rows of a menu, top down: {kind = "head" | "label" | "sep" | "opt", y, h, ...};
---- `byIndex[i]` is the row of option i. Rebuilt whenever asked (a few dozen options).
 -- The order of an item menu's options (the author, 2026-11-10: "an editor to change the
 -- default order of the context menu's options right in the game"; KnoxMenuOrder). The
 -- menu is cut into sections - the top without a title, then the groups - and the author's
@@ -1076,9 +1095,18 @@ local function sectionsOf(menu, head, first, rest, inspect, useOrder)
             table.insert(groups[g], {i = i, id = optionId(menu, menu.options[i])})
         end
     end
-    if not useOrder then
+    local moved = false
+    if useOrder then
+        for _, list in pairs(K.order.lists) do
+            if #list > 0 then moved = true break end
+        end
+    end
+    if not moved then
+        -- No row overrides: keep each list already in game order. A custom
+        -- section order alone only changes which list is drawn first.
         local out = {}
-        for _, key in ipairs(K.SECTIONS) do table.insert(out, {key = key, rows = groups[key] or {}}) end
+        local keys = useOrder and K.order.groups and K.sectionKeys() or K.SECTIONS
+        for _, key in ipairs(keys) do table.insert(out, {key = key, rows = groups[key] or {}}) end
         return out
     end
     -- the author's order: an option listed goes to its list's section, at its place there;
@@ -1099,11 +1127,12 @@ local function sectionsOf(menu, head, first, rest, inspect, useOrder)
             seq = seq + 1
             local w = where[r.id]
             local dest = (w and byKey[w.key]) or byKey[key]
-            table.insert(dest.rows, {i = r.i, id = r.id, rank = w and w.rank or 100000, seq = seq})
+            r.rank, r.seq = w and w.rank or 100000, seq
+            table.insert(dest.rows, r)
         end
     end
     for _, sec in ipairs(out) do
-        table.sort(sec.rows, function(a, b)
+        KnoxSort(sec.rows, function(a, b)
             if a.rank ~= b.rank then return a.rank < b.rank end
             return a.seq < b.seq
         end)
@@ -1135,15 +1164,24 @@ end
 
 --- Write the author's order into the mod (the editor, DEV mode only).
 function K.saveOrder()
-    local w = getModFileWriter and getModFileWriter(T.MOD_ID or KnoxModId or "KnoxInventory", K.ORDER_FILE, true, false)
-    if not w then return false end
-    w:write("# Knox Inventory: the order of item menu options, the same for every player (the menu order editor, DEV).\r\n")
-    w:write("# section = id | id | ...  (top, use, equip, move, craft, other, danger); groups = the groups' order.\r\n")
-    if K.order.groups and #K.order.groups > 0 then w:write("groups = " .. table.concat(K.order.groups, " | ") .. "\r\n") end
+    if not (KnoxTestBench and KnoxTestBench.devOn and KnoxTestBench.devOn()) then return false end
+    local id = T.MOD_ID or KnoxModId or "KnoxInventory"
+    if id ~= "KnoxInventory" then return false end
+    local lines = {
+        "# Knox Inventory: the order of item menu options, the same for every player (the menu order editor, DEV).",
+        "# section = id | id | ...  (top, use, equip, move, craft, other, danger); groups = the groups' order."
+    }
+    if K.order.groups and #K.order.groups > 0 then lines[#lines + 1] = "groups = " .. table.concat(K.order.groups, " | ") end
     for _, key in ipairs(K.SECTIONS) do
         local list = K.order.lists[key]
-        if list and #list > 0 then w:write(key .. " = " .. table.concat(list, " | ") .. "\r\n") end
+        if list and #list > 0 then lines[#lines + 1] = key .. " = " .. table.concat(list, " | ") end
     end
+    local text = table.concat(lines, "\r\n") .. "\r\n"
+    -- B42.23 removed the Lua writer. A refused save must not retry through the old API.
+    if knoxWriteMenuOrder then return knoxWriteMenuOrder(text) end
+    local w = getModFileWriter and getModFileWriter(id, K.ORDER_FILE, true, false)
+    if not w then return false end
+    w:write(text)
     w:close()
     return true
 end
@@ -1344,17 +1382,22 @@ end
 
 -- (the menu asks for its layout every frame - the header alone is some sixty
 -- calls into the game: it is made anew only when something it reads changed:
--- the options, their sub menus, "Other" opening, the sizes, the gamepad)
+-- the options, their sub menus, the sizes, the gamepad)
 local function signOf(menu, L)
+    local previous = menu.knoxL and menu.knoxL.sig
     local s = {n = #menu.options, k = menu.knoxOtherK or 0, cell = T.cell, font = menu.knoxFont, tile = T.fontTile,
                target = menu.knoxTarget, headW = menu.knoxHeadW, pad = JoypadState.players[(menu.player or 0) + 1] ~= nil,
                up = menu.parent and menu.parent.knoxLayoutN}
     for i, o in ipairs(menu.options) do
         local sub = o.subOption and menu:getSubMenu(o.subOption)
-        s[i] = {o = o, name = o.name, fn = o.onSelect, sub = sub, subN = sub and #sub.options or 0,
-                na = o.notAvailable, dis = o.isDisabled, tip = o.toolTip, desc = o.toolTip and o.toolTip.description,
-                icon = o.iconTexture, forTex = o.itemForTexture, color = o.color, check = o.checkMark,
-                key = o.knoxIconKey, def = o.isDefaultOption, p1 = o.param1}
+        -- Every addOption measures the menu. Refill the existing records
+        -- instead of allocating one more copy of the entire prefix.
+        local e = previous and previous[i] or {}
+        e.o, e.name, e.fn, e.sub, e.subN = o, o.name, o.onSelect, sub, sub and #sub.options or 0
+        e.na, e.dis, e.tip, e.desc = o.notAvailable, o.isDisabled, o.toolTip, o.toolTip and o.toolTip.description
+        e.icon, e.forTex, e.color, e.check = o.iconTexture, o.itemForTexture, o.color, o.checkMark
+        e.key, e.def, e.p1 = o.knoxIconKey, o.isDefaultOption, o.param1
+        s[i] = e
     end
     L.sig = s
 end
@@ -1369,7 +1412,7 @@ end
 
 local function sameLayout(menu, L)
     local s = L and L.sig
-    if not s or s.n ~= #menu.options or s.k ~= (menu.knoxOtherK or 0) or s.cell ~= T.cell or s.font ~= menu.knoxFont
+    if not s or s.n ~= #menu.options or s.cell ~= T.cell or s.font ~= menu.knoxFont
         or s.tile ~= T.fontTile or s.target ~= menu.knoxTarget or s.headW ~= menu.knoxHeadW
         or s.pad ~= (JoypadState.players[(menu.player or 0) + 1] ~= nil) or s.up ~= (menu.parent and menu.parent.knoxLayoutN) then
         return false
@@ -1379,8 +1422,25 @@ local function sameLayout(menu, L)
         if not sameOption(e, o) then return false end
         local sub = o.subOption and menu:getSubMenu(o.subOption)
         if e.sub ~= sub or e.subN ~= (sub and #sub.options or 0) then return false end
+        if sub and not o.onSelect and not s.pad then
+            local r = L.byIndex[i]
+            if r and chipsOf(menu, o, r, sub) ~= r.chips then return false end
+        end
         if sub and L.worldActive and L.worldActive[i] ~= nil
                 and L.worldActive[i] ~= worldAvailable(menu, o, 0) then return false end
+    end
+    -- Only the vertical offsets change while "Other" animates. Keep the
+    -- measured header and row widths, including while closing (2026-12-30).
+    local k = menu.knoxOtherK or 0
+    if s.k ~= k then
+        local y = 0
+        for _, r in ipairs(L.rows) do
+            r.y = y
+            if r.fold then r.h = math.floor(r.fullH * k + 0.5) end
+            y = y + r.h
+        end
+        L.h, s.k = y, k
+        menu.knoxLayoutN = menu.knoxLayoutN + 1
     end
     return true
 end
@@ -1413,8 +1473,13 @@ end
 
 local vanillaClear = ISContextMenu.clear
 
+local function fresh(t, now)
+    return now >= t.ms and now - t.ms < 1000
+end
+
 --- A menu made anew: it fades in, and the first one after K.setTarget is about those items.
 function ISContextMenu:clear()
+    if self.knoxTarget and self.options and #self.options > 0 then self.knoxTarget.reused = true end
     vanillaClear(self)
     if K.hover and K.hover.menu == self then K.hover = nil end
     self.knoxOpenMs = getTimestampMs()
@@ -1425,24 +1490,27 @@ function ISContextMenu:clear()
     self.knoxOnFold, self.knoxFoldRect, self.knoxHeadW = nil, nil, nil
     self.knoxL = nil
     self.knoxWorld, self.knoxTitleSt, self.knoxSubSt, self.knoxTitled = nil, nil, nil, nil
-    -- a titled menu (K.setTitle): the next root menu of that player
-    local tt = K.titled
-    if tt and tt.pending and getTimestampMs() - tt.ms < 1000 and self == getPlayerContextMenu(tt.playerNum) then
-        tt.pending = false
-        self.knoxTitled = tt
-    end
-    -- the world's menu being made (ISWorldObjectContextMenu.createMenu, below):
-    -- its root is this player's menu
-    local wt = K.world
-    if wt and wt.pending and getTimestampMs() - wt.ms < 1000 and self == getPlayerContextMenu(wt.playerNum) then
+    -- Only this player's root owns the header. The game also clears
+    -- pooled submenus, sometimes before setting their player number.
+    local now, wt, tt, t = self.knoxOpenMs, K.world, K.titled, K.target
+    if tt and not fresh(tt, now) then K.titled, tt = nil, nil end
+    if wt and wt.pending and fresh(wt, now) and self == getPlayerContextMenu(wt.playerNum) then
         wt.pending = false
         self.knoxWorld = wt
+        if tt and tt.playerNum == wt.playerNum then K.titled = nil end
+    elseif tt and tt.pending and self == getPlayerContextMenu(tt.playerNum) then
+        tt.pending = false
+        self.knoxTitled, K.titled = tt, nil
     end
-    local t = K.target
+    if not t or self ~= getPlayerContextMenu(t.playerNum) then return end
+    if self.knoxWorld or self.knoxTitled or not fresh(t, now) then
+        K.target = nil
+        return
+    end
     -- (the same menu made anew at once is still about them: a quick slot's menu
     -- is got twice by the game - ISHotbar.doMenu, then createMenu - and came out
     -- without its header and groups, 2026-10-18)
-    if t and (t.pending or t.claimedBy == self) and getTimestampMs() - t.ms < 1000 then
+    if t.pending or t.claimedBy == self then
         t.pending = false
         t.claimedBy = self
         self.knoxTarget = t
@@ -1471,10 +1539,7 @@ local function morphOf(menu)
     return h, ease(t / 0.6), ease((t - 0.3) / 0.7)
 end
 
-function ISContextMenu:calcHeight()
-    -- (asked by every addOption, and by prerender after it laid the menu out anew)
-    if not sameLayout(self, self.knoxL) then self.knoxL = layout(self) end
-    local itemsHgt = self.knoxL.h
+local function sizeHeight(self, itemsHgt)
     local screenHgt = self.knoxPreviewLimit or getCore():getScreenHeight()
     if itemsHgt + self.padTopBottom * 2 > screenHgt then
         self.scrollAreaHeight = screenHgt - self.padTopBottom * 2 - self.scrollIndicatorHgt * 2
@@ -1484,6 +1549,11 @@ function ISContextMenu:calcHeight()
         self:setHeight(itemsHgt + self.padTopBottom * 2)
     end
     self:setScrollHeight(itemsHgt)
+end
+
+function ISContextMenu:calcHeight()
+    if not sameLayout(self, self.knoxL) then self.knoxL = layout(self) end
+    sizeHeight(self, self.knoxL.h)
 end
 
 function ISContextMenu:calcWidth()
@@ -1529,6 +1599,16 @@ function ISContextMenu:ensureVisible()
     end
 end
 
+-- There is no separate focus stop for the "Other" label. Keep the compact
+-- initial menu, then open the group when a pad enters it from either side.
+local function revealPad(menu, row)
+    if not row or not row.fold or (menu.knoxOtherK == 1 and menu.knoxOtherWant) then return end
+    menu.knoxOtherWant, menu.knoxOtherLin, menu.knoxOtherK = true, 1, 1
+    menu:calcHeight()
+    menu:ensureVisible()
+    return true
+end
+
 --- The gamepad steps through the options as they stand, not as they were added.
 local function stepPad(menu, dir)
     if menu.subMenu then
@@ -1550,7 +1630,7 @@ local function stepPad(menu, dir)
     menu:checkHighlightedOption(nil)
     menu:hideToolTip()
     menu.mouseOut = false
-    menu:ensureVisible()
+    if not revealPad(menu, layoutOf(menu).byIndex[menu.mouseOver]) then menu:ensureVisible() end
 end
 
 function ISContextMenu:onJoypadDirUp() stepPad(self, -1) end
@@ -1563,10 +1643,41 @@ local function choose(menu, o)
 end
 
 local vanillaMouseUp = ISContextMenu.onMouseUp
+local ourMouseUp
+
+-- Only a live Knox item menu's own Drop. The game's hotbar obtains the
+-- root twice, the first time empty. A recycled menu must not inherit it.
+local function carDrop(menu, option)
+    local t, X = menu.knoxTarget, KnoxNestedTransfer
+    if not t or t ~= K.target or t.claimedBy ~= menu or t.reused or t.playerNum ~= 0 or menu.player ~= 0
+            or menu.knoxPreview or menu.parent or menu ~= getPlayerContextMenu(0)
+            or menu.onMouseUp ~= ourMouseUp or not option or option.notAvailable or option.isDisabled
+            or option.onSelect ~= ISInventoryPaneContextMenu.onDropItems or option.param1 ~= 0 or option.subOption
+            or type(option.target) ~= "table" or option.name ~= getText("ContextMenu_Drop")
+            or not menu:getIsVisible() or not X or not X.canDropFromUI or not T.on("menus") then return end
+    local player = getSpecificPlayer(0)
+    if not X.canDropFromUI(player, vanillaMouseUp) then return end
+    local items = ISInventoryPane.getActualItems(option.target)
+    if #items == 0 or #items ~= #t.list then return end
+    for i, item in ipairs(items) do if item ~= t.list[i] then return end end
+    ISContextMenu.globalPlayerContext = 0
+    menu:closeAll()
+    for _, item in ipairs(items) do
+        if not item:isFavorite() and not X.dropFromCar(player, item) then
+            ISInventoryPaneContextMenu.dropItem(item, 0)
+        end
+    end
+    return true
+end
 
 --- A row of chips: a chip does its option, the rest of the row the first of them.
 --- "Other"'s title: a click folds it or opens it.
 function ISContextMenu:onMouseUp(x, y)
+    local dy = scrollDY(self)
+    if dy > 0 then
+        local top = self.padTopBottom + dy - self:getYScroll()
+        if y < top or y >= top + self:getScrollAreaHeight() then return vanillaMouseUp(self, x, y) end
+    end
     local fr = self.knoxFoldRect
     if fr and y >= fr[1] and y < fr[2] and x >= 0 and x < self.width then
         self.knoxOtherWant = not ((self.knoxOtherK or 0) > 0.5)
@@ -1574,19 +1685,25 @@ function ISContextMenu:onMouseUp(x, y)
         return
     end
     local r = self.mouseOver and self.mouseOver ~= -1 and layoutOf(self).byIndex[self.mouseOver]
-    if r and r.chips and self:getIsVisible() then
-        local cy = y - self.padTopBottom - scrollDY(self)
+    if r and r.h < 1 then return end
+    if r and r.chips then
+        -- A pooled or disabled choice can change between drawing the
+        -- shortcut and releasing the mouse. Only use the one still shown.
+        if x < 0 or x >= self.width or not self:getIsVisible() or not sameLayout(self, self.knoxL) then return end
+        local cy = y - self.padTopBottom - dy
         if cy >= r.y and cy < r.y + r.h then
             local pick = r.chips[#r.chips].option
             for _, c in ipairs(r.chips) do
                 if c.rect and x >= c.rect[1] and x < c.rect[1] + c.rect[3] then pick = c.option end
             end
             choose(self, pick)
-            return
         end
+        return
     end
+    if r and carDrop(self, self.options[self.mouseOver]) then return end
     vanillaMouseUp(self, x, y)
 end
+ourMouseUp = ISContextMenu.onMouseUp
 
 local vanillaPrerender = ISContextMenu.prerender
 
@@ -1617,7 +1734,9 @@ function ISContextMenu:prerender()
         L = layout(self)
         self.knoxL = L
     end
-    if L.h ~= self:getScrollHeight() then self:calcHeight() end
+    if L.h ~= self:getScrollHeight() then sizeHeight(self, L.h) end
+    -- A submenu can receive initial pad focus directly on an option.
+    if self.joyfocus and self.mouseOver then revealPad(self, L.byIndex[self.mouseOver]) end
     -- opening from a tooltip: its header right over the tooltip's (on the screen)
     local from = self.knoxFrom
     if from and not self.knoxPlaced and L.rows[1] and L.rows[1].kind == "head" then
@@ -1816,7 +1935,7 @@ local function renderMenu(self, visH, plateA, rowsA)
         if to and not (to.isDisabled or to.notAvailable) then T.rect(self, inset, by, 2, bh, T.color.accent, hb.a * a0) end
     end
     local my = self:getMouseY()
-    local mouseIn = self:isMouseOver()
+    local mouseIn = not self.joyfocus and self:isMouseOver()
     self.knoxFoldRect = nil
 
     self.currentOptionRect = {x = self.x, y = self.y + top + ys, width = 100, height = ih}

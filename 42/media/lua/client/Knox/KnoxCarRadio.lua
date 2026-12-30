@@ -16,9 +16,11 @@
 
 require "Knox/KnoxTheme"
 require "Knox/KnoxMenuMusic"
+require "Knox/KnoxMusicNet"
 
 local T = KnoxTheme
 local MM = KnoxMenuMusic
+local MN = KnoxMusicNet
 
 KnoxCarRadio = KnoxCarRadio or {}
 local R = KnoxCarRadio
@@ -34,11 +36,11 @@ local function part()
 end
 
 --- The set's DeviceData, or nil when the car has no set in it.
-local function data()
-    local p = part()
+local function dataOf(p)
     if not p or not p:getInventoryItem() then return nil end
     return p:getDeviceData()
 end
+local function data() return dataOf(part()) end
 R.data = data
 R.part = part
 
@@ -52,21 +54,24 @@ end
 --- How open the car is, 0 (all shut) .. 1 (the author, 2026-10-21: the music
 --- should sound otherwise with a window open): an open door 1, an open or broken
 --- window 0.5, an open boot or hood 0.5.
-local function openness(v)
+local function scanOpen(v)
     local sum = 0
-    local ok = pcall(function()
-        for i = 0, v:getPartCount() - 1 do
-            local p = v:getPartByIndex(i)
-            local w = p and p:getWindow()
-            local d = p and p:getDoor()
-            if w and (w:isOpen() or w:isDestroyed()) then sum = sum + 0.5 end
-            if d and d:isOpen() then
-                -- (DoorFrontLeft, DoorRearRight...: 1; TrunkDoor, EngineDoor: 0.5)
-                sum = sum + (string.find(tostring(p:getId()), "^Door") and 1 or 0.5)
-            end
+    for i = 0, v:getPartCount() - 1 do
+        local p = v:getPartByIndex(i)
+        local w = p and p:getWindow()
+        local d = p and p:getDoor()
+        if w and (w:isOpen() or w:isDestroyed()) then sum = sum + 0.5 end
+        if d and d:isOpen() then
+            -- (DoorFrontLeft, DoorRearRight...: 1; TrunkDoor, EngineDoor: 0.5)
+            sum = sum + (string.find(tostring(p:getId()), "^Door") and 1 or 0.5)
         end
-    end)
-    return ok and math.min(1, sum) or 0
+        if sum >= 1 then return 1 end
+    end
+    return sum
+end
+local function openness(v)
+    local ok, open = pcall(scanOpen, v)
+    return ok and open or 0
 end
 R.openness = openness   -- (the others' music heard from outside its car: KnoxMusicNet)
 
@@ -94,10 +99,10 @@ function MM.carOn()
 end
 
 --- May music play: the set there, switched on, with power.
-function MM.carAllowed()
-    local d = data()
+local function allowed(d)
     return d ~= nil and d:getIsTurnedOn() and d:canBePoweredHere()
 end
+function MM.carAllowed() return allowed(data()) end
 
 function MM.carGetVolume()
     if R.pendVol then return R.pendVol end
@@ -170,7 +175,7 @@ function MM.carStations()
     -- Java class Lua doesn't see: an error, 2026-10-18); worked out once per range
     for _, f in ipairs(R.onAir(lo, hi)) do add(f) end
     add(d:getChannel())
-    table.sort(out, function(a, b) return a.freq < b.freq end)
+    KnoxSort(out, function(a, b) return a.freq < b.freq end)
     return out
 end
 
@@ -255,7 +260,8 @@ local function parkedOf()
     for i, t in ipairs(MM.list) do list[i] = t end
     local wait = MM.playing == nil and math.max(0, ((MM.nextAt or 0) - getTimestampMs() / 1000) * 1000) or 0
     return {vehicle = R.vehicle, player = R.player, list = list, at = MM.at, playing = MM.playing ~= nil and tr ~= nil,
-        nextAt = nowMs() + wait, base = MM.carTrackVolume(), range = 5 + (d and d:getBaseVolumeRange() or 0) * MM.vol()}
+        nextAt = nowMs() + wait, base = MM.carTrackVolume(), range = 5 + (d and d:getBaseVolumeRange() or 0) * MM.vol(),
+        volume = MM.vol(), fx = MM.radioOn and MM.radioOn() or false}
 end
 
 --- The driver got in (or the dashboard came up for the driver's car).
@@ -270,19 +276,23 @@ function R.enter(player, vehicle)
     end
     local was = R.parked ~= nil and R.parked.vehicle == vehicle and R.parked or nil
     local left
+    -- Author, 2026-12-30. A silent second set has no track to swap out.
+    -- Keep the first car supervised on re-entry, stop it on a third car.
+    if R.parked and not was and R.parked.other ~= vehicle then R.unparkStop() end
     if R.vehicle then
         if canPark() then
-            -- (two cars at most: a third car's music stops)
-            if R.parked and not was then R.unparkStop() end
             left = parkedOf()
+            left.other = vehicle
             R.leave(true, true)
         else
             R.leave(true)
         end
     end
     -- the two tracks change places as they play (either may be none)
-    if left or was then knoxMusicSwapParked() end
-    R.parked = left
+    if left or was then
+        knoxMusicSwapParked()
+        R.parked = left
+    end
     R.player, R.vehicle = player, vehicle
     R.muted, R.noiseAt = nil, 0
     MM.ctx = "car"
@@ -360,8 +370,7 @@ end
 --- The set's broadcast down under the music (its knob kept), or given back.
 --- (Held down every tick: the set switched on, or the game, may give it its
 --- volume back.) `force`: said again even if it is so already.
-function R.setMuted(want, force)
-    local p, d = part(), data()
+local function mute(p, d, want, force)
     if want and want == R.muted and not force then
         if d and d:getDeviceVolume() > 0 then d:setDeviceVolume(0) end
         return
@@ -383,26 +392,23 @@ function R.setMuted(want, force)
     print("[Knox] car radio: broadcast " .. (want and "down under own music" or "back") .. ", set volume " .. tostring(d:getDeviceVolume()))
 end
 
+function R.setMuted(want, force)
+    local p = part()
+    mute(p, dataOf(p), want, force)
+end
+
 -- Own music left playing when the driver gets out (the author, 2026-10-21: "as the
 -- radio goes on"): it goes on from the car, quieter with the distance - silent past
 -- four times the range zombies hear it at (2026-11-14), though it goes on however far (the author,
 -- 2026-10-21: it must not stop when walked away from) - and stops for good when
 -- the set goes off or loses power, or in another car.
-local OUTSIDE_VOL = 0.85
--- (heard by the player much farther than zombies hear it: the author 2026-11-14 - "гораздо
--- дальше"; the zombies' range stays the set's)
-local OUTSIDE_FAR = 4
--- (the loudness falls by the square of what is left of the range: the author 2026-11-14 -
--- walking up to the car changed it too little; the muffling still goes by the plain share)
-local OUTSIDE_CURVE = 2
-
 local function outsideGain(pl, v)
     local d = data()
     if not d then return 0 end
     local range = 5 + d:getBaseVolumeRange() * MM.vol()
     local dx, dy = pl:getX() - v:getX(), pl:getY() - v:getY()
     local dist = math.sqrt(dx * dx + dy * dy) + math.abs(pl:getZ() - v:getZ()) * 3
-    return math.max(0, 1 - dist / math.max(1, range * OUTSIDE_FAR))
+    return MN.outsideGain(range, dist)
 end
 
 function R.goOutside()
@@ -488,9 +494,9 @@ local function parkedTick()
         P.lookAt = t + 200
         local dx, dy = pl:getX() - v:getX(), pl:getY() - v:getY()
         local dist = math.sqrt(dx * dx + dy * dy) + math.abs(pl:getZ() - v:getZ()) * 3
-        local gain = math.max(0, 1 - dist / math.max(1, P.range * OUTSIDE_FAR))
+        local gain = MN.outsideGain(P.range, dist)
         local open = openness(v)
-        knoxMusicParkedVolume(P.base * gain ^ OUTSIDE_CURVE * (0.55 + 0.45 * open) * OUTSIDE_VOL)
+        knoxMusicParkedVolume(P.base * MN.outsideVolume(gain, open))
         knoxMusicParkedMuffle(1 - gain, open)
     end
     -- zombies hear it as they hear the set
@@ -515,8 +521,9 @@ local function tick()
     if not pl or pl:isDead() then R.leave(true) return end
     -- back in that car on any seat (the dashboard, and R.enter with it, is the
     -- driver's only - the author, 2026-10-21: a passenger kept the outside sound)
-    if R.outside and pl:getVehicle() == v then R.backInside() end
-    if pl:getVehicle() ~= v then
+    local seated = pl:getVehicle() == v
+    if R.outside and seated then R.backInside() end
+    if not seated then
         if R.outside then
             -- (the music stopped, the set off: off for good; in another car it goes
             -- on - as its passenger, from here; at its wheel, as the parked one: R.enter)
@@ -531,7 +538,7 @@ local function tick()
             local open = R.open or 0
             -- a shut car is quieter too: through glass and steel; and from outside a
             -- little quieter in all (the author, 2026-10-21: "just a bit quieter")
-            local vol = gain ^ OUTSIDE_CURVE * (0.55 + 0.45 * open) * OUTSIDE_VOL
+            local vol = MN.outsideVolume(gain, open)
             if math.abs(vol - (MM.carFar or 1)) > 0.01 or open ~= R.openSaid then
                 MM.carFar = vol
                 R.openSaid = open
@@ -554,14 +561,16 @@ local function tick()
     -- own music chosen and able to play: the set's broadcast down under it - from
     -- the moment it is chosen, a track playing or not (the author, 2026-10-21: the
     -- stations went on after switching to own music)
-    local mine = MM.theme() == "mine" and MM.carAllowed()
-    R.setMuted(mine)
+    -- Author, 2026-12-30. Share this tick's part lookup across power,
+    -- broadcast and game noise. Don't retain a part between ticks.
+    local p = part()
+    local d = dataOf(p)
+    mute(p, d, MM.theme() == "mine" and allowed(d), false)
     -- zombies hear it as they hear the set: its range at this volume
     if R.musicPlaying() then
         local t = nowMs()
         if t >= (R.noiseAt or 0) then
             R.noiseAt = t + NOISE_MS
-            local d = data()
             local vol = MM.vol()
             if d and vol > 0 and addSound then
                 local radius = 5 + math.floor(d:getBaseVolumeRange() * vol)
@@ -573,6 +582,7 @@ end
 
 local tickEvent = Events.OnTickEvenPaused or Events.OnTick
 tickEvent.Add(tick)
+T.offInGame(tickEvent, tick, "dashboard")
 
 -- (Lua loaded anew - a game left for the menu, another started: a parked car's
 -- track the old Lua left in the Java part has no car any more)

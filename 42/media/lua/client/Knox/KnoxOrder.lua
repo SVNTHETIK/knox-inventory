@@ -24,6 +24,7 @@
 
 require "Knox/KnoxTheme"
 require "Knox/KnoxGrid"
+if not KnoxSort then require "Knox/KnoxSort" end
 
 KnoxOrder = KnoxOrder or {}
 local O = KnoxOrder
@@ -117,14 +118,39 @@ end
 
 O.stamp = 0   -- bumped when a layout is saved or forgotten (the headers' eyes look again)
 
+-- A ground bag's window can also be the selected surroundings grid.
+-- Refresh both, but play the normal sound only for the confirmed writer.
+function O.floorChanged(container, saved)
+    O.stamp = O.stamp + 1
+    local live = KnoxGrid.liveGrids[container]
+    if live then live:markDirty() end
+    local host = KnoxScreen and KnoxScreen.instance
+    local loot = host and host.loot and host.loot.view
+    if loot and loot ~= live and loot.container == container then loot:markDirty() end
+    local w = KnoxContainerWindow and KnoxContainerWindow.isOpen(container:getContainingItem())
+    if w and w.view and w.view ~= live and w.view.container == container then w.view:markDirty() end
+    if saved then getSoundManager():playUISound("UIActivateButton") end
+end
+
 local function setLayout(container, tpl)
     local holder, sub = O.holder(container)
     if not holder or not holder.getModData then return false end
-    O.stamp = O.stamp + 1
     if netPockets(holder) then
-        KnoxNet.setPocketsLayout(tpl)
+        if not KnoxNet.setPocketsLayout(tpl) then return false end
+        O.stamp = O.stamp + 1
         return true
     end
+    if KnoxNet and KnoxNet.mp() then
+        if instanceof(holder, "InventoryContainer") and holder.getWorldItem then
+            local c = holder:getContainer()
+            if holder:getWorldItem() or not c or c:getType() == "floor" then
+                if not KnoxNet.floorLayout(container, false, tpl) then return false end
+                return nil -- wait for confirmation before replacing the template
+            end
+        end
+        if not KnoxNet.canSendLayout(tpl) then return false end
+    end
+    O.stamp = O.stamp + 1
     local md = holder:getModData()
     if type(md.knoxT) ~= "table" then md.knoxT = {} end
     md.knoxT[sub] = tpl
@@ -144,15 +170,18 @@ function O.saveLayout(view)
     local L = view.layout
     local list = {}
     for _, e in ipairs(L.placed) do
-        if not e.ghost and not e.reserved and not e.overflow and not (KnoxSearch and KnoxSearch.isHidden(e.item)) then
+        if not e.ghost and not e.reserved and not e.overflow and not (KnoxSearch and KnoxSearch.isHidden(e.item, e)) then
             local tex = e.item:getTex()
             table.insert(list, {t = e.item:getFullType(), x = e.x, y = e.y, r = e.r or 0, w = e.w, h = e.h,
                                 tex = tex and tex:getName() or nil, c = T.categoryOf(e.item)})
         end
     end
-    if setLayout(L.container, {cols = L.cols, e = list}) then
+    local saved = setLayout(L.container, {cols = L.cols, e = list})
+    if saved then
         getSoundManager():playUISound("UIActivateButton")
         view:markDirty()
+    elseif saved == false and KnoxNet and KnoxNet.mp() and HaloTextHelper then
+        HaloTextHelper.addBadText(view:player(), getText("IGUI_Knox_Order_LayoutFailed"))
     end
 end
 
@@ -530,7 +559,7 @@ end
 local function sortTiles(tiles, less)
     for i = 2, #tiles do
         if less(tiles[i], tiles[i - 1]) then
-            table.sort(tiles, less)
+            KnoxSort(tiles, less)
             return
         end
     end
@@ -622,7 +651,7 @@ local function pack(fresh, tiles, rule, tpl, how, order)
         -- (no bat: the axe lies where the bat was put); 1c. the other things
         -- of a category the layout has go as near its places as there is room
         local catAvoid = avoidOf(fresh, tpl, true)
-        table.sort(left, function(a, b) return a.w * a.h > b.w * b.h end)   -- (big ones first: fewer holes)
+        KnoxSort(left, function(a, b) return a.w * a.h > b.w * b.h end)   -- (big ones first: fewer holes)
         local i = 1
         while i <= #left do
             local e = left[i]
@@ -660,7 +689,7 @@ local function pack(fresh, tiles, rule, tpl, how, order)
     end
     -- Weight comparisons use a tolerance. Two neighbouring pairs may tie
     -- even when the first and last do not (audit, 2026-12-13).
-    if mixedWeights then table.sort(left, compare(rule))
+    if mixedWeights then KnoxSort(left, compare(rule))
     else sortTiles(left, compare(rule)) end
     local failed = {}
     local tops = {}   -- category rank -> its first row so far
@@ -730,7 +759,7 @@ local function sortedLayout(L, rule, preview, order)
     local tiles = {}
     for _, e in ipairs(L.placed) do
         -- (nor while its search waits: things not found yet would be packed too)
-        if not preview and KnoxSearch and KnoxSearch.isHidden(e.item) then return end
+        if not preview and KnoxSearch and KnoxSearch.isHidden(e.item, e) then return end
         if not e.ghost and not e.reserved and not KnoxActions.isLocked(e) then table.insert(tiles, e) end
     end
     local function fixed()
@@ -795,7 +824,7 @@ function O.compact(view)
     if not (L and L.free) then return end
     local tiles = {}
     for _, e in ipairs(L.placed) do
-        if KnoxSearch and KnoxSearch.isHidden(e.item) then return end
+        if KnoxSearch and KnoxSearch.isHidden(e.item, e) then return end
         if not e.ghost and not e.reserved and not e.overflow and not KnoxActions.isLocked(e) then table.insert(tiles, e) end
     end
     sortTiles(tiles, function(a, b)

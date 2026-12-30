@@ -332,11 +332,11 @@ local function along(d, i)
     return road.px[i] + (road.px[j] - road.px[i]) * f, road.py[i] + (road.py[j] - road.py[i]) * f, i
 end
 
---- The night road's clock: the walker, the embers, the route's dashes for this frame.
+--- The night road's clock and sparks. Keep even the order of the game's random draws.
 local function stepRoad(w, h, s)
     if road.w ~= w or road.h ~= h then buildRoute(w, h) end
     local now = getTimestampMs()
-    local dt = math.min(0.05, (now - (road.ms or now)) / 1000)
+    local dt = math.max(0, math.min(0.05, (now - (road.ms or now)) / 1000))
     road.ms = now
     road.t = now / 1000
     road.walk = T.mod(road.walk + dt * 70 * s, road.total + 400 * s)
@@ -354,6 +354,13 @@ local function stepRoad(w, h, s)
         e.x = e.x + (math.sin(t * 0.7 + e.ph) * 8 + 6) * s * dt
         if e.life >= e.max or e.y < -10 then newEmber(e, false, w, h) end
     end
+    road.frame = (road.frame or 0) + 1
+end
+
+--- Older jars: draw the exact same route here. Only prepare it once per frame.
+local function prepareRoad(s)
+    if road.ready == road.frame then return end
+    local t = road.t
     -- the dashes (6 on, 8 off, creeping on): kept as numbers, x1 y1 x2 y2 by four. (along()
     -- inlined: one walk down the route a frame - it was 1.5 ms of the menu's frame, the author's
     -- "fps dropped in the menu" 2026-10-25; the same points as before)
@@ -388,18 +395,20 @@ local function stepRoad(w, h, s)
         d = d + period
     end
     road.dashN = n
-    road.frame = (road.frame or 0) + 1
+    road.ready = road.frame
     -- (the walker's point: once a frame, not once a fade strip)
     road.wx, road.wy = along(math.min(road.walk, road.total), 1)
 end
 
 -- What drawRoad looks up once per call, not once per bar: the bar picture, the panel's
 -- screen corner (2026-10-25, the menu's fps).
-local barT, barJo, barAx, barAy = nil, nil, 0, 0
+-- 30 Dec, author's audit. The Java UI object owns the whole reader.
+-- Pass it down the draw stack, even a failed draw must let it go.
+local barT, barAx, barAy = nil, 0, 0
 local texW, texH = {}, {}
 
 --- bar() with those (drawRoad sets them).
-local function roadBar(x0, y0, x1, y1, th, c, a)
+local function roadBar(barJo, x0, y0, x1, y1, th, c, a)
     local dx, dy = x1 - x0, y1 - y0
     local l = math.sqrt(dx * dx + dy * dy)
     if not barT or l < 0.01 or a <= 0.003 then return end
@@ -414,7 +423,7 @@ end
 --- ui:drawTextureScaled(t, X, Y, W, H, a, r, g, b), only its part in xa..xb, ya..yb: the same
 --- pixels (the same whole-pixel rect and the same mapping onto the picture), for a fade strip
 --- 3 px high - not a picture the size of the panel drawn under a stencil 40 times a frame.
-local function slice(t, X, Y, W, H, a, r, g, b, xa, xb, ya, yb)
+local function slice(barJo, t, X, Y, W, H, a, r, g, b, xa, xb, ya, yb)
     local x0, y0 = math.floor(barAx + X) - barAx, math.floor(barAy + Y) - barAy
     local w0, h0 = math.floor(W), math.floor(H)
     if w0 <= 0 or h0 <= 0 then return end
@@ -434,6 +443,7 @@ end
 -- The road's pictures as the whole road drew them this frame, by nine: the picture, its
 -- rect, alpha, colour - the fade strips cut their parts from these.
 local pics, picN = {}, 0
+road.pics = pics
 
 --- A picture of the whole road: drawn, and kept for the strips.
 local function roadTex(ui, t, X, Y, W, H, a, r, g, b)
@@ -497,21 +507,21 @@ local function buildIdx(h, s, th, q, tail, head)
     end
 end
 
-local function roadDash(i, x, y, th, am, all, ya, yb)
+local function roadDash(barJo, i, x, y, th, am, all, ya, yb)
     local dash = road.dash
     local y1, y2 = y + dash[i + 1], y + dash[i + 3]
     if all or ((y1 >= ya - th or y2 >= ya - th) and (y1 <= yb + th or y2 <= yb + th)) then
-        roadBar(x + dash[i], y1, x + dash[i + 2], y2, th, SAND, 0.24 * am)
+        roadBar(barJo, x + dash[i], y1, x + dash[i + 2], y2, th, SAND, 0.24 * am)
     end
 end
 
-local function roadTrail(i, x, y, th, am, all, ya, yb, tail, head)
+local function roadTrail(barJo, i, x, y, th, am, all, ya, yb, tail, head)
     local px, py, len = road.px, road.py, road.len
     if len[i] >= tail and len[i - 1] <= head then
         local y1, y2 = y + py[i - 1], y + py[i]
         if all or ((y1 >= ya - th or y2 >= ya - th) and (y1 <= yb + th or y2 <= yb + th)) then
             local a = (len[i] - tail) / (head - tail + 1)
-            roadBar(x + px[i - 1], y1, x + px[i], y2, th, GOLD, 0.85 * a * a * am)
+            roadBar(barJo, x + px[i - 1], y1, x + px[i], y2, th, GOLD, 0.85 * a * a * am)
         end
     end
 end
@@ -560,17 +570,12 @@ local function drawRoad(ui, x, y, w, h, s, ya, yb, am)
     local t = road.t or 0
     local all = ya == nil
     ya, yb = ya or y, yb or (y + h)
-    barT, barJo = tex("bar"), ui.javaObject
+    local barJo = ui.javaObject
+    barT = tex("bar")
     barAx, barAy = ui:getAbsoluteX(), ui:getAbsoluteY()
     local xa, xb = x, x + w
     -- 1. the map, drifting (two layers: parallax)
-    if not all then
-        -- (a fade strip: its parts of the pictures the whole road drew this frame)
-        for k = 1, picN, 9 do
-            slice(pics[k], pics[k + 1], pics[k + 2], pics[k + 3], pics[k + 4], pics[k + 5] * am,
-                pics[k + 6], pics[k + 7], pics[k + 8], xa, xb, ya, yb)
-        end
-    else
+    if all then
         picN = 0
         local topo = pinnedTex("topo")
         if topo then
@@ -597,6 +602,19 @@ local function drawRoad(ui, x, y, w, h, s, ya, yb, am)
             local wr = h * 0.94
             roadTex(ui, glow, x + w / 2 - wr, y + h * 1.12 - wr, wr * 2, wr * 2, 0.30 * fl, EMBER.r, EMBER.g, EMBER.b)
         end
+        road.picN = picN
+    end
+    -- 30 Dec, author's audit. The dashes and repeated three-pixel fade strips
+    -- were the expensive part. The map, its textures and all timing stay here.
+    if knoxNewsRoad and not ui.isCollapsed and knoxNewsRoad(barJo, road, barT, x, y, w, h, s,
+            barAx, barAy, all, ya, yb, am) then return end
+    prepareRoad(s)
+    if not all then
+        -- (a fade strip: its parts of the pictures the whole road drew this frame)
+        for k = 1, picN, 9 do
+            slice(barJo, pics[k], pics[k + 1], pics[k + 2], pics[k + 3], pics[k + 4], pics[k + 5] * am,
+                pics[k + 6], pics[k + 7], pics[k + 8], xa, xb, ya, yb)
+        end
     end
     -- 3. the route: dashed, faint; behind the walker a glowing trail
     local th = math.max(2, math.floor(2 * s + 0.5))
@@ -604,8 +622,8 @@ local function drawRoad(ui, x, y, w, h, s, ya, yb, am)
     local head, tail = math.min(walk, total), math.max(0, math.min(walk, total) - 260 * s)
     local q = math.floor(5 * s + 0.5)
     if all then
-        for i = 1, road.dashN, 4 do roadDash(i, x, y, th, am, true, ya, yb) end
-        for i = 2, #road.px do roadTrail(i, x, y, th, am, true, ya, yb, tail, head) end
+        for i = 1, road.dashN, 4 do roadDash(barJo, i, x, y, th, am, true, ya, yb) end
+        for i = 2, #road.px do roadTrail(barJo, i, x, y, th, am, true, ya, yb, tail, head) end
         for _, si in ipairs(road.stopAt) do roadStop(ui, si, x, y, s, q, am, true, ya, yb) end
     else
         if idx.frame ~= road.frame or idx.h ~= h then buildIdx(h, s, th, q, tail, head) end
@@ -617,7 +635,7 @@ local function drawRoad(ui, x, y, w, h, s, ya, yb, am)
                 local i = l[k]
                 if stampD[i] ~= stripId then
                     stampD[i] = stripId
-                    roadDash(i, x, y, th, am, false, ya, yb)
+                    roadDash(barJo, i, x, y, th, am, false, ya, yb)
                 end
             end
         end
@@ -627,7 +645,7 @@ local function drawRoad(ui, x, y, w, h, s, ya, yb, am)
                 local i = l[k]
                 if stampT[i] ~= stripId then
                     stampT[i] = stripId
-                    roadTrail(i, x, y, th, am, false, ya, yb, tail, head)
+                    roadTrail(barJo, i, x, y, th, am, false, ya, yb, tail, head)
                 end
             end
         end

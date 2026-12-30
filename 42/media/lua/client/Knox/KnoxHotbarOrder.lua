@@ -9,6 +9,7 @@
 -- with belts and holsters, a kind not named goes after the named ones.
 
 require "Knox/KnoxTheme"
+if not KnoxSort then require "Knox/KnoxSort" end
 
 KnoxHotbarOrder = KnoxHotbarOrder or {}
 local O = KnoxHotbarOrder
@@ -29,28 +30,36 @@ end
 
 --- The hotbar's slot indexes in the order they are shown.
 function O.order(hb)
-    local slots = hb and hb.availableSlot or {}
+    if not hb or not hb.availableSlot then return {} end
+    local slots = hb.availableSlot
     local n = #slots
-    local sig = n .. "|" .. tostring(T.settings["hotbar.order"])
-    for i = 1, n do sig = sig .. "|" .. tostring(slots[i] and slots[i].slotType) end
-    if hb.knoxOrderSig == sig and hb.knoxOrder then return hb.knoxOrder end
+    -- Compare slot kinds directly: clothes can replace a slot in place.
+    -- No concatenated signature on every key / hover (audit, 2026-12-30).
+    local kinds, order, setting = hb.knoxKinds, hb.knoxOrder, T.settings["hotbar.order"]
+    if kinds and order and #order == n and hb.knoxOrderSetting == setting then
+        local same = true
+        for i = 1, n do
+            if slots[i].slotType ~= kinds[i] then same = false break end
+        end
+        if same then return order end
+    end
     local _, rank = saved()
-    local idx = {}
-    for i = 1, n do table.insert(idx, i) end
-    table.sort(idx, function(a, b)
-        local ra, rb = rank[slots[a].slotType] or (1000 + a), rank[slots[b].slotType] or (1000 + b)
-        return ra < rb
+    local idx, positions = {}, {}
+    kinds = {}
+    for i = 1, n do idx[i], kinds[i] = i, slots[i].slotType end
+    KnoxSort(idx, function(a, b)
+        local ra, rb = rank[kinds[a]] or (1000 + a), rank[kinds[b]] or (1000 + b)
+        return ra < rb or (ra == rb and a < b)
     end)
-    hb.knoxOrder, hb.knoxOrderSig = idx, sig
+    for pos = 1, n do positions[idx[pos]] = pos end
+    hb.knoxOrder, hb.knoxKinds, hb.knoxOrderSetting, hb.knoxPositions = idx, kinds, setting, positions
     return idx
 end
 
 --- Where slot `index` is shown (1 = leftmost).
 function O.positionOf(hb, index)
-    for pos, i in ipairs(O.order(hb)) do
-        if i == index then return pos end
-    end
-    return index
+    O.order(hb)
+    return hb and hb.availableSlot and hb.knoxPositions and hb.knoxPositions[index] or index
 end
 
 --- The slot shown at `pos`.
@@ -60,6 +69,7 @@ end
 
 --- Move slot `index` to be shown at `pos` (the others shift).
 function O.move(hb, index, pos)
+    if not hb or not hb.availableSlot or not hb.availableSlot[index] then return false end
     local order = O.order(hb)
     local kinds = {}
     for _, i in ipairs(order) do
@@ -78,6 +88,7 @@ function O.move(hb, index, pos)
     T.saveSettings()
     hb.knoxOrder = nil
     O.stamp = O.stamp + 1
+    return true
 end
 
 --- Put the order back as the game has it.

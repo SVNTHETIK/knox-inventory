@@ -83,7 +83,6 @@ function Demo:makeGenerator()
         getTotalPowerUsing = function() return use end,
         getItemsPowered = function() return items end,
         getModData = function() return md end,
-        transmitModData = function() end,
         getObjectIndex = function() return 0 end,
         getSquare = function() return sq end,
         getX = function() return 0 end,
@@ -96,6 +95,8 @@ function Demo:makeCharacter()
     local fc = {contains = function() return true end, getAmount = function() return can.amount end,
         adjustAmount = function(_, v) can.amount = math.max(0, v) end}
     can.getFluidContainer = function() return fc end
+    can.getIsCraftingConsumed = function() return false end
+    can.isHidden = can.getIsCraftingConsumed
     can.getID = function() return 1 end
     can.syncItemFields = function() end
     can.getStaticModel = function() return nil end

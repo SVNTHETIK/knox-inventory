@@ -8,6 +8,11 @@
 require "Hotbar/ISHotbar"
 require "TimedActions/ISGrabCorpseAction"
 require "TimedActions/ISGrabCorpseItem"
+require "Knox/KnoxTheme"
+
+-- A disabled bar must leave the game's keys and grab actions untouched,
+-- including when the client has no Java module (audit, 2026-12-30).
+if not KnoxTheme.on("hotbar") then return end
 
 KnoxHotbarSwap = KnoxHotbarSwap or {}
 local S = KnoxHotbarSwap
@@ -66,7 +71,7 @@ local function emptyHands(chr, held)
     chr:setSecondaryHandItem(nil)
     if sendEquip then sendEquip(chr) end
     -- (its bag, if it has one to go back to: at once too - the author 2026-11-14)
-    if KnoxHome and KnoxHome.fast then KnoxHome.fast[held] = true end
+    if KnoxHome and KnoxHome.fast and KnoxTheme.on("inventory") and KnoxTheme.switch("home") then KnoxHome.fast[held] = true end
     triggerEvent("OnClothingUpdated", chr)
     ISInventoryPage.renderDirty = true
 end
@@ -77,7 +82,9 @@ end
 --- (ISAttachItemHotbar:perform), with no animation.
 local function hangNow(hb, w)
     local chr, item, index = w.chr, w.item, w.index
-    if item:getAttachedSlot() == index then return end
+    local slot = hb.availableSlot and hb.availableSlot[index]
+    if hb.chr ~= chr or chr:isDead() or not slot or not slot.def or slot.def.type ~= w.def.type then return end
+    if item:getAttachedSlot() >= 0 or not hb:canBeAttached(slot, item) then return end
     if item:getContainer() ~= chr:getInventory() then return end
     if chr:getPrimaryHandItem() == item or chr:getSecondaryHandItem() == item then return end
     local was = hb.attachedItems[index]
@@ -89,7 +96,7 @@ local function hangNow(hb, w)
         was:setAttachedSlotType(nil)
         was:setAttachedToModel(nil)
     end
-    hb:attachItem(item, w.name, index, w.def, false)
+    hb:attachItem(item, w.name, index, slot.def, false)
     if syncItemFields then syncItemFields(chr, item) end
     ISInventoryPage.renderDirty = true
 end
@@ -114,6 +121,16 @@ watchTick = function()
         end
     end
     if #S.watch == 0 then Events.OnTick.Remove(watchTick) end
+end
+
+function S.releasePlayer(player)
+    if S.memo and S.memo.chr == player then S.memo = nil end
+    for i = #S.watch, 1, -1 do
+        if S.watch[i].chr == player then
+            table.remove(S.watch, i)
+            if #S.watch == 0 then Events.OnTick.Remove(watchTick) end
+        end
+    end
 end
 
 --- The game's hanging, queued and watched: called off - by the aim, a run - hung at once.

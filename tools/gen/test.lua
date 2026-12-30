@@ -193,7 +193,9 @@ do
     cans = {}
     click(w, 582, 115)
     ok("no can", w.pour == nil)
-    cans = {makeCan("Water", 4, 1), makeCan("Petrol", 2, 2), makeCan("Petrol", 5, 3)}
+    cans = {makeCan("Water", 4, 1), makeCan("Petrol", 2, 2), makeCan("Petrol", 5, 3),
+        makeCan("Petrol", 9, 4), makeCan("Petrol", 8, 5)}
+    cans[4].hidden, cans[5].consumed = true, true
     g.fuel = 6.2
     sounds = {}
     click(w, 582, 115)
@@ -212,6 +214,19 @@ do
     local far = makeCan("Petrol", 5, 9)
     w:refuel(far)
     ok("a can not carried", w.pour == nil)
+    local drag, cancelled, checked = KnoxDrag
+    cans = {far}
+    KnoxDrag = {entity={item=far}, isActive=function() return true end,
+        canEquip=function(actor) checked = actor == w.player return false end,
+        cancel=function() cancelled = true end}
+    w:onMouseUp(582 * w.s, 115 * w.s)
+    ok("stale can drop", checked and cancelled and not w.pour)
+    KnoxDrag.canEquip = function() return true end
+    cancelled = false
+    w:onMouseUp(582 * w.s, 115 * w.s)
+    ok("available can drop", cancelled and w.pour and w.pour.id == 9)
+    w:stopPour()
+    KnoxDrag = drag
     -- Esc closes
     w:onKeyRelease(Keyboard.KEY_ESCAPE)
     ok("Esc closes", W.instance == nil and not w.inManager)
@@ -367,6 +382,207 @@ do
     queue = {}
     onLeftClick({class = "IsoObject"}, 0, 0)
     ok("left click elsewhere: nothing", #queue == 0)
+end
+
+-- Author, 2026-12-30. Delay and reorder command results. The window,
+-- selected can and permissions can all change during one round trip.
+do
+    local g = genState()
+    local w, gen = newWindow(g)
+    local sent, reply, calls = nil, nil, 0
+    function getCell() return {getGridSquare = function(_, x, y, z)
+        if x == 10 and y == 10 and z == 0 then return gen:getSquare() end
+    end} end
+    function sendClientCommand(p, m, c, a)
+        calls = calls + 1
+        sent = {player=p, module=m, command=c, args=a}
+    end
+    function sendServerCommand(p, m, c, a)
+        if p == player and m == G.MODULE and c == "result" then reply = a end
+    end
+    local function serve()
+        netClient, netServer, reply = false, true, nil
+        G.onClientCommand(sent.module, sent.command, sent.player, sent.args)
+        netClient, netServer = true, false
+        return reply
+    end
+    local function receive(a) G.onServerCommand(G.MODULE, "result", a) end
+    netClient = true
+    w:toggleSwitch()
+    ok("MP: switch awaiting server, no local broadcast", w:switchOn() and not gen:getModData().knoxSwitch and not g.synced)
+    receive(serve())
+    ok("MP: server set the switch", w:switchOn() and not w.switchRequest and g.synced == 1)
+    w:jerk(10)
+    ok("MP: command alone does not start it", not g.on and sent.command == "start")
+    receive(serve())
+    ok("MP: server started it", g.on and reply.ok)
+    g.items = {"Lights (0.008 L/h)", "Stove (0.09 L/h)"}
+    w:pollItems(clock+2000)
+    local powered = w.items
+    w:pollItems(clock+3000)
+    ok("unchanged appliances retained", w.items == powered and #w.items == 2)
+    g.items[2] = "Fridge (0.08 L/h)"
+    w:pollItems(clock+4000)
+    ok("same count but new appliance", w.items ~= powered and w.items[2].icon == "icon_fridge")
+    g.items[2] = nil
+    w:pollItems(clock+5000)
+    ok("disconnected appliance removed", #w.items == 1)
+    w:toggleSwitch()
+    receive(serve())
+    ok("MP: server stopped and stored the load", not g.on and not w:switchOn()
+        and gen:getModData().knoxPowered == g.items[1] and gen:getModData().knoxLoad == g.use and g.synced == 2)
+    w:toggleHouse()
+    sent.args.plug = "false"
+    ok("MP: malformed plug ignored", not serve().ok and g.conn)
+    receive(reply)
+    ok("MP: denied plug follows the real house lever", w:connected() and not w.plugRequest)
+    w:toggleHouse()
+    local unplug = sent
+    w:toggleHouse()
+    local reconnect = sent
+    ok("MP: second press reverses the requested connection", not unplug.args.plug and reconnect.args.plug)
+    sent = unplug
+    receive(serve())
+    ok("MP: older unplug result leaves later intention intact", not g.conn and w:connected())
+    sent = reconnect
+    receive(serve())
+    ok("MP: connection confirmed", g.conn and w:connected() and not w.plugRequest)
+    w:toggleHouse()
+    local earlier = sent
+    w:toggleHouse()
+    local later = sent
+    ok("MP: reversed plug waits for predecessor", serve() == nil and g.conn)
+    sent = earlier
+    receive(serve())
+    ok("MP: reversed plugs both applied", g.conn and not w.plugRequest)
+    sent = later
+    ok("MP: duplicate plug ignored", serve() == nil and g.conn)
+    w:toggleSwitch()
+    earlier = sent
+    w:jerk(10)
+    ok("MP: pull before switch waits", serve() == nil and not g.on)
+    sent = earlier
+    receive(serve())
+    ok("MP: pull follows switch in order", g.on and w:switchOn())
+    w:toggleSwitch()
+    earlier = sent
+    w:toggleSwitch()
+    ok("MP: reversed switch waits", serve() == nil)
+    sent = earlier
+    receive(serve())
+    ok("MP: OFF then RUN stops the engine despite reversed delivery", not g.on and w:switchOn())
+    w:toggleSwitch()
+    receive(serve())
+    ok("MP: switch reset", not w:switchOn())
+    w:toggleSwitch()
+    receive({request=w.switchRequest, cmd="switch", ok=true})
+    ok("MP: switch ack can precede mod data", w:switchOn() and not gen:getModData().knoxSwitch)
+    clock = clock + 2501
+    ok("MP: no state packet reverts to the real switch", not w:switchOn())
+    w:toggleHouse()
+    clock = clock + 2501
+    ok("MP: lost lever ack returns to replica without retry", w:connected() and not w.plugRequest)
+    cans = {makeCan("Petrol", 0.1, 21), makeCan("Petrol", 5, 22)}
+    w:refuel(cans[1])
+    w:stepPour(clock)
+    local old = serve()
+    ok("MP: emptied the first can", old.ok and old.left == 0 and cans[1].amount == 0)
+    w:stopPour()
+    w:refuel(cans[2])
+    receive(old)
+    ok("MP: delayed end of can does not stop another one", w.pour and w.pour.id == 22)
+    w:stepPour(clock)
+    sent.args.amount = 99
+    receive(serve())
+    ok("MP: server chooses the portion", reply.ok and math.abs(cans[2].amount - 4.7) < 0.001)
+    local fuel = g.fuel
+    wall = true
+    ok("MP: wall", not serve().ok)
+    wall, privateHouse = nil, true
+    ok("MP: private building", not serve().ok)
+    privateHouse, sleeping = nil, true
+    ok("MP: asleep", not serve().ok)
+    sleeping, dead = nil, true
+    ok("MP: dead", not serve().ok)
+    dead, floorZ = nil, 1
+    ok("MP: different level", not serve().ok)
+    floorZ, sent.args.x = nil, 20
+    ok("MP: too far", not serve().ok)
+    sent.args.x = 0/0
+    ok("MP: invalid coordinate", serve() == nil)
+    sent.args.x, sent.args.index = 10, 4
+    ok("MP: another object", not serve().ok)
+    sent.args.index, cans[2].consumed = 3, true
+    ok("MP: consumed by crafting", not serve().ok)
+    cans[2].consumed, cans[2].hidden = false, true
+    ok("MP: hidden petrol", not serve().ok)
+    cans[2].hidden = nil
+    cans[2].consumed, sent.args.id = nil, 77
+    ok("MP: can no longer carried", not serve().ok)
+    sent.args.id, g.gone = 22, true
+    receive(serve())
+    ok("MP: missing generator stops pouring", not w.pour and not reply.ok and g.fuel == fuel)
+    g.gone = false
+    w:refuel(cans[2])
+    w:stepPour(clock)
+    local count = calls
+    w:stepPour(clock + 2501)
+    ok("MP: lost replies stop pouring and its sound", not w.pour and calls == count and not w.pourSound)
+    for _,ms in ipairs({2499, 2500, 2600, 3400, 5800, 9000}) do
+        g.on, w.switchRequest, gen:getModData().knoxSwitch = false, nil, true
+        clock = clock + 10000
+        w:jerk(10)
+        local start = sent
+        w:toggleSwitch()
+        ok("MP: pull then stop " .. ms, start.command == "start" and sent.command == "switch" and sent.args.on == false)
+        ok("MP: wait for earlier pull " .. ms, serve() == nil and not g.on)
+        clock = clock + ms
+        sent = start
+        serve()
+        ok("MP: a late pull cannot override OFF " .. ms, not g.on and not gen:getModData().knoxSwitch)
+        clock = clock + 9000
+        ok("MP: a duplicate cannot start the engine " .. ms, serve() == nil and not g.on)
+    end
+    local previous = w.request
+    w:close()
+    w, gen = newWindow(genState())
+    receive({request=previous,cmd="start",ok=false,why="fail"})
+    ok("MP: no failure sound on another window", not gen.g.failed)
+    floorZ = 1
+    frame(w)
+    ok("changed floor closes the window", W.instance == nil)
+    floorZ = nil
+    local before = calls
+    local demo = W.makeDemo(false, false)
+    demo:toggleSwitch()
+    demo:jerk(10)
+    demo:refuel()
+    demo:stepPour(clock)
+    ok("MP: demo stays local", calls == before and demo.gen:isActivated() and demo.demo.can.amount < 5)
+    -- Old actions and windows can outlive their local owner (audit, 2026-12-30).
+    local previous, pad = player, JoypadState
+    local actor = setmetatable({}, {__index=player})
+    w, gen = newWindow(genState())
+    local stale = KnoxGeneratorUse:new(player, gen)
+    player = actor
+    local fresh = W.open(player, gen)
+    ok("generator changes owner", w ~= fresh and fresh.player == actor)
+    stale:perform()
+    ok("end of previous action keeps the new window", W.instance == fresh)
+    player = nil
+    fresh:send("switch", {on=true})
+    frame(fresh)
+    ok("missing actor closes generator without sending", W.instance == nil and calls == before)
+    player, JoypadState = previous, {players={[2]={}}}
+    w, gen = newWindow(genState())
+    ok("second controller leaves P1 generator alone", W.instance == w)
+    JoypadState.players[1] = {}
+    w:send("switch", {on=true})
+    frame(w)
+    ok("first controller closes generator without sending", W.instance == nil and calls == before)
+    if W.instance then W.instance:close() end
+    JoypadState = pad
+    netClient, netServer = nil, nil
 end
 
 -- 6b. the news post's live window: the same window on a pretend generator, in the reader's

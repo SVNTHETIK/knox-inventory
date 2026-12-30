@@ -23,18 +23,34 @@ require "Knox/KnoxInspectWindow"
 KnoxSelfTest = KnoxSelfTest or {}
 local ST = KnoxSelfTest
 local T = KnoxTheme
+if ST.cancel then ST.cancel() end  -- a DEV reload during a test
 
 local REPORT = "Knox_selftest.txt"
 local run = nil
 
 local function log(s)
     print("[Knox] TEST " .. s)
+    if not run.reportFailed then run.lines[#run.lines + 1] = s end
+end
+
+local function writeLines()
     local w = KnoxStorage.writer(REPORT, not run.fresh)
-    if w then
-        w:write(s .. "\r\n")
-        w:close()
+    if not w then return false end
+    local ok, written = pcall(w.write, w, table.concat(run.lines, "\r\n") .. "\r\n")
+    local closed = w:close()
+    return ok and written ~= false and closed ~= false
+end
+
+-- Keep completed steps on disk, without reopening the same report for
+-- every assertion. A failed writer must not interrupt game-state cleanup.
+local function flush()
+    if #run.lines == 0 then return end
+    local ok, saved = pcall(writeLines)
+    if not ok or not saved then
+        run.reportFailed, run.fail = true, run.fail + 1
+        print("[Knox] TEST FAIL could not save " .. REPORT)
     end
-    run.fresh = false
+    run.lines, run.fresh = {}, false
 end
 
 local function check(name, ok, detail)
@@ -67,6 +83,17 @@ end
 local function make(fullType)
     if not getScriptManager():FindItem(fullType) then return nil end
     return instanceItem(fullType)
+end
+
+local function customGrid(ft)
+    local o = KnoxFootprint.overrides[ft]
+    return o and (o.cols or o.mask or o.parts)
+end
+
+--- The active preset may deliberately replace the default stack rule.
+local function stackRule(ft)
+    local o = KnoxFootprint.overrides[ft]
+    return o and o.stack
 end
 
 -- Grid invariants: every placed tile inside the grid, cells pointing back at
@@ -167,24 +194,32 @@ steps[#steps + 1] = function(p)
         if item then
             made = made + 1
             local w, h = KnoxFootprint.get(item)
-            -- short side first, within what the rules ever give
-            if not (w >= 1 and h >= w and w <= 4 and h <= 6) then table.insert(bad, ft .. "=" .. w .. "x" .. h) end
+            local o = KnoxFootprint.overrides[ft]
+            local sizeOK = w >= 1 and h >= w and w <= 4 and h <= 6
+            if o and o.w then sizeOK = w == o.w and h == o.h end
+            if not sizeOK then table.insert(bad, ft .. "=" .. w .. "x" .. h) end
             local stack = KnoxGrid.stackLimit(item)
-            if not (stack >= 1 and stack <= 100) then table.insert(bad, ft .. " stack " .. tostring(stack)) end
+            local max = stackRule(ft)
+            if not (stack >= 1 and (max and stack == max or not max and stack <= 100)) then
+                table.insert(bad, ft .. " stack " .. tostring(stack))
+            end
         end
     end
     info("footprints: " .. made .. " of " .. #SAMPLE .. " sample types exist")
-    check("footprints within 1..4 x 1..6, stacks 1..100", #bad == 0, table.concat(bad, ", "))
+    check("footprints and stacks within the active rules", #bad == 0, table.concat(bad, ", "))
     -- sizes that anchor the scale: a bat is four cells long, a can one, a handgun two
     for _, a in ipairs({{"Base.BaseballBat", 1, 4}, {"Base.TinnedBeans", 1, 1}, {"Base.Pistol", 1, 2}}) do
         local item = make(a[1])
         if item then
             local w, h = KnoxFootprint.get(item)
-            check("footprint " .. a[1], w == a[2] and h == a[3], w .. "x" .. h)
+            local o = KnoxFootprint.overrides[a[1]]
+            check("footprint " .. a[1], w == (o and o.w or a[2]) and h == (o and o.h or a[3]), w .. "x" .. h)
         end
     end
     local nails = make("Base.Nails")
-    if nails then check("stack: nails by the dozen", KnoxGrid.stackLimit(nails) >= 20, KnoxGrid.stackLimit(nails)) end
+    if nails and not stackRule("Base.Nails") then
+        check("stack: nails by the dozen", KnoxGrid.stackLimit(nails) >= 20, KnoxGrid.stackLimit(nails))
+    end
     -- every container type: a grid of sane size, about two cells per unit of capacity;
     -- a bag with compartments (KnoxBagShapes) as wide on screen as 8 cells at most
     local wrong, n, shaped = {}, 0, 0
@@ -204,7 +239,8 @@ steps[#steps + 1] = function(p)
                     cells = shape.cells
                     wide = KnoxBagShapes.geometry(shape, T.cell).w / T.cell
                 end
-                if c < 1 or r < 1 or wide > 8 or r > KnoxGrid.MAX_H or cells < inv:getCapacity() * 1.5 then
+                local minCells = math.min(c * KnoxGrid.MAX_H, inv:getCapacity() * KnoxGrid.bagScale(inv, p) * 1.5)
+                if c < 1 or r < 1 or r > KnoxGrid.MAX_H or (not customGrid(s:getFullName()) and (wide > 8 or cells < minCells)) then
                     table.insert(wrong, s:getFullName() .. "=" .. (shape and shape.spec or (c .. "x" .. r)))
                 end
             end
@@ -218,10 +254,12 @@ steps[#steps + 1] = function(p)
     for _, row in ipairs(list) do table.insert(parts, row[1] .. " " .. row[2]) end
     info("pockets: " .. total .. " cells (" .. table.concat(parts, ", ") .. "), grid " .. cols .. "x" .. rows
         .. (limit and (", last cell " .. limit) or ""))
-    check("pockets grid", cols == KnoxGrid.POCKETS_COLS and total >= KnoxGrid.HANDS and (limit or cols * rows) == total
+    local expected = KnoxGrid.free() and math.ceil(total / cols) * cols or total
+    check("pockets grid", cols == KnoxGrid.POCKETS_COLS and total >= 1 and (limit or cols * rows) == expected
         and total == KnoxGrid.pocketCells(p), total .. " cells in " .. cols .. "x" .. rows)
-    local PL = KnoxGrid.build(p:getInventory(), p)
-    check("pockets layout invariants", layoutProblems(PL) == nil, layoutProblems(PL))
+    -- Neither save places nor send a network update for the real inventory.
+    local problem = layoutProblems(KnoxGrid.build(p:getInventory(), p, true))
+    check("pockets layout invariants", problem == nil, problem)
 end
 
 -- a grid whose last row is not whole, and a stack past what a tile holds
@@ -233,6 +271,7 @@ steps[#steps + 1] = function(p)
     local inv = bag:getInventory()
     local first = inv:AddItem("Base.Nails")
     local limit = KnoxGrid.stackLimit(first)
+    if limit < 5 or limit > 100 then return skip("stack limit", "custom nails limit " .. limit) end
     for _ = 1, limit + 4 do inv:AddItem("Base.Nails") end
     local L = KnoxGrid.build(inv, p)
     local tiles, most = 0, 0
@@ -246,7 +285,8 @@ steps[#steps + 1] = function(p)
     -- (as one plain grid: a row cut short is what the pockets have, not a bag with
     -- compartments - their own test is the next step)
     local cut = KnoxGrid.emptyLike(L)
-    cut.shape = nil
+    cut.shape, cut.free = nil, nil
+    cut.cols, cut.rows, cut.baseRows = 4, 3, 3
     cut.limit = (cut.rows - 1) * cut.cols + 2
     local e = {item = first, items = {first}, w = 1, h = 1}
     check("cut row: a cell of it is free", cut:fits(1, cut.rows - 1, 1, 1), "refused")
@@ -267,6 +307,7 @@ end
 -- the main room fills first, a cell between them is no cell, and on screen a
 -- compartment's cell turns back into the same cell
 steps[#steps + 1] = function(p)
+    if KnoxGrid.free() or customGrid("Base.Bag_Schoolbag") then return skip("compartments", "nonstandard school bag grid") end
     local bag = make("Base.Bag_Schoolbag")
     if not bag or not bag:getInventory() then return skip("compartments", "no school bag") end
     local inv = bag:getInventory()
@@ -285,7 +326,9 @@ steps[#steps + 1] = function(p)
         local x, y = L:findFree({item = probe, items = {probe}, w = 1, h = 1})
         check("compartments: the main room first", x and L:partAt(x, y) == main, tostring(x) .. "," .. tostring(y))
     end
-    local view = KnoxGridView:new(0, 0, inv, p:getPlayerNum())
+    -- Only geometry is needed. A real window would register this test
+    -- bag in liveGrids, with no owner to release it.
+    local view = setmetatable({layout = L}, {__index = KnoxGridView})
     local bad = 0
     for _, part in ipairs(shape.parts) do
         for yy = part.ly, part.ly + part.h - 1 do
@@ -329,7 +372,7 @@ steps[#steps + 1] = function(p)
     end
     check("every item on a tile", count == shown, count .. " of " .. shown)
 
-    if #nails == 5 then
+    if #nails == 5 and KnoxGrid.stackLimit(nails[1]) >= 5 then
         local t = tileOf(L, nails[1])
         check("stack: 5 nails share a tile", t ~= nil and #t.items == 5, t and #t.items or "no tile")
         -- split 2 off, as KnoxActions.split does
@@ -347,10 +390,11 @@ steps[#steps + 1] = function(p)
         if other then check("merge refused for other type", not KnoxGrid.canMerge(b, other), "canMerge true") end
         KnoxGrid.setStackId({nails[4], nails[5]}, nil)
         local L3 = KnoxGrid.build(inv, p)
-        check("merge back: one tile of 5", tileOf(L3, nails[5]) == tileOf(L3, nails[1]) and #tileOf(L3, nails[1]).items == 5,
+        local merged = tileOf(L3, nails[1])
+        check("merge back: one tile of 5", merged and tileOf(L3, nails[5]) == merged and #merged.items == 5,
             "tiles differ")
     else
-        skip("stacks", "no Base.Nails")
+        skip("stacks", "no Base.Nails or fewer than five per tile")
     end
 
     -- saved places survive a rebuild
@@ -399,7 +443,14 @@ steps[#steps + 1] = function(p)
         local ok, why = KnoxDrag.allowedIn(third, outer:getInventory(), p)
         check("bag with things in it into a bag", ok, tostring(why))
         local w1, h1 = KnoxFootprint.get(third)
-        check("bag with things in it grows", w1 * h1 > w0 * h0, w0 .. "x" .. h0 .. " -> " .. w1 .. "x" .. h1)
+        if KnoxGrid.free() then
+            -- In free mode growth is by weight. A single nail may round
+            -- to the empty size, even in a full-size school bag.
+            local a, b = KnoxGrid.weightedBag(third:getInventory(), w0, h0)
+            check("bag grows by weight", w1 == a and h1 == b, w1 .. "x" .. h1)
+        else
+            check("bag with things in it grows", w1 * h1 > w0 * h0, w0 .. "x" .. h0 .. " -> " .. w1 .. "x" .. h1)
+        end
         local total = KnoxGrid.totalCells(third:getInventory(), nil)
         local fw, fh = KnoxGrid.steppedBag(third:getInventory(), w0, h0, total, total)
         check("full bag takes about its cells", fw * fh >= total and fw * fh <= total * 1.5, fw .. "x" .. fh .. " of " .. total)
@@ -450,23 +501,23 @@ end
 -- Grids and stacks after the complaints' review (2026-10-19)
 steps[#steps + 1] = function(p)
     local school = make("Base.Bag_Schoolbag")
-    if school and school:getInventory() then
+    if school and school:getInventory() and not customGrid("Base.Bag_Schoolbag") then
         local cells = KnoxGrid.totalCells(school:getInventory(), p)
-        local want = school:getInventory():getCapacity() * KnoxFootprint.CELLS_PER_CAPACITY * KnoxFootprint.gridScale()
+        local want = school:getInventory():getCapacity() * KnoxFootprint.CELLS_PER_CAPACITY * KnoxGrid.bagScale(school:getInventory(), p)
         check("school bag follows the size setting", math.abs(cells - want) <= want * 0.25, cells .. " for " .. want)
     end
     for _, ft in ipairs({"Base.WheatSeed", "Base.ChickenFeather", "Base.GrassTuft"}) do
         local it = make(ft)
-        if it then
+        if it and not stackRule(ft) then
             check(ft .. " stacks", KnoxGrid.isStackable(it) and KnoxGrid.stackLimit(it) > 1,
                 tostring(KnoxGrid.isStackable(it)) .. " " .. tostring(KnoxGrid.stackLimit(it)))
         end
     end
     local apple = make("Base.Apple")
-    if apple then check("fresh food doesn't stack", not KnoxGrid.isStackable(apple), "stacks") end
+    if apple and not stackRule("Base.Apple") then check("fresh food doesn't stack", not KnoxGrid.isStackable(apple), "stacks") end
     for _, ft in ipairs({"Base.Magazine", "Base.HayTuft", "Base.TunaTin", "Base.Crackers"}) do
         local it = make(ft)
-        if it then check(ft .. " doesn't stack (taken back)", not KnoxGrid.isStackable(it), "stacks") end
+        if it and not stackRule(ft) then check(ft .. " doesn't stack (taken back)", not KnoxGrid.isStackable(it), "stacks") end
     end
     local ring = make("Base.KeyRing")
     if ring and ring:getInventory() then
@@ -479,6 +530,7 @@ steps[#steps + 1] = function(p)
 end
 
 steps[#steps + 1] = function(p)
+    if not T.on("menus") then return skip("menu sizes", "Knox menus off") end
     local m = ISContextMenu:new(0, 0, 1, 1, 1)
     m:initialise()
     m:setFontFromOption()
@@ -491,10 +543,12 @@ steps[#steps + 1] = function(p)
     check("menu: height = rows", m:getHeight() == 2 * m.itemHgt + m.padTopBottom * 2, m:getHeight())
     local item = make("Base.Hammer")
     if item then
-        KnoxContextMenu.setTarget({item}, p:getPlayerNum())
         local shown = getPlayerContextMenu(p:getPlayerNum()):isAnyVisible()
-        check("menu target only while a menu is open", KnoxContextMenu.isTarget(item) == shown, "isTarget mismatch")
-        KnoxContextMenu.target = nil
+        local old = KnoxContextMenu.target
+        KnoxContextMenu.setTarget({item}, p:getPlayerNum())
+        local ok, active = pcall(KnoxContextMenu.isTarget, item)
+        KnoxContextMenu.target = old
+        check("menu target only while a menu is open", ok and active == shown, "isTarget mismatch")
     end
 end
 
@@ -513,7 +567,8 @@ steps[#steps + 1] = function(p)
     m.parent = nil   -- (a root menu, as ISContextMenu.get makes it)
     m.knoxTarget = {list = {item}}
     local drop = m:addOption("Drop", {item}, P.onDropItems, 0)
-    local wear = m:addOption("Equip", {item}, P.OnPrimaryWeapon, 0)
+    local wear = m:addOption("Wear", {item}, P.onWearItems, 0)
+    local hand = m:addOption("Equip", {item}, P.OnPrimaryWeapon, 0)
     local mod = m:addOption("Some mod's option", nil, function() end)
     local grab = m:addOption("Grab", {item}, P.onGrabItems, 0)
     local dark = m:addOption("Read", {item}, P.onLiteratureItems, 0)
@@ -527,14 +582,14 @@ steps[#steps + 1] = function(p)
         table.insert(kinds, r.kind)
         if r.kind == "opt" then table.insert(order, m.options[r.i]) end
     end
-    -- (2026-10-18: on top the main action - a hammer's: into the hand; "Read" can't be done:
-    -- it stays in its group; "Other" folded; "Put in the container" left out)
+    -- Wear leads; equipping in either hand stays in the equipment group
+    -- (author, 2026-10-18). The disabled Read option stays in its group.
     check("menu: header on an item's menu", kinds[1] == "head", table.concat(kinds, ","))
     check("menu: the main action on top, then the groups' labels", L.grouped and kinds[2] == "opt" and kinds[3] == "label",
         table.concat(kinds, ","))
     check("menu: dangerous last, after a line", order[#order] == drop and kinds[#kinds - 1] == "sep", table.concat(kinds, ","))
-    check("menu: order (main, use, move, other)",
-        order[1] == wear and order[2] == dark and order[3] == grab and order[4] == mod, "order")
+    check("menu: order (main, use, equip, move, other)",
+        order[1] == wear and order[2] == dark and order[3] == hand and order[4] == grab and order[5] == mod, "order")
     check("menu: Other folded", L.byIndex[mod.id] and L.byIndex[mod.id].h == 0, "not folded")
     check("menu: Put in the container left out", L.byIndex[put.id] == nil, "shown")
     local dr = L.byIndex[dark.id]
@@ -567,7 +622,13 @@ steps[#steps + 1] = function(p)
     wm.knoxWorld = {square = nil, ground = 0}
     local walk = wm:addOption(getText("ContextMenu_Walk_to"), nil, function() end)
     local sink = wm:addOption("Sink")
-    local sub = ISContextMenu:getNew(wm)
+    -- getNew takes a live panel from the player's pool and adds it to
+    -- the UI manager. Keep both halves of this test detached.
+    local sub = ISContextMenu:new(0, 0, 1, 1, 1)
+    sub:initialise()
+    sub:setFontFromOption()
+    sub.parent, sub.subOptionNums = wm, 1
+    wm.getSubMenu = function(_, id) if id == 1 then return sub end end
     wm:addSubMenu(sink, sub)
     sub:addOption(getText("ContextMenu_Drink"), nil, function() end)
     sub:addOption(getText("ContextMenu_Destroy"), nil, function() end)
@@ -656,22 +717,46 @@ steps[#steps + 1] = function(p)
     -- (a car's stations in the list, back / next step through them: the menu's
     -- player in the car's context, played with a pretend set)
     if MM and MM.carStations then
-        local saved = {ctx = MM.ctx, list = MM.list, at = MM.at, st = MM.carStations, tune = MM.carTune, music = T.settings["car.music"]}
-        local tuned
-        MM.ctx = "car"
-        T.settings["car.music"] = "game"
-        MM.carStations = function() return {{freq = 88000, title = "88.0"}, {freq = 91200, title = "91.2"}, {freq = 99400, title = "99.4"}} end
-        MM.carTune = function(f) tuned = f end
-        MM.buildList()
-        MM.at = 3
-        MM.next()
-        check("dashboard: next station wraps to the first", tuned == 88000 and MM.at == 1, tostring(tuned))
-        MM.prev()
-        check("dashboard: back from the first to the last", tuned == 99400 and MM.at == 3, tostring(tuned))
-        check("dashboard: the list is the stations", #MM.list == 3 and MM.list[2].kind == "station", tostring(#MM.list))
+        local saved = {ctx = MM.ctx, list = MM.list, at = MM.at, st = MM.carStations, tune = MM.carTune, music = T.settings["car.music"],
+                       playing = MM.playing, ended = MM.ended}
+        -- MM.next stops the previous track. Never give the pretend car
+        -- the handle belonging to the player's real track (2026-12-30).
+        local ok, err = pcall(function()
+            local tuned
+            MM.ctx, MM.playing = "car", nil
+            T.settings["car.music"] = "game"
+            MM.carStations = function() return {{freq = 88000, title = "88.0"}, {freq = 91200, title = "91.2"}, {freq = 99400, title = "99.4"}} end
+            MM.carTune = function(f) tuned = f end
+            MM.buildList()
+            MM.at = 3
+            MM.next()
+            check("dashboard: next station wraps to the first", tuned == 88000 and MM.at == 1, tostring(tuned))
+            MM.prev()
+            check("dashboard: back from the first to the last", tuned == 99400 and MM.at == 3, tostring(tuned))
+            check("dashboard: the list is the stations", #MM.list == 3 and MM.list[2].kind == "station", tostring(#MM.list))
+        end)
         MM.ctx, MM.list, MM.at, MM.carStations, MM.carTune = saved.ctx, saved.list, saved.at, saved.st, saved.tune
+        MM.playing, MM.ended = saved.playing, saved.ended
         T.settings["car.music"] = saved.music
+        if not ok then error(err, 0) end
     end
+end
+
+local function withScreen(p, name, test)
+    local pn = p:getPlayerNum()
+    if not (Knox and Knox.forPlayer and Knox.forPlayer(pn)) then return skip(name, "inventory off for this player") end
+    local wasOpen = KnoxScreen.instance ~= nil
+    if not wasOpen then Knox.open(pn, nil, true) end
+    local s = KnoxScreen.instance
+    if not s then return check("screen opens", false, "no instance") end
+    if s.playerNum ~= pn then return skip(name, "another player's screen") end
+    local oldTab = s.tab
+    local ok, err = pcall(test, s)
+    if s == KnoxScreen.instance then
+        if not wasOpen then s:close()
+        elseif oldTab ~= s.tab then s:setTab(oldTab) end
+    end
+    if not ok then error(err, 0) end
 end
 
 -- The health tab (1.0, 2026-10-18): its masks, the hit map against the parts, the
@@ -828,25 +913,22 @@ steps[#steps + 1] = function(p)
     end
     -- a body part's menu: the titled header, as the world's
     if T.on("menus") and KnoxContextMenu and KnoxContextMenu.setTitle and T.javaFonts then
-        local menu = getPlayerContextMenu(p:getPlayerNum())
-        if menu then
-            KnoxContextMenu.setTitle(p:getPlayerNum(), "Forearm", "Health 80/100", "zone_arm", T.color.good)
-            menu:clear()
-            menu:addOption(getText("ContextMenu_Bandage"), nil, function() end)
-            menu:calcHeight()
-            local L = menu.knoxL
-            local r = L and L.rows[1]
-            check("health: a part's menu has its header", r and r.kind == "whead" and r.wh.kind == "title" and r.wh.title == "Forearm",
-                r and r.kind or "none")
-            menu:clear()
-            menu:setVisible(false)
-        end
+        local menu = ISContextMenu:new(0, 0, 1, 1, 1)
+        menu:initialise()
+        menu:setFontFromOption()
+        menu.parent, menu.player = nil, p:getPlayerNum()
+        local old = KnoxContextMenu.titled
+        KnoxContextMenu.setTitle(menu.player, "Forearm", "Health 80/100", "zone_arm", T.color.good)
+        menu.knoxTitled, KnoxContextMenu.titled = KnoxContextMenu.titled, old
+        menu:addOption(getText("ContextMenu_Bandage"), nil, function() end)
+        menu:calcHeight()
+        local L = menu.knoxL
+        local r = L and L.rows[1]
+        check("health: a part's menu has its header", r and r.kind == "whead" and r.wh.kind == "title" and r.wh.title == "Forearm",
+            r and r.kind or "none")
     end
     -- the tab in the screen
-    local wasOpen = KnoxScreen.instance ~= nil
-    if not wasOpen then KnoxScreen.toggle(p:getPlayerNum()) end
-    local s = KnoxScreen.instance
-    if s then
+    withScreen(p, "health screen", function(s)
         local was = s.tab
         s:setTab("Health")
         check("health: the tab opens in the screen", s.tab == "Health" and s.health ~= nil and s.health:getIsVisible()
@@ -858,15 +940,14 @@ steps[#steps + 1] = function(p)
         end
         s:setTab(was ~= "Health" and was or "Equipment")
         check("health: the tab hides again", not (s.health and s.health:getIsVisible()), "still shown")
-        if not wasOpen then s:close() end
-    end
+    end)
 end
 
 local TOOLTIP_ITEMS = {"Base.Axe", "Base.Tshirt_DefaultTEXTURE_TINT", "Base.TinnedBeans", "Base.WaterBottle",
                        "Base.Lighter", "Base.Book", "Base.Bag_Schoolbag", "Base.Nails"}
 
 steps[#steps + 1] = function(p)
-    if not (knoxTooltipBegin and T.javaFonts) then return skip("styled tooltips", "Java part or fonts missing") end
+    if not (knoxTooltipBegin and knoxTooltipEnd and T.javaFonts) then return skip("styled tooltips", "Java part or fonts missing") end
     for _, ft in ipairs(TOOLTIP_ITEMS) do
         local item = make(ft)
         if item then
@@ -876,9 +957,10 @@ steps[#steps + 1] = function(p)
             tip:setWidth(50)
             tip:setMeasureOnly(true)
             local styled = knoxTooltipBegin("body", "title", T.cell * 0.31, item:getName(p))
-            item:DoTooltip(tip)
+            local ok, err = pcall(item.DoTooltip, item, tip)
             knoxTooltipEnd()
             tip:setMeasureOnly(false)
+            if not ok then error(err, 0) end
             local w, h = tip:getWidth(), tip:getHeight()
             check("tooltip " .. ft, styled and w > 50 and h > T.fontH(T.fontText), "styled=" .. tostring(styled) .. " " .. w .. "x" .. h)
             if tip:getLineSpacing() ~= spacing then
@@ -936,11 +1018,7 @@ steps[#steps + 1] = function(p)
     info("worn items sorted into slots: " .. n)
 end
 
-steps[#steps + 1] = function(p)
-    local wasOpen = KnoxScreen.instance ~= nil
-    if not wasOpen then KnoxScreen.toggle(p:getPlayerNum()) end
-    local s = KnoxScreen.instance
-    if not s then return check("screen opens", false, "no instance") end
+local function checkScreen(s)
     local W = s:getWidth()
     check("screen fills the screen", W == getCore():getScreenWidth() and s:getHeight() == getCore():getScreenHeight(),
         W .. "x" .. s:getHeight())
@@ -958,17 +1036,16 @@ steps[#steps + 1] = function(p)
     local limit = dx or (snakeX - T.pad * 2 - T.cell * 5)
     check("tabs clear of the right-hand controls", tabsEnd < limit, tabsEnd .. " >= " .. limit)
     if T.on("health") and KnoxHealthPanel then
-        local oldTab = s.tab
         s:setTab("Health")
         check("tab switch hides columns", not s.inventory:getIsVisible(), "inventory still visible")
         s:setTab("Equipment")
         check("tab switch back", s.inventory:getIsVisible() and s.equipment:getIsVisible(), "columns hidden")
-        s:setTab(oldTab)
     else
         skip("inventory tab switch", "Knox Health is off")
     end
-    if not wasOpen then s:close() end
 end
+
+steps[#steps + 1] = function(p) withScreen(p, "screen layout", checkScreen) end
 
 -- The big check-up (2026-10-21): the Java part this Lua needs; the text sizes kept
 -- in Lua are the Java part's; a context menu keeps its layout while nothing in it
@@ -1009,35 +1086,48 @@ end
 
 -- Runner -----------------------------------------------------------------------------
 
-local function finishRun()
+local function finishRun(cancelled)
     log(string.format("DONE pass=%d fail=%d skip=%d", run.pass, run.fail, run.skip))
+    flush()
     local p = run.player
-    if p and HaloTextHelper then
-        local text = getText("IGUI_Knox_DevTestDone", run.pass, run.fail, run.skip)
-        if run.fail > 0 then HaloTextHelper.addBadText(p, text) else HaloTextHelper.addGoodText(p, text) end
-    end
-    ST.last = {pass = run.pass, fail = run.fail, skip = run.skip}
+    ST.last = {pass = run.pass, fail = run.fail, skip = run.skip, cancelled = cancelled}
     run = nil
+    if not cancelled and p and HaloTextHelper then
+        local text = getText("IGUI_Knox_DevTestDone", ST.last.pass, ST.last.fail, ST.last.skip)
+        if ST.last.fail > 0 then HaloTextHelper.addBadText(p, text) else HaloTextHelper.addGoodText(p, text) end
+    end
 end
 
 local function onTick()
-    if not run then
+    local cancelled = run and (getSpecificPlayer(run.playerNum) ~= run.player or run.player:isDead())
+    if not run or cancelled or not steps[run.i] then
         Events.OnTick.Remove(onTick)
+        if cancelled then skip("remaining tests", "player left or died") end
+        if run then finishRun(cancelled) end
         return
     end
-    local step = steps[run.i]
-    if not step then return finishRun() end
+    local ok, err = pcall(steps[run.i], run.player)
+    if not ok then check("test step " .. run.i, false, err) end
+    flush()
     run.i = run.i + 1
-    step(run.player)
+end
+
+function ST.cancel()
+    if run then
+        Events.OnTick.Remove(onTick)
+        run = nil
+    end
 end
 
 function ST.run(playerNum)
     if run then return end
     local p = getSpecificPlayer(playerNum or 0)
-    if not p then return end
+    if not p or p:isDead() then return end
     if not T.cell then T.refresh() end
-    run = {i = 1, pass = 0, fail = 0, skip = 0, player = p, fresh = true}
+    run = {i = 1, pass = 0, fail = 0, skip = 0, player = p, playerNum = playerNum or 0, fresh = true, lines = {}}
+    ST.last = nil
     log("Knox self-test, game hour " .. math.floor(getGameTime():getWorldAgeHours()))
+    flush()
     -- (on the event only while it runs: 2026-11-06)
     Events.OnTick.Remove(onTick)
     Events.OnTick.Add(onTick)

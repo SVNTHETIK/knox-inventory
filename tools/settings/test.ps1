@@ -25,7 +25,7 @@ $words = Join-Path $dir "settings-$Language.lua"
 Push-Location $game
 try {
     $files = @((Join-Path $here 'stubs.lua'), $words, (Join-Path $knox 'KnoxTheme.lua'), (Join-Path $knox 'KnoxControls.lua'), (Join-Path $knox 'KnoxOrder.lua'), (Join-Path $knox 'KnoxWindowDrag.lua'), (Join-Path $knox 'KnoxCrosshairLook.lua'), (Join-Path $knox 'KnoxFirstRunPics.lua'), (Join-Path $knox 'KnoxSettingsPics.lua'), (Join-Path $knox 'KnoxWinterPanel.lua'), (Join-Path $knox 'KnoxSettingsCards.lua'), (Join-Path $knox 'KnoxSettingsModuleArt.lua'), (Join-Path $knox 'KnoxSettingsModules.lua'), (Join-Path $knox 'KnoxThread.lua'), (Join-Path $knox 'KnoxInspectWindow.lua'), $file, (Join-Path $knox 'KnoxMenuPlace.lua'), (Join-Path $knox 'KnoxFirstRunBye.lua'), (Join-Path $knox 'KnoxFirstRun.lua'), (Join-Path $knox 'KnoxTestBench.lua'))
-    & $java -cp "$game\projectzomboid.jar" $run @files (Join-Path $here 'test.lua')
+    & $java -cp "$game\projectzomboid.jar" $run @files (Join-Path $knox 'KnoxStudio.lua') (Join-Path $here 'test.lua') "root=$($mod.Replace([char]92, [char]47))"
     if ($LASTEXITCODE) { throw 'settings tests failed' }
     $without = @($files | Where-Object { $_ -ne (Join-Path $knox 'KnoxSettingsPics.lua') })
     & $java -cp "$game\projectzomboid.jar" $run @without (Join-Path $here 'missing.lua')

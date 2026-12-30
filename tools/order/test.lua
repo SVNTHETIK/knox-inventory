@@ -253,4 +253,29 @@ do
     G.fixedSize[inv] = nil
 end
 
+do
+    local oldClient, oldHalo = isClient, HaloTextHelper
+    isClient = function() return true end
+    local warned = false
+    HaloTextHelper = {addBadText = function(player, text)
+        warned = player == naked and text == "IGUI_Knox_Order_LayoutFailed"
+    end}
+    local bag = bagOf("T.Deep", 10)
+    local view = {layout = {container = bag.inv, cols = 4, placed = {}}, player = function() return naked end}
+    function view:markDirty() self.dirty = true end
+    for i = 1, 501 do
+        view.layout.placed[i] = {item = thing("T.Pin", 1, 1, "info"), x = 1, y = i, r = 0, w = 1, h = 1}
+    end
+    O.saveLayout(view)
+    local saved = O.layoutOf(bag.inv)
+    check("MP: save a deep grid", view.dirty and not warned and #saved.e == 501 and saved.e[501].y == 501)
+    local stamp = O.stamp
+    view.dirty = false
+    view.layout.placed[2].y = 1000000
+    O.saveLayout(view)
+    check("MP: rejected layout leaves earlier one visible", warned and not view.dirty and O.stamp == stamp
+        and O.layoutOf(bag.inv) == saved and saved.e[2].y == 2)
+    isClient, HaloTextHelper = oldClient, oldHalo
+end
 print(string.format("DONE pass=%d fail=%d", pass, fail))
+if fail > 0 then error("order regressions") end

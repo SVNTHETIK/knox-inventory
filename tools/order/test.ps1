@@ -11,5 +11,5 @@ Push-Location $game
 try {
     & $java -cp "$game\projectzomboid.jar" $run (Join-Path $here 'stubs.lua') `
         (Join-Path $shared 'KnoxFootprintData.lua') (Join-Path $shared 'KnoxBagShapes.lua') (Join-Path $shared 'KnoxFootprint.lua') `
-        (Join-Path $shared 'KnoxGrid.lua') (Join-Path $client 'KnoxOrder.lua') (Join-Path $here 'test.lua')
+        (Join-Path $shared 'KnoxNet.lua') (Join-Path $shared 'KnoxGrid.lua') (Join-Path $client 'KnoxOrder.lua') (Join-Path $here 'test.lua')
 } finally { Pop-Location }

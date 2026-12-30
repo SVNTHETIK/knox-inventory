@@ -698,6 +698,19 @@ do
         ok("walk: Esc restores the view and H", stops == i and not s.walking and s.viewFov == nil
             and KnoxMenuScene.uiHidden == (i >= 3))
     end
+    for _, hidden in ipairs({false, true}) do
+        startMenu("bar")
+        seconds(3)
+        local bar = KnoxMenuScene.instance
+        if hidden then tap("KEY_H") end
+        tap("KEY_W")
+        seconds(0.5)
+        ok("fallback: in a walk", bar.walking and KnoxMenuScene.uiHidden)
+        bar:backToCamp("test")
+        seconds(2)
+        ok("fallback: H restored after a walk " .. tostring(hidden), not bar.walking
+            and KnoxMenuScene.uiHidden == hidden and MainScreen.instance.visible == not hidden)
+    end
     KnoxHot = h
 end
 
@@ -961,7 +974,134 @@ do
     ok("hero: written leaving the save", written == 3, written)
     fire("OnPlayerDeath", hero)
     ok("hero: written at death", written == 4, written)
+    local oldClient = isClient
+    isClient = function() return true end
+    fire("OnGameStart")
+    fire("OnClothingUpdated", hero)
+    fire("OnPlayerDeath", hero)
+    fire("OnSave")
+    ok("MP: no snapshot or delayed tick", written == 4 and #Events.OnTick.list == ticks)
+    isClient = oldClient
     getSpecificPlayer = function() return nil end
 end
 
+-- The game's save-file dialog owns input, including a dialog opened from camp.
+do
+    setSaves(THREE)
+    startMenu("camp")
+    frame(5)
+    local scene = KnoxMenuScene.instance
+    MainScreen.instance.checkSavefileModal = {}
+    ok("no hotspot under the save question", not scene:menuIdle())
+    tap(Keyboard.KEY_H)
+    tap(Keyboard.KEY_TAB)
+    ok("no H or Tab under the save question", not KnoxMenuScene.uiHidden and not scene.switchK)
+    MainScreen.instance.checkSavefileModal = nil
+end
+
+-- A left step from zero in Kahlua may not be passed to a Java array as -1.
+do
+    local count, tune, name = knoxBarWalkTunes, knoxBarWalkTune, knoxBarWalkTuneName
+    knoxBarWalkTunes = function() return 7 end
+    knoxBarWalkTune = function(i) assert(i >= 0 and i < 7) return i end
+    knoxBarWalkTuneName = function() return "walk" end
+    local scene = {clock = 5}
+    KEYS[Keyboard.KEY_LBRACKET] = true
+    local worked = pcall(KnoxMenuBar.walkTuneKeys, scene)
+    ok("DEV walk controls wrap backwards", worked and scene.walkTuned == 6)
+    KEYS[Keyboard.KEY_LBRACKET] = nil
+    knoxBarWalkTunes, knoxBarWalkTune, knoxBarWalkTuneName = count, tune, name
+end
+
+-- The real card and its separate drag layer must both leave the menu.
+do
+    startMenu("camp")
+    ISPanel = ISUIElement
+    ISUIElement.bringToTop = function() end
+    local k = MOD .. "/42/media/lua/client/Knox/"
+    assert(loadstring(readfile(k .. "KnoxMenuKeep.lua"), "KnoxMenuKeep.lua"))()
+    assert(loadstring(readfile(k .. "KnoxMenuBag.lua"), "KnoxMenuBag.lua"))()
+    local tile, oldCategory = {type = "Base.Spoon"}, KnoxTheme.category
+    KnoxTheme.category = {misc = {}}
+    local bag = {sections = {{items = {tile}}}}
+    KnoxBagCard.open({10, 10, 5, 5}, 1920, bag, "Hero", "Sandbox/World")
+    local card = KnoxBagCard.instance
+    card.hovered = tile
+    card:updateLift()
+    KnoxMenuKeep.drag = {tile = tile}
+    KnoxKeepDragLayer.ensure()
+    local drag = KnoxKeepDragLayer.instance
+    ANIM_ON = false
+    ok("dragging without animations", pcall(drag.render, drag))
+    ANIM_ON = true
+    local d = {kg=1, onGround=true}
+    local oldX, oldY = MX, MY
+    drag:follow(d)
+    drag.inertia.ms = NOW + 3600000
+    MX, MY = oldX+20, oldY+10
+    local x, y, a = drag:follow(d)
+    ok("clock rollback cannot fling a keepsake", x==oldX and y==oldY and a==1)
+    MX, MY = oldX, oldY
+    KnoxBagCard.hide()
+    ok("hidden card forgets bag", not luaHolds(card, bag) and not luaHolds(card, tile))
+    fire("OnGameStart")
+    ok("no bag or drag UI in game", not card.inUI and not drag.inUI and not KnoxBagCard.instance and not KnoxKeepDragLayer.instance)
+    ok("no keepsake dragged into game", KnoxMenuKeep.drag == nil)
+    KnoxTheme.category = oldCategory
+end
+
+-- The card is just a snapshot. Ignore bad records without losing the rest.
+do
+    local originalBag = knoxMenuBag
+    local function loadBag(rows)
+        knoxMenuBag = function() return "KB1\n" .. rows end
+        return KnoxMenuBag.read("Sandbox/World")
+    end
+    local small = "S\tBag\tBase.Bag\t-\t4\t2\t6\t4x1+2\tback"
+    local item = "I\tBase.Spoon\tSpoon\ttex\t2\t0\t0\t1\t1\t1\tmisc"
+    local b = loadBag(small .. "\n" .. item)
+    ok("older bag without compartments", b and b.back.items[1].name == "Spoon" and b.back.allRows == 2)
+    for _, value in ipairs({"0", "-3", "1.5", "1e309", "nan", "1000000000"}) do
+        ok("unsafe column count " .. value, not loadBag("S\tBag\tBase.Bag\t-\t" .. value .. "\t2\t6"))
+    end
+    ok("oversized partial row refused", not loadBag("S\tBag\tBase.Bag\t-\t4\t2\t100000000"))
+    ok("infinite overflow refused", not loadBag(small .. "\t1e309"))
+    b = loadBag(small .. "\nI\tbad\n" .. item)
+    ok("truncated item skipped", b and #b.back.items == 1 and b.back.items[1].name == "Spoon")
+    knoxMenuBag = originalBag
+end
+
+do
+    local K = KnoxMenuKeep
+    K.list = {{type="Base.Spoon", x=1, z=1, yaw=0}}
+    local ghost = {id="km_keep_ghost"}
+    K.drag = {type="Base.Spoon", ghost=ghost}
+    local scene = setmetatable({objects={ghost}, scene={javaObject={fromLua1=function() end}}},
+        {__index=KnoxMenuScene})
+    KnoxMenuScene.instance = scene
+    local oldSave, oldReader = K.save, KnoxStorage.reader
+    K.save = function() end
+    K.reset()
+    ok("reset removes held ghost", #scene.objects == 0 and not K.drag)
+    local k = {type="Base.Spoon", x=1, z=1, yaw=0}
+    scene.objects = {{keep=k}}
+    k.obj, k.skinned = scene.objects[1], true
+    K.list = {k}
+    scene:retire()
+    ok("retiring a camp releases keepsake models", not k.obj and not k.skinned)
+    local files = {"KK1", "Base.Spoon\t1e309\t1\t0", "Base.Spoon\t0.2\t0.3\t45"}
+    local n = 0
+    KnoxStorage.reader = function()
+        return {close=function() end, readLine=function() n=n+1 return files[n] end}
+    end
+    K.list = nil
+    local valid = K.load()
+    ok("invalid keepsake coordinates skipped", #valid == 1 and valid[1].x == 0.2)
+    K.save, KnoxStorage.reader = oldSave, oldReader
+    KnoxMenuScene.instance = nil
+end
+
+assert(loadstring(readfile(MOD .. "/tools/scene/front.lua"), "front.lua"))(ok)
+assert(loadstring(readfile(MOD .. "/tools/scene/radio.lua"), "radio.lua"))(ok)
+assert(loadstring(readfile(MOD .. "/tools/scene/order.lua"), "order.lua"))(ok)
 say("scene: " .. pass .. " pass, " .. fail .. " fail")

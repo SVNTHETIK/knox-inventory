@@ -12,13 +12,27 @@ Push-Location $game
 try {
     foreach ($on in "1", "0") {
         & $java -cp "$game\projectzomboid.jar" $run (Join-Path $PSScriptRoot "stubs.lua") $perf (Join-Path $PSScriptRoot "test.lua") "perf=$on"
+        if ($LASTEXITCODE -ne 0) { throw "KnoxPerf failed (perf=$on)" }
     }
+    # DEV rewrites the real Event.callbacks without going through Lua Remove.
+    $build = Join-Path $env:TEMP 'knox_perf_reload'
+    [void][IO.Directory]::CreateDirectory($build)
+    $javac = Join-Path (Split-Path $java) 'javac.exe'
+    & $javac --release 17 -encoding UTF-8 -cp "$game\projectzomboid.jar" -d $build `
+        (Join-Path $root 'java\src\knox\java\KnoxHotEngine.java') (Join-Path $root 'java\src\knox\java\KnoxLuaSource.java') `
+        (Join-Path $root 'tools\hot\HotLuaTest.java') (Join-Path $root 'tools\hot\HotScenario.java') `
+        (Join-Path $PSScriptRoot 'PerfReloadTest.java')
+    if ($LASTEXITCODE -ne 0) { throw "KnoxPerf DEV test compilation failed" }
+    & $java -cp "$build;$game\projectzomboid.jar" PerfReloadTest $perf $build (Join-Path $root '42\media\lua\shared\Knox\KnoxSort.lua') $root
+    if ($LASTEXITCODE -ne 0) { throw "KnoxPerf DEV test failed" }
 } finally { Pop-Location }
 
 # Static: Adds that are indented (inside a function or an if) and name a handler
 # must have a Remove of the same name in that file; an anonymous one indented must
 # be at file level - the known ones, each looked at (2026-10-24), are listed here.
 $fileLevel = @(
+    'KnoxGrid.lua: Events.OnPreUIDraw.Add(KnoxGrid.onFrame)', # file-level guard, offInGame in KnoxMain and on DEV reload
+    'KnoxHealthGames.lua: Events.OnCreatePlayer.Add(onCreatePlayer)', # file-level guard, paired with T.offInGame
     'KnoxMain.lua: Events.OnPreUIDraw.Add(viewpointFrame)',     # inside "if Viewpoint is there" at file level
     'KnoxCrosshair.lua: Events.OnPostRender.Add(placeActionBar)', # file-level Viewpoint guard, paired with T.offInGame
     'KnoxGenerator.lua: if Events.OnClientCommand then Events.OnClientCommand.Add(G.onClientCommand) end',
@@ -28,6 +42,7 @@ $fileLevel = @(
     'KnoxMusicNet.lua: if Events.OnClientCommand then Events.OnClientCommand.Add(MN.onClientCommand) end',
     'KnoxMusicNet.lua: if Events.OnServerCommand then Events.OnServerCommand.Add(MN.onServerCommand) end',
     'KnoxMusicNet.lua: Events.OnGameStart.Add(function()',
+    'KnoxMusicNet.lua: Events.OnCreatePlayer.Add(function(playerNum)',
     'KnoxNet.lua: if Events.OnClientCommand then Events.OnClientCommand.Add(N.onClientCommand) end',
     'KnoxNet.lua: if Events.OnServerCommand then Events.OnServerCommand.Add(N.onServerCommand) end',
     'KnoxNet.lua: Events.OnGameStart.Add(function()',

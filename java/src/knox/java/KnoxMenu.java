@@ -1498,15 +1498,29 @@ public class KnoxMenu {
             this.file = file;
         }
 
+        // GL_BACK is legal only for the default framebuffer. A UI target
+        // uses its own colour attachment (audit, 30 Dec 2026).
+        private static void pixels(int w, int h, ByteBuffer out) {
+            int previous = GL11.glGetInteger(GL11.GL_READ_BUFFER);
+            boolean back = previous != GL11.GL_BACK
+                    && GL11.glGetInteger(org.lwjgl.opengl.GL30.GL_READ_FRAMEBUFFER_BINDING) == 0;
+            KnoxPixels pack = KnoxPixels.pack();
+            try {
+                if (back) GL11.glReadBuffer(GL11.GL_BACK);
+                GL11.glReadPixels(0, 0, w, h, GL11.GL_RGBA, GL11.GL_UNSIGNED_BYTE, out);
+            } finally {
+                if (back) GL11.glReadBuffer(previous);
+                pack.close();
+            }
+        }
+
         @Override
         public void render() {
             try {
                 int w = Core.getInstance().getScreenWidth();
                 int h = Core.getInstance().getScreenHeight();
                 ByteBuffer px = ByteBuffer.allocateDirect(w * h * 4);
-                GL11.glPixelStorei(GL11.GL_PACK_ALIGNMENT, 1);
-                GL11.glReadBuffer(GL11.GL_BACK);
-                GL11.glReadPixels(0, 0, w, h, GL11.GL_RGBA, GL11.GL_UNSIGNED_BYTE, px);
+                pixels(w, h, px);
                 BufferedImage img = new BufferedImage(w / 2, h / 2, BufferedImage.TYPE_INT_RGB);
                 for (int y = 0; y < h / 2; y++) {
                     for (int x = 0; x < w / 2; x++) {

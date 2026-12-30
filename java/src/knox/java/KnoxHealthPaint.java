@@ -118,16 +118,18 @@ public class KnoxHealthPaint {
             cx = (float) bx;
         }
 
-        /** exp(-d2 / c) for every texel, d2 the squared distance to the centre in the mockup's pixels. */
+        /** exp(-d2 / c) over the mask's bounds. The rest can never be sampled
+         * by styled(), which first tests the same alpha threshold (30 Dec 2026). */
         synchronized float[] fall(int c) {
             float[] f = falls.get(c);
             if (f != null) return f;
             core();
-            f = new float[w * h];
-            for (int y = 0; y < h; y++) {
-                for (int x = 0; x < w; x++) {
+            int width = x1 - x0 + 1;
+            f = new float[x1 < 0 ? 0 : width * (y1 - y0 + 1)];
+            for (int y = y0; y <= y1; y++) {
+                for (int x = x0; x <= x1; x++) {
                     double dx = (x - cx) * PX, dy = (y - cy) * PX;
-                    f[y * w + x] = (float) Math.exp(-(dx * dx + dy * dy) / c);
+                    f[(y - y0) * width + x - x0] = (float) Math.exp(-(dx * dx + dy * dy) / c);
                 }
             }
             falls.put(c, f);
@@ -283,36 +285,35 @@ public class KnoxHealthPaint {
      */
     public static Mask soften(Mask m, float radius) {
         int r = Math.max(1, Math.round(radius));
-        float[] b = grow(grow(m.a, m.w, m.h, r, true), m.w, m.h, r, false);
+        // Reuse two planes for all eight passes (audit, 30 Dec 2026).
+        float[] scratch = new float[m.a.length], b = new float[m.a.length];
+        grow(m.a, scratch, m.w, m.h, r, true);
+        grow(scratch, b, m.w, m.h, r, false);
         for (int pass = 0; pass < 3; pass++) {
-            b = boxBlur(b, m.w, m.h, r, true);
-            b = boxBlur(b, m.w, m.h, r, false);
+            boxBlur(b, scratch, m.w, m.h, r, true);
+            boxBlur(scratch, b, m.w, m.h, r, false);
         }
-        float[] out = new float[b.length];
-        for (int i = 0; i < out.length; i++) out[i] = Math.max(m.a[i], Math.min(1f, b[i]));
-        return new Mask(m.w, m.h, out);
+        for (int i = 0; i < b.length; i++) b[i] = Math.max(m.a[i], Math.min(1f, b[i]));
+        return new Mask(m.w, m.h, b);
     }
 
     /** The largest value within r along a row or a column. */
-    static float[] grow(float[] src, int w, int h, int r, boolean horizontal) {
-        float[] dst = new float[src.length];
+    static void grow(float[] src, float[] dst, int w, int h, int r, boolean horizontal) {
         for (int y = 0; y < h; y++) {
             for (int x = 0; x < w; x++) {
                 float v = 0;
-                for (int k = -r; k <= r; k++) {
-                    int xx = horizontal ? x + k : x, yy = horizontal ? y : y + k;
-                    if (xx < 0 || yy < 0 || xx >= w || yy >= h) continue;
-                    float s = src[yy * w + xx];
+                int first = horizontal ? y * w + Math.max(0, x - r) : Math.max(0, y - r) * w + x;
+                int last = horizontal ? y * w + Math.min(w - 1, x + r) : Math.min(h - 1, y + r) * w + x;
+                for (int k = first; k <= last; k += horizontal ? 1 : w) {
+                    float s = src[k];
                     if (s > v) v = s;
                 }
                 dst[y * w + x] = v;
             }
         }
-        return dst;
     }
 
-    static float[] boxBlur(float[] src, int w, int h, int r, boolean horizontal) {
-        float[] dst = new float[src.length];
+    static void boxBlur(float[] src, float[] dst, int w, int h, int r, boolean horizontal) {
         float n = 2 * r + 1;
         if (horizontal) {
             for (int y = 0; y < h; y++) {
@@ -333,7 +334,6 @@ public class KnoxHealthPaint {
                 }
             }
         }
-        return dst;
     }
 
     // ------------------------------------------------------------------ mixing
@@ -455,32 +455,33 @@ public class KnoxHealthPaint {
                     b += (255 - b) * .54f * a * .6f;
                 } else {
                     float a;
+                    int at = (my - m.y0) * (m.x1 - m.x0 + 1) + mx - m.x0;
                     switch (style) {
                         case ST_BLEED:
-                            a = (.20f + .55f * RIM) * (.6f + .4f * beat) + f1[mi] * (.5f + .45f * beat);
+                            a = (.20f + .55f * RIM) * (.6f + .4f * beat) + f1[at] * (.5f + .45f * beat);
                             break;
                         case ST_INFECT: {
                             float px = mx * PX, py = my * PX;
                             float q = .6f * nz(px * .045f + t * .33f, py * .045f - t * .21f) + .4f * nz(px * .11f - t * .5f, py * .11f + t * .3f);
                             float bl = q < .42f ? 0 : (q > .7f ? 1 : (q - .42f) / .28f);
-                            a = .12f + .45f * RIM + bl * (.25f + .5f * f1[mi]) + .25f * f2[mi];
+                            a = .12f + .45f * RIM + bl * (.25f + .5f * f1[at]) + .25f * f2[at];
                             break;
                         }
                         case ST_FRACTURE:
-                            a = .22f + .55f * RIM + .7f * scan + .22f * f1[mi];
+                            a = .22f + .55f * RIM + .7f * scan + .22f * f1[at];
                             break;
                         case ST_GLASS: {
-                            a = .16f + .5f * RIM + .5f * f1[mi];
+                            a = .16f + .5f * RIM + .5f * f1[at];
                             // (the mockup's d2 < 2500: exp(-d2 / 2500) > 1/e)
                             double hs = Math.abs(Math.sin(mx * 12.9898 + my * 78.233 + glintT * 3.7) * 43758.5453) % 1;
-                            if (hs > .985 && f2[mi] > .37f) a += .9f;
+                            if (hs > .985 && f2[at] > .37f) a += .9f;
                             break;
                         }
                         case ST_OPEN:
-                            a = .16f + .5f * RIM + .4f * f1[mi];
+                            a = .16f + .5f * RIM + .4f * f1[at];
                             break;
                         default:
-                            a = (.16f + .5f * RIM + .22f * f1[mi]) * breath;
+                            a = (.16f + .5f * RIM + .22f * f1[at]) * breath;
                             break;
                     }
                     a *= l.a * k;
@@ -598,8 +599,8 @@ public class KnoxHealthPaint {
             l.mode = Math.round(mode);
             l.light = l.mode == 1;
             l.see = l.mode == 2;
-            if (l.mode >= MODE_SAND) animated = true;
             if (l.a <= 0.003f) continue;
+            if (l.mode >= MODE_SAND) animated = true;
             list.add(l);
             sig = sig * 31 + System.identityHashCode(l.mask);
             sig = sig * 31 + Math.round(l.r * 255) * 65536L + Math.round(l.g * 255) * 256L + Math.round(l.b * 255);
@@ -666,7 +667,7 @@ public class KnoxHealthPaint {
         Texture gl = glTexture(t);
         if (gl == null || gl.getID() <= 0) return;
         int w = gl.getWidthHW(), h = gl.getHeightHW();
-        if (w <= 0 || h <= 0) return;
+        if (w < 8 || h < 8) return;   // smaller than the skeleton's 8x8 block layout
         if (st.boneTex != gl.getID() || st.boneClean == null || st.boneClean.length != w * h * 4) {
             // the bones' colour made here, not read from the file (a picture all but
             // transparent may load without its colour): old ivory, a little darker
@@ -830,30 +831,32 @@ public class KnoxHealthPaint {
             }
             if (!dumped && !layers.isEmpty()) {
                 dumped = true;
-                dump(st.work, w, h);
+                // This was an October diagnostic. Don't encode a PNG on
+                // every player's first visit to the health tab (30 Dec).
+                if (KnoxHot.dev()) dump(st.work, w, h);
             }
         }
     }
 
     static void read(Texture t, ByteBuffer buf) {
-        int prev = GL11.glGetInteger(GL11.GL_TEXTURE_BINDING_2D);
-        GL11.glBindTexture(GL11.GL_TEXTURE_2D, t.getID());
-        GL11.glPixelStorei(GL11.GL_PACK_ALIGNMENT, 4);
-        GL11.glGetTexImage(GL11.GL_TEXTURE_2D, 0, GL11.GL_RGBA, GL11.GL_UNSIGNED_BYTE, buf);
-        GL11.glBindTexture(GL11.GL_TEXTURE_2D, prev);
-        Texture.lastTextureID = -1;
+        try (var state = KnoxPixels.pack()) {
+            state.bind(t.getID());
+            GL11.glGetTexImage(GL11.GL_TEXTURE_2D, 0, GL11.GL_RGBA, GL11.GL_UNSIGNED_BYTE, buf);
+        } finally {
+            Texture.lastTextureID = -1;
+        }
     }
 
     static void write(Texture t, ByteBuffer buf, int w, int h) {
-        int prev = GL11.glGetInteger(GL11.GL_TEXTURE_BINDING_2D);
-        GL11.glBindTexture(GL11.GL_TEXTURE_2D, t.getID());
-        GL11.glPixelStorei(GL11.GL_UNPACK_ALIGNMENT, 4);
-        GL11.glTexSubImage2D(GL11.GL_TEXTURE_2D, 0, 0, 0, w, h, GL11.GL_RGBA, GL11.GL_UNSIGNED_BYTE, buf);
-        // the smaller levels too, if the skin has them (the model in the box can be drawn small)
-        int minFilter = GL11.glGetTexParameteri(GL11.GL_TEXTURE_2D, GL11.GL_TEXTURE_MIN_FILTER);
-        if (minFilter != GL11.GL_LINEAR && minFilter != GL11.GL_NEAREST) GL30.glGenerateMipmap(GL11.GL_TEXTURE_2D);
-        GL11.glBindTexture(GL11.GL_TEXTURE_2D, prev);
-        Texture.lastTextureID = -1;
+        try (var state = KnoxPixels.unpack()) {
+            state.bind(t.getID());
+            GL11.glTexSubImage2D(GL11.GL_TEXTURE_2D, 0, 0, 0, w, h, GL11.GL_RGBA, GL11.GL_UNSIGNED_BYTE, buf);
+            // the smaller levels too, if the skin has them (the model in the box can be drawn small)
+            int minFilter = GL11.glGetTexParameteri(GL11.GL_TEXTURE_2D, GL11.GL_TEXTURE_MIN_FILTER);
+            if (minFilter != GL11.GL_LINEAR && minFilter != GL11.GL_NEAREST) GL30.glGenerateMipmap(GL11.GL_TEXTURE_2D);
+        } finally {
+            Texture.lastTextureID = -1;
+        }
     }
 
     /** Once: the painted skin to Zomboid/knox_health_paint.png (row 0 at the top, as the masks). */

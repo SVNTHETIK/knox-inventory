@@ -12,7 +12,9 @@ try {
     & $java -cp "$game\projectzomboid.jar" $run `
         (Join-Path $here 'stubs.lua') (Join-Path $shared 'KnoxFootprintData.lua') (Join-Path $shared 'KnoxBagShapes.lua') `
         (Join-Path $shared 'KnoxFootprint.lua') `
-        (Join-Path $shared 'KnoxGrid.lua') (Join-Path $here 'test.lua')
+        (Join-Path $shared 'KnoxGrid.lua') (Join-Path $here 'reload.lua') (Join-Path $shared 'KnoxReloadFix.lua') `
+        (Join-Path $here 'reload.lua') (Join-Path $shared 'KnoxReloadFix.lua') (Join-Path $here 'test.lua')
+    if ($LASTEXITCODE) { throw 'Footprint tests failed' }
 } finally {
     Pop-Location
 }

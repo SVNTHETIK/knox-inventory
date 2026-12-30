@@ -558,6 +558,9 @@ end
 
 local OVERRIDES_FILE = "knox_overrides.txt"
 F.overrides = {}         -- full type -> {w, h, cols, rows, parts, mask, stack, pockets, pocketsAll, cat, sound}
+-- A small identity token keeps cached layouts from retaining old editor
+-- presets, even when the new sizes leave a bag's own base size unchanged.
+F.rulesEpoch = {}
 F.baseOverrides = {}     -- the mod's own defaults alone: Knox's own, as the item editor shows it
 F.showIds = false
 
@@ -749,6 +752,7 @@ local cache = {}   -- full type -> {w, h, stack, cols, minRows}
 function F.useOverrides(lines)
     local showIds = F.showIds
     F.overrides = {}
+    F.rulesEpoch = {}
     for _, l in ipairs(lines or {}) do F.parseOverride(l) end
     F.showIds = showIds
     cache = {}
@@ -759,10 +763,10 @@ end
 --- those in effect - the item editor's "as Knox has it" (the mod's defaults alone)
 --- and an item as a preset gives it. Nothing worked out in it is kept.
 function F.withOverrides(ov, fn, ...)
-    local was, kept, locs = F.overrides, cache, F.pocketsLoc
-    F.overrides, cache, F.pocketsLoc = ov, {}, nil
+    local was, kept, locs, epoch = F.overrides, cache, F.pocketsLoc, F.rulesEpoch
+    F.overrides, cache, F.pocketsLoc, F.rulesEpoch = ov, {}, nil, {}
     local ok, a, b, c = pcall(fn, ...)
-    F.overrides, cache, F.pocketsLoc = was, kept, locs
+    F.overrides, cache, F.pocketsLoc, F.rulesEpoch = was, kept, locs, epoch
     if not ok then print("[Knox] withOverrides: " .. tostring(a)) return nil end
     return a, b, c
 end

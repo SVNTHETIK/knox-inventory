@@ -38,7 +38,7 @@ KnoxHome = KnoxHome or {}
 local H = KnoxHome
 local T = KnoxTheme
 
-H.homes = H.homes or {}   -- item -> true: things with a place in a bag to go back to (knoxH)
+H.homes = H.homes or {}   -- item -> local player number: things with a place in a bag (knoxH)
 H.notOn = {}   -- item -> the key of a bag found not on the character
 H.CHECK_MS = 150          -- after an action, a hand or clothes: the game's own state settles first
 H.BUSY_MS = 250           -- the queue still busy: looked at again so often
@@ -74,9 +74,13 @@ local function pockets(c)
     return false
 end
 
+local function release(item)
+    H.homes[item], H.fast[item], H.notOn[item] = nil, nil, nil
+end
+
 local function forget(item)
     if item:getModData().knoxH then H.trace(item, "forgotten") end
-    H.homes[item], H.fast[item], H.notOn[item] = nil, nil, nil
+    release(item)
     local md = item:getModData()
     if md.knoxH then
         md.knoxH = nil
@@ -100,21 +104,36 @@ H.forget = forget
 local function bagOn(player, key)
     local id = tonumber(string.sub(key, 2))
     if not id then return nil end
+    local seen = {}
     local function look(c, depth)
+        if not c or depth >= 32 or seen[c] then return nil end
+        seen[c] = true
         local items = c:getItems()
         for i = 0, items:size() - 1 do
             local it = items:get(i)
             if instanceof(it, "InventoryContainer") then
                 if it:getID() == id then return it end
-                if depth < 6 then
-                    local found = look(it:getInventory(), depth + 1)
-                    if found then return found end
-                end
+                local found = look(it:getInventory(), depth + 1)
+                if found then return found end
             end
         end
         return nil
     end
     return look(player:getInventory(), 0)
+end
+
+-- A dropped, replaced or inherited bag keeps its ID. Do not reserve a
+-- silhouette on somebody else's bag (MP audit, 2026-12-30). Only walk
+-- the owner chain when a held item actually matches this grid.
+local function carried(c, inv)
+    for i = 1, 32 do
+        local holder = c and c:getContainingItem()
+        if not holder or not instanceof(holder, "InventoryContainer") or holder:getInventory() ~= c then return false end
+        c = holder:getContainer()
+        if not c or not c:getItems():contains(holder) then return false end
+        if c == inv then return true end
+    end
+    return false
 end
 
 --- Worn or on the belt: may stay so for long - its place is not held (it still goes back).
@@ -169,11 +188,16 @@ end
 --- The thing has just come into the character's pockets (KnoxGrid.build of the pockets,
 --- or the look after an action): if the game took it out of a bag of the character, the
 --- place it lay at there is kept to go back to.
-function H.note(item, player)
+function H.note(item, player, source)
     local md = item:getModData()
-    local p = md.knox
+    -- A quick pick can use a bag whose grid has never been saved. The
+    -- equip action knows the real cell, even after B42 replaced the item.
+    local p = source and {k = source.key, x = source.x, y = source.y, r = source.r} or md.knox
     if not KnoxGrid.validPlace(p) then return end
-    if md.knoxP or md.knoxH or string.sub(p.k, 1, 1) ~= "i" then
+    local old = md.knoxH
+    if old and (not source or (type(old) == "table" and old.k == p.k and old.x == p.x
+            and old.y == p.y and old.r == p.r)) then return end
+    if md.knoxP or string.sub(p.k, 1, 1) ~= "i" then
         -- (only a thing from a bag kept back by a wanted place: the pockets' own are asked often)
         if not md.knoxH and md.knoxP and string.sub(p.k, 1, 1) == "i" then
             H.trace(item, "not noted, a wanted place")
@@ -191,20 +215,37 @@ function H.note(item, player)
     md.knoxH = {k = p.k, x = p.x, y = p.y, r = p.r}
     tell(item, "knoxH")
     H.trace(item, "noted")
-    H.homes[item] = true
+    H.homes[item] = player:getPlayerNum()
     H.poke()
+end
+
+-- A second native pickup may return the previous bag's copy while
+-- our commands still wait. Keep only the actual source cell and ID.
+function H.pickup(action)
+    local it = action.item
+    if not it or it:getContainer() ~= action.srcContainer or not it:hasModData() or not on() then return end
+    local md = it:getModData()
+    local p = md.knoxP or md.knox
+    if KnoxGrid.validPlace(p) and p.k == KnoxGrid.containerKey(action.srcContainer, action.character) then
+        action.knoxFrom = {id = it:getID(), ft = it:getFullType(), key = p.k, x = p.x, y = p.y, r = p.r}
+    end
 end
 
 --- Every thing in the pockets: the homes after a load (modData knoxH is saved), what the
 --- game has taken out with the Knox screen closed.
 local function scan(player)
     local items = player:getInventory():getItems()
+    local pn = player:getPlayerNum()
     for i = 0, items:size() - 1 do
         local it = items:get(i)
         local md = it:getModData()
-        if md.knoxH and not KnoxGrid.validPlace(md.knoxH) then forget(it) end
-        if md.knoxH then
-            H.homes[it] = true
+        local hp = md.knoxH
+        if hp then
+            -- A saved part can reach a different survivor on the gun.
+            -- Restore a home only for a bag that came with it.
+            if not KnoxGrid.validPlace(hp) or string.sub(hp.k, 1, 1) ~= "i"
+                    or (H.homes[it] ~= pn and not bagOn(player, hp.k)) then forget(it)
+            else H.homes[it] = pn end
         elseif md.knox and not md.knoxP then
             H.note(it, player)
         end
@@ -212,6 +253,18 @@ local function scan(player)
 end
 
 local scanned = {}
+
+-- Death drops the references, not the original items' saved homes.
+function H.releasePlayer(player)
+    local inv = player:getInventory()
+    scanned[player:getPlayerNum()] = nil
+    for _, entries in ipairs({H.homes, H.notOn, H.fast}) do
+        for it in pairs(entries) do
+            local c = it:getContainer()
+            if not c or c == inv or not pockets(c) then entries[it] = nil end
+        end
+    end
+end
 
 -- Held places ----------------------------------------------------------------------
 
@@ -242,9 +295,11 @@ function H.heldIn(L, player)
         scanned[pn] = true
         scan(player)
     end
-    for it in pairs(H.homes) do
+    for it, who in pairs(H.homes) do
         local hp = it:getModData().knoxH
-        if KnoxGrid.validPlace(hp) and hp.k == L.key and it:getContainer() == inv and not wornOrHung(it, player) and not wearable(it) then
+        if who == pn and KnoxGrid.validPlace(hp) and hp.k == L.key and it:getContainer() == inv
+                and not wornOrHung(it, player) and not wearable(it) and inv:getItems():contains(it) then
+            if not out and not carried(L.container, inv) then return nil end
             local w, h = KnoxFootprint.get(it)
             out = out or {}
             table.insert(out, {item = it, x = hp.x, y = hp.y, r = hp.r == 1 and 1 or 0, w = w, h = h})
@@ -311,8 +366,10 @@ local function goBack(player, items, hp)
         -- something else (put on its silhouette): as near to them as there is room - the
         -- author's bench 2026-11-08; no room at all: onto a stack of its kind anywhere
         local onIt = L:cellAt(hp.x, hp.y)
-        if onIt and not onIt.held and KnoxGrid.mergeRoom(e, onIt) > 0 then
-            x, y, r = KnoxDrag.settle(L, e)
+        local original = onIt and not onIt.held and {onIt}
+        if original and KnoxGrid.canMerge(e, onIt) and not KnoxActions.isLocked(onIt) then
+            -- The original stack wins over an earlier one of the same kind.
+            x, y, r = KnoxDrag.settle(L, e, nil, original)
         else
             x, y, r = L:nearest(e, hp.x, hp.y, r)
             if x then KnoxDrag.ownTile(e) else x, y, r = KnoxDrag.settle(L, e) end
@@ -323,13 +380,12 @@ local function goBack(player, items, hp)
         return
     end
     local source = #items == 1 and sourceIn(first, player:getInventory()) or nil
-    if H.fast[first] then
-        H.fast[first] = nil
-        e.fast = true
-    end
-    -- (the move writes where it goes: the home is forgotten with it - KnoxGrid.writePending)
+    if H.fast[first] then e.fast = true end
+    -- When the screen stayed closed the item still carries its old
+    -- bag cell. Leaving it there would retry a canceled return at the
+    -- next look in the pockets (audit, 2026-12-30).
+    for _, it in ipairs(items) do forget(it) end
     KnoxDrag.moveTo(player, e, source, L, x, y, r)
-    for _, it in ipairs(items) do H.homes[it] = nil end
     markViews()
 end
 
@@ -342,47 +398,82 @@ local function check(player)
         end
         return false
     end
-    -- Kahlua does not collect weak keys. Only keep misses while the
-    -- item is still in these pockets, and speed hints until this action
-    -- chain is over. Consumed items may never have had a home (2026-12-13).
-    for it in pairs(H.notOn) do
-        if it:getContainer() ~= inv then H.notOn[it] = nil end
-    end
+    -- A closed inventory never redraws to release a canceled reservation.
+    KnoxGrid.pendingList()
     scan(player)
+    -- Take an item and then its old world bag without opening the grid.
+    -- Save the real pocket cell once the queue settles. Otherwise after
+    -- loading, the bag now looks like the item's original personal bag.
+    local settled
+    for it, key in pairs(H.notOn) do
+        local c = it:getContainer()
+        if c == inv then
+            local md = it:getModData()
+            if type(md.knox) == "table" and md.knox.k == key and not md.knoxH and not md.knoxP
+                    and not (KnoxNet and KnoxNet.gridLoading) and not KnoxGrid.pendingOf(it) then
+                if it:isHidden() or KnoxGrid.isEquippedNow(it, player) then forget(it)
+                elseif not settled then
+                    settled = true
+                    KnoxGrid.build(inv, player)
+                end
+            end
+            if type(md.knox) ~= "table" or md.knox.k ~= key then H.notOn[it] = nil end
+        elseif not c or not pockets(c) then
+            H.notOn[it] = nil
+        end
+    end
     for it in pairs(H.fast) do
-        if not H.homes[it] then H.fast[it] = nil end
+        if not H.homes[it] then
+            local c = it:getContainer()
+            if not c or c == inv or not pockets(c) then H.fast[it] = nil end
+        end
     end
     local groups, order = nil, nil
     for it in pairs(H.homes) do
         local hp = it:getModData().knoxH
         local c = it:getContainer()
         local bag = c and c ~= inv and c:getContainingItem() or nil
-        if not KnoxGrid.validPlace(hp) then
+        if c and c ~= inv and pockets(c) then
+            -- Another local player's own scan handles their pockets.
+        elseif not KnoxGrid.validPlace(hp) then
             forget(it)
         elseif bag and "i" .. tostring(bag:getID()) == hp.k then
             -- put back into its bag by the game itself (after eating or drinking part of it):
             -- the bag's grid puts it home, or as near as it can (KnoxGrid.build - readPlace)
-            H.trace(it, "back by the game")
-            KnoxGrid.build(c, player)
             H.homes[it] = nil
-            markViews()
+            if carried(c, inv) then
+                H.trace(it, "back by the game")
+                KnoxGrid.build(c, player)
+                markViews()
+            end
+        elseif not c and instanceof(it, "WeaponPart") and not it:getWorldItem() then
+            -- A fitted part keeps its own data on the gun, not a held cell.
+            release(it)
         elseif c ~= inv then
             -- put elsewhere, used up, dropped: nothing to go back
             forget(it)
         elseif not wornOrHung(it, player) and not inHand(it, player) and not KnoxGrid.pendingOf(it) then
             groups = groups or {}
             order = order or {}
-            local gk = hp.k .. "|" .. tostring(hp.x) .. "|" .. tostring(hp.y) .. "|" .. it:getFullType()
-            if not groups[gk] then
-                groups[gk] = {hp = hp, items = {}}
-                table.insert(order, gk)
+            -- Members of one former stack can differ after use, e.g.
+            -- newly wet or damaged clothing, and the limit can change.
+            local g, key
+            if KnoxGrid.isStackable(it) then
+                key = hp.k .. "|" .. tostring(hp.x) .. "|" .. tostring(hp.y)
+                    .. (H.fast[it] and "|f|" or "|s|") .. KnoxGrid.stackKey(it)
+                g = groups[key]
+                if g and #g.items >= KnoxGrid.stackLimit(it) then g = nil end
             end
-            table.insert(groups[gk].items, it)
+            if not g then
+                g = {hp = hp, items = {}}
+                if key then groups[key] = g end
+                table.insert(order, g)
+            end
+            table.insert(g.items, it)
         end
     end
     if order then
-        for _, gk in ipairs(order) do
-            local g = groups[gk]
+        for _, g in ipairs(order) do
             goBack(player, g.items, g.hp)
         end
     end
@@ -455,7 +546,7 @@ function WorldMeal:perform()
     local player = self.character
     local sq = getCell():getGridSquare(self.x, self.y, self.z)
     local here = player:getCurrentSquare()
-    if sq and here and not player:getVehicle() and not player:isDead()
+    if on() and sq and here and not player:getVehicle() and not player:isDead()
             and (sq == here or (sq:isAdjacentTo(here) and not sq:isBlockedTo(here))) then
         local inv = player:getInventory()
         local item = mealResult(self, inv)
@@ -464,7 +555,9 @@ function WorldMeal:perform()
                 and (not instanceof(item, "Moveable") or item:CanBeDroppedOnFloor())
                 and not KnoxGrid.isEquippedNow(item, player) and not KnoxGrid.pendingOf(item) then
             local place = ISDropWorldItemAction:new(player, item, sq, self.ox, self.oy, self.oz, self.rz, false)
-            place.isPlaceItem = sq ~= here
+            -- B42 treats this very square as adjacent too. Keep checking
+            -- access if the player moves during the placement.
+            place.isPlaceItem = true
             if place:isValid() then
                 if not isClient() and self.extended then
                     local complete = place.complete
@@ -583,7 +676,9 @@ function H.washResult(action)
         if not before then return original end
         return nil
     end
-    if not before then return nil end
+    -- Network updates can replace the wrapper but keep the dirty item's
+    -- ID. Never attribute a different clean arrival to that input.
+    if not before or inv:getItemById(original:getID()) then return nil end
     local result
     local items = inv:getItems()
     for i = 0, items:size() - 1 do
@@ -674,6 +769,41 @@ if ISWashClothing and not ISWashClothing.knoxStackCompleteHooked then
     end
 end
 
+-- In B42.23 multiplayer performRecipe runs on the server. Match one clean
+-- output in our pockets on success, without guessing on delay or a batch
+-- that changed two inputs (audit, 2026-12-30).
+if ISHandcraftAction and not ISHandcraftAction.knoxWashClientHooked then
+    ISHandcraftAction.knoxWashClientHooked = true
+    local start, perform = ISHandcraftAction.start, ISHandcraftAction.perform
+    ISHandcraftAction.start = function(self, ...)
+        local r = start(self, ...)
+        if isClient() and self.craftStarted and T.on("inventory") and mine(self.character)
+                and self.craftRecipe and self.craftRecipe:getName() == "CleanBandage" and self.items then
+            local dirty
+            for i = 0, self.items:size() - 1 do
+                local it = self.items:get(i)
+                if it and it:getItemAfterCleaning() then
+                    if dirty then return r end
+                    dirty = it
+                end
+            end
+            if dirty and KnoxGrid.onCharacter(dirty:getContainer(), self.character) then
+                self.knoxClean = {character = self.character, item = dirty}
+                H.noteWash(self.knoxClean)
+            end
+        end
+        return r
+    end
+    ISHandcraftAction.perform = function(self, ...)
+        if not self.knoxClean then return perform(self, ...) end
+        local clean = H.washResult(self.knoxClean)
+        self.knoxClean = nil
+        local r = perform(self, ...)
+        H.stackWashed(self.character, clean)
+        return r
+    end
+end
+
 if ISHandcraftAction and not ISHandcraftAction.knoxStackCleaningHooked then
     ISHandcraftAction.knoxStackCleaningHooked = true
     local performRecipe = ISHandcraftAction.performRecipe
@@ -700,6 +830,20 @@ if ISHandcraftAction and not ISHandcraftAction.knoxStackCleaningHooked then
     end
 end
 
+-- B42 keeps just the last item when several native pickups merge.
+-- All arrivals from this same outside bag precede the next action.
+local function pickedOutside(inv, bag)
+    local key = "i" .. tostring(bag:getID())
+    local items = inv:getItems()
+    for i = 0, items:size() - 1 do
+        local it = items:get(i)
+        local md = it:hasModData() and it:getModData()
+        if md and type(md.knox) == "table" and md.knox.k == key and not md.knoxP and not md.knoxH then
+            H.notOn[it] = key
+        end
+    end
+end
+
 -- every timed action of the character that ends (done or stopped): taking into a hand,
 -- out of it, off the belt, off the body, eating, drinking, reading, moving
 if ISBaseTimedAction and not ISBaseTimedAction.knoxHomeHooked then
@@ -707,7 +851,39 @@ if ISBaseTimedAction and not ISBaseTimedAction.knoxHomeHooked then
     local perform, stop = ISBaseTimedAction.perform, ISBaseTimedAction.stop
     ISBaseTimedAction.perform = function(self, ...)
         local r = perform(self, ...)
-        if mine(self.character) then H.poke() end
+        if mine(self.character) then
+            -- A temporary arrival can immediately join a stack in the
+            -- pockets that already has a place. Capture the old bag now.
+            if self.Type == "ISInventoryTransferAction" and self.item and self.srcContainer
+                    and self.srcContainer:getContainingItem() and self.destContainer == self.character:getInventory()
+                    and on() then
+                local from = self.knoxFrom
+                if from and from.id == self.item:getID() and from.ft == self.item:getFullType()
+                        and self.item:getContainer() == self.destContainer then
+                    local md = self.item:getModData()
+                    if type(md.knoxP) == "table" and md.knoxP.k == from.key then
+                        md.knoxP = nil
+                        tell(self.item, "knoxP")
+                    end
+                    H.note(self.item, self.character, from)
+                elseif not carried(self.srcContainer, self.destContainer) then
+                    pickedOutside(self.destContainer, self.srcContainer:getContainingItem())
+                elseif self.item:hasModData() then
+                    H.note(self.item, self.character)
+                end
+            elseif self.Type == "KnoxNestedTransfer" and self.request
+                    and self.destContainer == self.character:getInventory() and on() then
+                -- This route to pockets always starts outside the player.
+                -- The very next action could pick up that same bag.
+                for _, id in ipairs(self.request.ids) do
+                    local it = self.destContainer:getItemWithID(id)
+                    local md = it and it:hasModData() and it:getModData()
+                    if md and not md.knoxP and not md.knoxH and KnoxGrid.validPlace(md.knox)
+                            and string.sub(md.knox.k, 1, 1) == "i" then H.notOn[it] = md.knox.k end
+                end
+            end
+            H.poke()
+        end
         return r
     end
     ISBaseTimedAction.stop = function(self, ...)

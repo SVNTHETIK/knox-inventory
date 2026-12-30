@@ -37,19 +37,28 @@ local DESC_REFRESH_MS = 3000
 local LOOK_REFRESH_MS = 30000
 
 -- what the copy wears that the look shows: worn things, bandages and wounds
-local function lookSig(player)
-    local s = {}
+-- Author, 2026-12-30. Compare the same IDs and injury flags in place.
+-- Avoid rebuilding and joining their strings each frame.
+local function lookChanged(av, player)
+    local s = av.knoxLook
+    if not s then s = {} av.knoxLook = s end
     local worn = player:getWornItems()
-    for i = 0, worn:size() - 1 do
+    local n = worn:size()
+    local female = player:isFemale()
+    local changed = s.n ~= n or s.female ~= female
+    s.n, s.female = n, female
+    for i = 0, n - 1 do
         local item = worn:get(i):getItem()
-        if item then s[#s + 1] = tostring(item:getID()) end
+        local id = item and item:getID()
+        if s[i] ~= id then s[i], changed = id, true end
     end
     local bps = player:getBodyDamage():getBodyParts()
     for i = 0, bps:size() - 1 do
         local bp = bps:get(i)
-        s[#s + 1] = (bp:bandaged() and "b" or "") .. (bp:getSplintFactor() > 0 and "s" or "") .. (bp:stitched() and "t" or "")
+        local flags = (bp:bandaged() and 1 or 0) + (bp:getSplintFactor() > 0 and 2 or 0) + (bp:stitched() and 4 or 0)
+        if s[-i - 1] ~= flags then s[-i - 1], changed = flags, true end
     end
-    return table.concat(s, ",")
+    return changed
 end
 
 -- Where the body stands in the model element, as fractions of its height (the model
@@ -141,7 +150,7 @@ local function buildDesc(player, paint)
         end
     end
     if not hasBottom then
-        local n = player:getPlayerNum()
+        local n = player:getPlayerNum() * 2 + (player:isFemale() and 1 or 0)
         local item = fallbackUnderwear[n]
         if not item then
             local ok, res = pcall(instanceItem, player:isFemale() and "Base.Underpants_White" or "Base.Boxers_White")
@@ -430,6 +439,7 @@ end
 
 local function ease(t, i, target, k)
     local v = t[i] or 0
+    if v == 0 and target == 0 then return 0 end
     v = v + ((target or 0) - v) * k
     if v < 0.003 and (target or 0) == 0 then v = 0 end
     t[i] = v
@@ -463,8 +473,9 @@ function M.tableLayers(av, player, view)
             E.c[index], E.st[index] = lk.c, STYLE_N[lk.style] or 5
         end
         local path = (glow > 0 or hov > 0 or itm > 0 or xr > 0 or sel > 0) and maskPath(female, index) or nil
-        local bp = bps:get(index)
-        if path and bp:getHealth() <= 0 then n = addLayer(layers, n, path, DESTROYED.r, DESTROYED.g, DESTROYED.b, DESTROYED_A, SOFT, 0) end
+        if path and bps:get(index):getHealth() <= 0 then
+            n = addLayer(layers, n, path, DESTROYED.r, DESTROYED.g, DESTROYED.b, DESTROYED_A, SOFT, 0)
+        end
         if glow > 0 and E.c[index] then
             local c = E.c[index]
             n = addLayer(layers, n, path, c.r, c.g, c.b, glow * (1 + 0.45 * hov), SOFT, 10 + E.st[index])
@@ -516,6 +527,7 @@ M.gpuPaint = gpuPaint
 function M.create(parent)
     local av = ISUI3DModel:new(0, 0, 10, 10)
     av:initialise()
+    if KnoxTheme.ownAvatar then KnoxTheme.ownAvatar(parent.screen, av) end
     av:instantiate()
     av.onMouseDown = function() return false end
     av.onMouseUp = function() return false end
@@ -581,6 +593,13 @@ local function report(what, err)
     print("[Knox] health model " .. what .. ": " .. tostring(err))
 end
 
+local function paintModel(av, player, view)
+    local layers, bones
+    if view.looks then layers, bones = M.tableLayers(av, player, view)
+    else layers, bones = M.layers(av, player, view) end
+    knoxHealthPaint(av.javaObject, layers, bones)
+end
+
 --- Places the model over x, y, w, h and keeps its look fresh.
 function M.update(av, player, x, y, w, h, view)
     if av:getX() ~= x or av:getY() ~= y or av:getWidth() ~= w or av:getHeight() ~= h then
@@ -613,9 +632,9 @@ function M.update(av, player, x, y, w, h, view)
     if gpuPaint() then
         -- the look without paint, fresh now and then (dirt, blood, bandages); the
         -- paint goes over it on the GPU every frame
-        local look = "gpu:" .. lookSig(player)
-        if av.knoxSig ~= look or not av.knoxDescMs or now - av.knoxDescMs > LOOK_REFRESH_MS or av.knoxFor ~= player then
-            av.knoxDescMs, av.knoxSig, av.knoxFor = now, look, player
+        if lookChanged(av, player) or av.knoxSig ~= true or not av.knoxDescMs
+                or now - av.knoxDescMs > LOOK_REFRESH_MS or av.knoxFor ~= player then
+            av.knoxDescMs, av.knoxSig, av.knoxFor = now, true, player
             local ok, err = pcall(function()
                 local desc = buildDesc(player, {})
                 -- the skeleton, hidden until a broken part is under the mouse
@@ -628,12 +647,7 @@ function M.update(av, player, x, y, w, h, view)
             end)
             if not ok then report("look", err) end
         end
-        local ok, err = pcall(function()
-            local layers, bones
-            if view.looks then layers, bones = M.tableLayers(av, player, view)
-            else layers, bones = M.layers(av, player, view) end
-            knoxHealthPaint(av.javaObject, layers, bones)
-        end)
+        local ok, err = pcall(paintModel, av, player, view)
         if not ok then report("paint", err) end
         if gpuPaint() then return end
         -- (the shader failed: the mask clothing from now on)
@@ -699,25 +713,6 @@ function M.partPoint(index, s, fx, fy)
         if z.index == index then return fx + z.cx * s, fy + z.cy * s end
     end
     return nil
-end
-
---- The anchor of a zone on the model (where its leader line ends): the centre of
---- its parts' centres, pulled to its outer side for arms and legs.
-function M.zonePoint(zone, s, fx, fy)
-    local sx, sy, n = 0, 0, 0
-    for _, i in ipairs(zone.parts) do
-        local px, py = M.partPoint(i, s, fx, fy)
-        if px then sx, sy, n = sx + px, sy + py, n + 1 end
-    end
-    if n == 0 then return nil end
-    -- (an arm: its upper arm and forearm, the hand hangs off; a leg: the thigh and shin)
-    local first, second = zone.parts[1], zone.parts[2]
-    if #zone.parts == 3 and second then
-        local ax, ay = M.partPoint(first, s, fx, fy)
-        local bx, by = M.partPoint(second, s, fx, fy)
-        return math.floor((ax + bx) / 2 + 0.5), math.floor((ay + by) / 2 + 0.5)
-    end
-    return math.floor(sx / n + 0.5), math.floor(sy / n + 0.5)
 end
 
 return KnoxHealthModel

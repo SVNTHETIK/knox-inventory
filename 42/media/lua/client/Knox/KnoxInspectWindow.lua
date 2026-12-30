@@ -20,7 +20,7 @@ local SPIN_RESUME_MS = 2000
 
 -- 3D view ---------------------------------------------------------------------------
 
-KnoxInspectScene = ISUI3DScene:derive("KnoxInspectScene")
+KnoxInspectScene = KnoxInspectScene or ISUI3DScene:derive("KnoxInspectScene")
 
 function KnoxInspectScene:new(x, y, w, h, window)
     local o = ISUI3DScene.new(self, x, y, w, h)
@@ -177,7 +177,7 @@ function KnoxInspectScene:prerender()
     if self.dragging and not isMouseButtonDown(0) then self.dragging = false end
     if self.panning and not isMouseButtonDown(1) then self.panning = false end
     -- turns slowly by itself, unless held or touched a moment ago
-    if not self.dragging and now - self.touchMs > SPIN_RESUME_MS then
+    if not self.dragging and not self.panning and now - self.touchMs > SPIN_RESUME_MS then
         self.ry = (self.ry + SPIN_DEG_PER_S * dt) % 360
     end
     if self.model then
@@ -284,6 +284,7 @@ local function turn(self, dx, dy)
         return
     end
     if not self.dragging then return end
+    if not isMouseButtonDown(0) then self.dragging = false return end
     self.touchMs = getTimestampMs()
     if isKeyDown(Keyboard.KEY_LSHIFT) or isKeyDown(Keyboard.KEY_RSHIFT) then
         self.rz = (self.rz + dx * 0.5) % 360
@@ -386,8 +387,8 @@ end
 
 -- Window -----------------------------------------------------------------------------
 
-KnoxInspectWindow = ISPanel:derive("KnoxInspectWindow")
-KnoxInspectWindow.list = {}
+KnoxInspectWindow = KnoxInspectWindow or ISPanel:derive("KnoxInspectWindow")
+KnoxInspectWindow.list = KnoxInspectWindow.list or {}
 
 --- Is this item being inspected? (its tile or slot gets a sand frame)
 function KnoxInspectWindow.isOpen(item)
@@ -576,26 +577,52 @@ function KnoxInspectWindow:onMouseWheel(del) return true end
 function KnoxInspectWindow:onRightMouseUp(x, y) return true end
 
 function KnoxInspectWindow:close()
+    if self.closed then return end
+    self.closed = true
+    KnoxWindowDrag.stop(self)
     for i, w in ipairs(KnoxInspectWindow.list) do
         if w == self then table.remove(KnoxInspectWindow.list, i) break end
     end
     if KnoxInspectWindow.active == self then KnoxInspectWindow.active = nil end
-    if self.scene then knoxSceneTintClear(self.scene.javaObject) end
+    if self.scene then
+        self.scene.dragging, self.scene.panning = false, false
+        knoxSceneTintClear(self.scene.javaObject)
+    end
     T.fold(self, function(w)
         w:setVisible(false)
         w.host:removeChild(w)
     end)
 end
 
---- Called by the screen before it draws its children: closes windows whose
---- item is gone (eaten, used up, destroyed), brings a clicked window to the front.
-function KnoxInspectWindow.updateAll()
-    local copy = {}
-    for _, w in ipairs(KnoxInspectWindow.list) do table.insert(copy, w) end
-    for _, w in ipairs(copy) do
-        if not w.item:getContainer() and not w.item:getWorldItem() then w:close() end
+-- Use the same surrounding containers as a bag window and the same floor
+-- reach as a drop. The temporary floor list can vanish between frames.
+local function reachable(win)
+    local item = win.item
+    local player = getSpecificPlayer(win.playerNum)
+    if not item or not player then return false end
+    local world = item:getWorldItem()
+    if world then
+        local sq, at = world:getSquare(), player:getCurrentSquare()
+        return sq and at and sq:getZ() == at:getZ() and math.abs(sq:getX() - at:getX()) <= 1
+            and math.abs(sq:getY() - at:getY()) <= 1
     end
-    for _, w in ipairs(KnoxInspectWindow.list) do
+    local c = item:getContainer()
+    if not c then return false end
+    -- The first loot scan runs after the screen's own prerender.
+    if not (win.host.loot and win.host.loot.containers) then return true end
+    return KnoxActions.isReachable(c, player)
+end
+
+--- Called by the screen before it draws its children. Close in reverse
+--- order so an empty screen needs no per-frame copy (audit, 2026-12-30).
+function KnoxInspectWindow.updateAll()
+    local list = KnoxInspectWindow.list
+    if not list[1] then return end
+    for i = #list, 1, -1 do
+        local w = list[i]
+        if not reachable(w) then w:close() end
+    end
+    for _, w in ipairs(list) do
         if w.raise then
             w.raise = false
             w.host:removeChild(w)
@@ -605,15 +632,14 @@ function KnoxInspectWindow.updateAll()
 end
 
 function KnoxInspectWindow.closeAll()
-    local copy = {}
-    for _, w in ipairs(KnoxInspectWindow.list) do table.insert(copy, w) end
-    for _, w in ipairs(copy) do w:close() end
+    local list = KnoxInspectWindow.list
+    for i = #list, 1, -1 do list[i]:close() end
 end
 
 --- Inspect an item (brings its window to the front if already open).
 function KnoxInspectWindow.open(item, playerNum)
     local host = KnoxScreen and KnoxScreen.instance
-    if not host then return end
+    if not host or not item then return end
     for _, w in ipairs(KnoxInspectWindow.list) do
         if w.item == item then w:activate() return end
     end

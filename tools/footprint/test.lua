@@ -238,6 +238,28 @@ end
 local naked = player({})
 local c, r, limit = G.getSize(naked.inv, naked)
 check("pockets, no clothes: 4 cells", c == 4 and r == 1 and limit == nil, c .. "x" .. r .. " " .. tostring(limit))
+-- Author, 2026-12-30. An early look under a smaller local scale must
+-- not overwrite a saved server position or consume a pending drop.
+do
+    local prior, writes = KnoxNet, 0
+    local p = player({})
+    local it = p.inv:add(item("Mod.KnoxTestOne"))
+    local md = it:getModData()
+    md.knox = {k = "p", x = 3, y = 1, r = 0}
+    KnoxNet = {mp = function() return true end, scale = 50, gridLoading = true,
+        itemChanged = function() writes = writes + 1 end}
+    local before = G.build(p.inv, p, false, true)
+    check("login preview fits smaller grid without saving", before.placed[1].y == 0
+        and md.knox.x == 3 and md.knox.y == 1 and writes == 0)
+    md.knoxP = {k = "p", x = 1, y = 0, r = 0}
+    G.build(p.inv, p)
+    check("pending survives login preview", md.knoxP and md.knoxP.x == 1 and md.knox.y == 1 and writes == 0)
+    KnoxNet.scale, KnoxNet.gridLoading = 200, nil
+    local after = G.build(p.inv, p)
+    check("first real grid consumes it once", after.placed[1].x == 1 and md.knox.x == 1
+        and md.knox.y == 0 and not md.knoxP and writes > 0)
+    KnoxNet = prior
+end
 local dressed = player({{"base:pants", "Jeans"}, {"base:tshirt", "T"}, {"base:jacket", "Jacket"}, {"base:shoes", "Shoes"}})
 c, r, limit = G.getSize(dressed.inv, dressed)
 check("pockets, jeans and a jacket: 12 cells", c == 4 and r == 3 and limit == nil, c .. "x" .. r .. " " .. tostring(limit))
@@ -878,12 +900,56 @@ do
     ISTimedActionQueue = nil
 end
 
+-- Reuse the candidate list but keep the exact row-major order, the two
+-- rotations and the same one random draw for every non-empty choice.
+do
+    local c = container("toolbox", 20)
+    G.fixedSize[c] = {cols = 4, rows = 3}
+    local L = G.build(c, naked, true)
+    local zr, index, calls = ZombRand, 0, 0
+    local function verify(e)
+        local expected = {}
+        for r = 0, 1 do
+            local w, h = G.dims(e, r)
+            if r == 0 or w ~= h then
+                for y = 0, L.rows - h do
+                    for x = 0, L.cols - w do
+                        if L:fits(x,y,w,h) then table.insert(expected, {x,y,r}) end
+                    end
+                end
+            end
+        end
+        local correct = true
+        ZombRand = function(n)
+            calls = calls + 1
+            if n ~= #expected then correct = false end
+            return index
+        end
+        calls = 0
+        for i, spot in ipairs(expected) do
+            index = i - 1
+            local x,y,r = L:findRandom(e)
+            if spot[1] ~= x or spot[2] ~= y or spot[3] ~= r then correct = false end
+        end
+        if #expected == 0 and L:findRandom(e) then correct = false end
+        check("scatter: all choices identical, " .. #expected .. " spots", correct and calls == #expected)
+    end
+    verify({w = 2, h = 1})
+    L:occupy({w = 2, h = 2}, 1, 0, 0)
+    verify({w = 1, h = 2})
+    verify({w = 1, h = 1})
+    verify({w = 5, h = 5})
+    ZombRand = zr
+    G.fixedSize[c] = nil
+end
+
 -- a car's things found at random places in a game with others too ("m" keys) --------
 do
     local function trunk(mp)
         local car = {classes = {BaseVehicle = true}}
         function car:getSqlId() return 7 end
         function car:getMechanicalID() return 70 end
+        function car:getKeyId() return 29436020 end
         local c = container("TruckBed", 4)
         function c:getParent() return car end
         c:add(item("Mod.KnoxTestShirt", {class = "Clothing"}))
@@ -898,8 +964,50 @@ do
     local sp, mp = trunk(false), trunk(true)
     check("scatter: a car alone (v key)", string.sub(sp.key, 1, 1) == "v" and (sp.placed[1].x ~= 0 or sp.placed[1].y ~= 0),
         sp.key .. " " .. sp.placed[1].x .. "," .. sp.placed[1].y)
-    check("scatter: a car in a game with others (m key)", string.sub(mp.key, 1, 1) == "m" and (mp.placed[1].x ~= 0 or mp.placed[1].y ~= 0),
+    check("scatter: a car in a game with others (m key)", mp.key == "mk29436020,TruckBed" and (mp.placed[1].x ~= 0 or mp.placed[1].y ~= 0),
         mp.key .. " " .. mp.placed[1].x .. "," .. mp.placed[1].y)
+end
+
+-- Author, 2026-12-30. Same vehicle and seat on two clients. The lock
+-- number stays the same when the vehicle is loaded into a new session.
+do
+    local old, writes, slot = KnoxNet, 0, "SeatRearRight"
+    local car = {classes = {BaseVehicle = true}, mechanical = 72827, sql = 2, key = 29436020}
+    function car:getSqlId() return self.sql end
+    function car:getKeyId() return self.key end
+    function car:getMechanicalID() return self.mechanical end
+    local part = {getId = function() return slot end}
+    local c = container("seat", 20)
+    function c:getParent() return car end
+    function c:getVehiclePart() return part end
+    local it = c:add(item("Mod.KnoxTestOne"))
+    local md = it:getModData()
+    md.knox = {k = "m28084,seat", x = 2, y = 1, r = 0}
+    KnoxNet = {mp = function() return true end, itemChanged = function(_, k)
+        if k == "knox" then writes = writes + 1 end
+    end}
+    local key = "mk29436020,SeatRearRight"
+    local dry = G.build(c, naked, true)
+    check("vehicle migration dry", dry.key == key and dry.placed[1].x == 2 and md.knox.k == "m28084,seat" and writes == 0)
+    local first = G.build(c, naked)
+    check("keep legacy vehicle position", first.key == key and md.knox.k == key and md.knox.x == 2 and md.knox.y == 1 and writes == 1)
+    for i = 1, 30 do
+        car.mechanical, car.sql = car.mechanical + 1, car.sql + 1
+        G.build(c, naked)
+    end
+    check("no vehicle position ping-pong", writes == 1 and md.knox.k == key and md.knox.x == 2)
+    slot = "SeatRearLeft"
+    check("different seat with the same container type", G.containerKey(c) == "mk29436020,SeatRearLeft")
+    slot, car.key = "SeatRearRight", 83519586
+    check("different vehicle", G.containerKey(c) == "mk83519586,SeatRearRight")
+    car.key = 0
+    check("zero is a valid generated vehicle key", G.containerKey(c) == "mk0,SeatRearRight")
+    car.key = -1
+    function car:getId() return 254 end
+    check("vehicle with no lock uses shared network id", G.containerKey(c) == "mkn254,SeatRearRight")
+    car.mechanical = 99
+    check("server also ignores local number when no lock", G.containerKey(c, nil, true) == "mkn254,SeatRearRight")
+    KnoxNet = old
 end
 
 -- the player's own sizes (knox_overrides.txt) ----------------------------------------
@@ -1228,4 +1336,57 @@ do
     G.liveGrids[inner.inv] = nil
 end
 
+-- A preset or a client can change what the same bag holds without changing
+-- its weight, count or own base size (audit, 2026-12-30).
+do
+    local bag = item("Base.Bag_Schoolbag", {capacity = 15})
+    bag.inv:add(item("Base.Hammer"))
+    local function area()
+        local w,h = F.get(bag)
+        return w*h
+    end
+    F.useOverrides({"Base.Hammer = 1x1"})
+    local small, epoch = area(), F.rulesEpoch
+    G.liveGrids[bag.inv] = {layout = G.build(bag.inv, naked), prerenderMs = clock}
+    local large = F.withOverrides({["Base.Hammer"] = {w = 5, h = 6}}, area)
+    check("bag: editor preview recalculates child cells", large > small, large)
+    check("bag: preview never leaks", area() == small and F.rulesEpoch == epoch)
+    F.useOverrides({"Base.Hammer = 5x6"})
+    check("bag: live server overrides invalidate growth", area() == large and epoch ~= F.rulesEpoch)
+    G.liveGrids[bag.inv].layout = G.build(bag.inv, naked)
+    bag.inv.items = {}
+    bag.inv:add(item("Base.Nails"))
+    G.bagsChanged()
+    check("bag: equal weight and count, different item", area() == small, area())
+    G.liveGrids[bag.inv] = nil
+end
+
+do
+    check("reload: keep the current game's implementation", currentReloadUnwrapped)
+    ItemBodyLocation = {AMMO_STRAP = 1}
+    Perks, MoodleType = {Reloading = 1}, {PANIC = 1}
+    AmmoType = {SHOTGUN_SHELLS = 1}
+    ItemTag = {RELOAD_FAST_MAGAZINES = 1, RELOAD_FAST_SHELLS = 2, RELOAD_FAST_BULLETS = 3}
+    local p, gun = {}, {}
+    function p:getWornItem() return self.strap end
+    function p:getPerkLevel() return 2 end
+    function p:getMoodles() return self end
+    function p:getMoodleLevel() return 2 end
+    function p:getPrimaryHandItem() return gun end
+    function p:hasEquippedTag() return false end
+    function p:hasWornTag(tag) return tag == ItemTag.RELOAD_FAST_MAGAZINES end
+    function p:getVehicle() return nil end
+    function p:setVariable(_, v) self.speed = v end
+    function gun:getAmmoType() return self.ammo end
+    gun.ammo = AmmoType.SHOTGUN_SHELLS
+    ISReloadWeaponAction.setReloadSpeed(p, false)
+    check("reload: B42.22 shells with holster, no strap", math.abs(p.speed - 0.9) < 0.0001)
+    gun.ammo = 2
+    ISReloadWeaponAction.setReloadSpeed(p, true)
+    check("reload: B42.22 no magazine method", math.abs(p.speed - 0.88) < 0.0001)
+    p.strap = {}
+    check("reload: B42.22 delegate with strap", ISReloadWeaponAction.setReloadSpeed(p) == "native")
+end
+
 print("pass " .. pass .. ", fail " .. fail)
+if fail > 0 then error("footprint checks failed") end

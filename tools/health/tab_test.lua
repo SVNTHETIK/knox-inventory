@@ -5,6 +5,7 @@
 -- a game with others. Only that the tab's Lua goes through without an error and does what it says.
 
 local P, W, G, Model, Care = KnoxHealthPanel, KnoxHealthWounds, KnoxHealthGames, KnoxHealthModel, KnoxHealthCare
+local updateModel = Model.update
 local pass = 0
 
 local function check(name, ok, info)
@@ -13,6 +14,26 @@ local function check(name, ok, info)
         FAIL = FAIL + 1
         say("FAIL " .. name .. (info and (": " .. tostring(info)) or ""))
     end
+end
+
+-- B42.23 has no BodyDamage:getTemperature. Keep the optional older getter.
+do
+    local stats, p, protected, errors = CharacterStat, newPlayer(), pcall, 0
+    local value, danger = KnoxHealthData.temperature(p)
+    check("temperature from CharacterStat", value == "36.9" and danger == 0)
+    CharacterStat = nil
+    pcall = function(f, ...)
+        local ok, answer = protected(f, ...)
+        if not ok then errors = errors + 1 end
+        return ok, answer
+    end
+    local unavailable = KnoxHealthData.temperature(p)
+    pcall = protected
+    check("missing temperature source needs no caught Lua error", unavailable == nil and errors == 0, errors)
+    p.getBodyDamage = function() return {getTemperature = function() return 39 end} end
+    value, danger = KnoxHealthData.temperature(p)
+    check("legacy temperature getter", value == "39.0" and danger == 0.5)
+    CharacterStat = stats
 end
 
 -- the model and the game's menus: not this test's
@@ -266,6 +287,14 @@ frames(2)
 check("turned: no part under the mouse (hit map from the front only)", panel.hoverPart == nil)
 AV.knoxDir = nil
 AV.dir = "S"
+MX, MY, BUTTONS[1] = x, y, true
+panel:onRightMouseDown(x, y)
+MX = x - 40
+frames(2)
+BUTTONS[1] = false
+panel:onRightMouseUp(MX, MY)
+check("rmb drag left wraps past south", AV.dir == "SE", AV.dir)
+AV.knoxDir, AV.dir = nil, "S"
 
 -- 10. glass and a fracture under a dirty bandage, on the leg ---------------------------------------------
 local leg = PLAYER.parts[14]   -- LowerLeg_R (13)
@@ -380,5 +409,363 @@ frames(120)
 PLAY_WIN = false
 check("undo: the splint off", arm.f.getSplintFactor == 0 and G.session(PLAYER) == nil, arm.f.getSplintFactor)
 check("undo: the picture free again", KnoxHealthWounds.force[PLAYER] == nil)
+
+-- Author, 2026-12-30. Changes between the tab's refreshes and between
+-- network acknowledgements must not apply the wrong care or item.
+do
+    local p = newPlayer()
+    local part = p.parts[4]
+    part.f.isDeepWounded, part.f.getDeepWoundTime = true, 10
+    local one = Care.kit(PLAYER)
+    local two = Care.kit(p)
+    check("respawn: no kit from the previous character", one ~= two and two == Care.kit(p))
+    local hidden = p.pocket[1]
+    KnoxSearch = {needs = function() return true end, unseen = function(it) return it == hidden end}
+    Care.dropKitCache(p)
+    local band = Care.stepItem(Care.reachable(p), "bandage")
+    check("unknown bandage not recommended", band == p.bagItems[1])
+    check("kit refuses an unknown bandage", not Care.doStep(p, part, "bandage", hidden))
+    KnoxSearch = nil
+    hidden.container = nil
+    check("cached click after a transfer", not Care.doStep(p, part, "bandage", hidden))
+    p.pocket[2].consumed = true
+    check("pill already consumed", not Care.take(p, p.pocket[2]))
+    local queue = Q.queue
+    Q.queue = {{bodyPart=part, getJobDelta=function() error("timer not created") end}}
+    local original = getPlayerInfoPanel
+    getPlayerInfoPanel = function() return {healthView = {character=p}} end
+    check("progress waits for the Java action", Care.partProgress(p, part) == nil)
+    getPlayerInfoPanel, Q.queue = original, queue
+    part.f.bandaged, part.f.getBandageLife = true, 0
+    check("old bandage", W.record(p, 3, part).cur.id == "unb")
+    part.f.bandaged = false
+    W.record(p, 3, part)
+    part.f.bandaged, part.f.getBandageLife = true, 1
+    W.record(p, 3, part)
+    part.f.getBandageLife = 0
+    check("a second dirty bandage can be removed", W.record(p, 3, part).cur.id == "unb")
+    part.f.bandaged, part.f.stitched = false, true
+    local r = W.record(p, 3, part)
+    CLIENT = true
+    SWITCH["health.games"] = false
+    check("MP: undo stitch begins", G.start(panel, p, r, "xstitch"))
+    W.record(p, 3, part)
+    RUN_ACTIONS(3)
+    G.tick(p)
+    local again
+    for _, step in ipairs(W.record(p, 3, part).steps) do
+        if step.id == "stitch" then again = not step.done end
+    end
+    check("MP: stitch reopens after completion", again and not G.session(p))
+    CLIENT, SWITCH["health.games"] = false, nil
+    local start = knoxWoundGameStart
+    knoxWoundGameStart = function() return false end
+    G.start(panel, p, r, "bandage")
+    RUN_ACTIONS(0.1)
+    G.tick(p)
+    check("game start declined: vanilla timer", not G.session(p).games and Q.queue[1].maxTime == 150)
+    G.cancel(p)
+    knoxWoundGameStart = start
+    G.start(panel, p, r, "bandage")
+    Events.OnPlayerDeath.callback(p)
+    check("death releases the session and canvas", not G.session(p) and not GAME)
+    Q.queue = {}
+    part.f.haveGlass, part.f.haveBullet = true, true
+    check("glass prevents premature stitches", not Care.stepCan(Care.reachable(p), part, "stitch"))
+    local quick = Care.quickTreat(p, part, true)
+    check("the same tweezers can remove glass and a bullet", quick[1] == "ContextMenu_Remove_Glass" and quick[2] == "ContextMenu_Remove_Bullet")
+    p.pocket = {}
+    p.inv.items = p.pocket
+    for i = 1, 4001 do
+        local it = item(string.format("Medical%05d", i))
+        it.container = p.inv
+        p.pocket[i] = it
+    end
+    Care.dropKitCache(p)
+    local kit = Care.kit(p)
+    check("large sorted kit", #kit == 4001 and kit[1].item == p.pocket[1] and kit[4001].item == p.pocket[4001])
+end
+
+-- Author's audit, 2026-12-30. A dry list cannot catch a second transfer
+-- from a bag that will no longer contain the tool when the action begins.
+do
+    local oldClient, oldCU, oldDone, oldQueue = CLIENT, CasualtiesUndead, DONE_ACTIONS, Q.queue
+    local menu = ISInventoryPaneContextMenu
+    local getContainers, transfer = menu.getContainers, menu.transferIfNeeded
+    for _, mp in ipairs({false, true}) do
+        CLIENT, CasualtiesUndead, DONE_ACTIONS, Q.queue = mp, nil, {}, {}
+        local p, label = newPlayer(), mp and "MP " or "SP "
+        local part, shelf = p.parts[3], newPlayer().inv
+        local bag = shelf.items[#shelf.items]
+        shelf.items, p.inv.items = {bag}, {}
+        local tool = item("Tweezers", {container=bag.inv})
+        bag.inv.items = {tool}
+        part.f.haveGlass, part.f.haveBullet = true, true
+        menu.getContainers = function() return list({p.inv, shelf}) end
+        menu.transferIfNeeded = function(actor, it)
+            local source = it:getContainer()
+            if source == actor.inv then return end
+            ISTimedActionQueue.add({name="move", item=it, maxTime=1, effect=function()
+                if it:getContainer() ~= source or not source:contains(it) then
+                    ISTimedActionQueue.clear()
+                    return
+                end
+                for i, v in ipairs(source.items) do
+                    if it == v then table.remove(source.items, i) break end
+                end
+                table.insert(actor.inv.items, it)
+                it.container = actor.inv
+            end})
+        end
+        local function finish()
+            for i = 1, 10 do RUN_ACTIONS(3) end
+            local order = table.concat(DONE_ACTIONS, " ")
+            DONE_ACTIONS = {}
+            return order
+        end
+        local preview = Care.quickTreat(p, part, true)
+        check(label .. "no transfer on preview", #preview == 2 and #Q.queue == 0)
+        Care.quickTreat(p, part, false)
+        check(label .. "one transfer for both extractions", #Q.queue == 3 and Q.queue[1].item == tool)
+        ISTimedActionQueue.clear()
+        Care.quickTreat(p, part, false)
+        check(label .. "new request after cancellation", finish() == "move glass bullet" and p.inv:contains(tool)
+            and not part:haveGlass() and not part:haveBullet() and #Q.queue == 0)
+        part.f.haveGlass, part.f.haveBullet = true, true
+        Care.quickTreat(p, part, false)
+        check(label .. "pocket tool needs no transfer", finish() == "glass bullet")
+        part.f.haveGlass, part.f.haveBullet = true, true
+        CasualtiesUndead = {}
+        Care.quickTreat(p, part, false)
+        check(label .. "CU still queues one step", finish() == "glass" and part:haveBullet())
+        CasualtiesUndead = nil
+        local first = item("Bandage", {bandage=2, container=bag.inv})
+        local second = item("Bandage", {bandage=4, container=bag.inv})
+        bag.inv.items, p.inv.items = {first, second}, {}
+        part.f.haveBullet, part.f.getBurnTime, part.f.isNeedBurnWash = false, 5, true
+        Care.quickTreat(p, part, false)
+        check(label .. "identical types still transfer distinct items", #Q.queue == 4
+            and Q.queue[1].item == first and Q.queue[3].item == second and finish() == "move burn move bandage")
+        local plank = item("Plank", {container=bag.inv})
+        local sheet = item("RippedSheets", {container=bag.inv})
+        bag.inv.items, p.inv.items = {plank, sheet}, {}
+        part.f.getFractureTime = 5
+        Care.quickTreat(p, part, false)
+        check(label .. "two supplies for one splint", finish() == "move move splint"
+            and p.inv:contains(plank) and p.inv:contains(sheet))
+    end
+    CLIENT, CasualtiesUndead, DONE_ACTIONS, Q.queue = oldClient, oldCU, oldDone, oldQueue
+    menu.getContainers, menu.transferIfNeeded = getContainers, transfer
+end
+
+do
+    -- Both a cached click and the automatic choice must skip a bag being
+    -- moved. B42 may still list the bag itself as a second inventory page.
+    local oldClient, oldSearch, oldGrid, oldSafe = CLIENT, KnoxSearch, KnoxGrid, SafeHouse
+    local containers = ISInventoryPaneContextMenu.getContainers
+    for _, mp in ipairs({false, true}) do
+        CLIENT = mp
+        local p, label = newPlayer(), mp and "MP " or "SP "
+        local part = p.parts[3]
+        part.f.scratched, part.f.getScratchTime = true, 5
+        p.pocket[1].type, p.pocket[1].bandage = "RippedSheets", 1
+        local outer = p.pocket[#p.pocket]
+        local function nest(bag)
+            local other = newPlayer()
+            local child = other.pocket[#other.pocket]
+            child.container, bag.inv.items = bag.inv, {child}
+            return child
+        end
+        local middle = nest(outer)
+        local inner = nest(middle)
+        local band = inner.inv.items[1]
+        local function best() return Care.stepItem(Care.reachable(p), "bandage") end
+        local function listed()
+            for _, row in ipairs(Care.kit(p)) do if row.item == band then return true end end
+        end
+        ISInventoryPaneContextMenu.getContainers = function() return list({p.inv, outer.inv, inner.inv}) end
+        KnoxGrid = {pending = {}, pendingEpoch = 0}
+        check(label .. "known nested bandage", listed() and Care.inKit(p, band) and best() == band)
+        local function refused(why)
+            check(label .. why, not Care.doStep(p, part, "bandage", band) and #Q.queue == 0 and best() == p.pocket[1])
+        end
+        middle.hidden = true
+        refused("hidden ancestor")
+        middle.hidden, outer.consumed = false, true
+        refused("consumed ancestor")
+        outer.consumed, outer.inv.blocked = false, middle
+        refused("locked ancestor")
+        outer.inv.blocked, inner.inv.blocked = nil, band
+        refused("locked bandage")
+        inner.inv.blocked = nil
+        KnoxSearch = {needs = function() return true end, unseen = function(it) return it == middle end}
+        refused("unsearched ancestor")
+        KnoxSearch = nil
+        KnoxGrid.pending[outer], KnoxGrid.pendingEpoch = {}, 1
+        refused("moving backpack")
+        check(label .. "old kit invalidated by transfer", not listed())
+        KnoxGrid.pending[outer], KnoxGrid.pending[band], KnoxGrid.pendingEpoch = nil, {}, 2
+        refused("moving medicine")
+        KnoxGrid.pending[band], KnoxGrid.pendingEpoch = nil, 3
+        check(label .. "kit after canceled move", listed())
+        local replacement = item("Bandage", {bandage=4, container=inner.inv})
+        inner.inv.items[1] = replacement
+        check(label .. "replaced item retains stale pointer", not Care.inKit(p, band) and best() == replacement)
+        local a = Care.doStep(p, part, "bandage", replacement)
+        check(label .. "new object selected exactly", a and a.item == replacement and #Q.queue == 1)
+        Q.queue = {}
+        middle.inv.items = {}
+        check(label .. "detached bag still listed", not Care.inKit(p, replacement) and best() == p.pocket[1])
+        local function zero() return 0 end
+        local sq = {getX=zero, getY=zero, getZ=zero}
+        p.getCurrentSquare = function() return sq end
+        SafeHouse = {isSafehouseAllowLoot=function() return true end}
+        inner.container = nil
+        inner.world = {getItem=function() return inner end, getWorldObjectIndex=zero, getSquare=function() return sq end}
+        check(label .. "bag on the floor before floor page", not Care.inKit(p, replacement) and best() == replacement)
+        inner.world.getWorldObjectIndex = function() return -1 end
+        check(label .. "removed floor bag", best() == p.pocket[1])
+        local floor = newPlayer().inv
+        local loose = item("Bandage", {bandage=4, container=floor})
+        loose.world = {getItem=function() return loose end, getWorldObjectIndex=zero, getSquare=function() return sq end}
+        floor.items, floor.kind = {loose}, "floor"
+        ISInventoryPaneContextMenu.getContainers = function() return list({p.inv, floor}) end
+        check(label .. "valid loose bandage", best() == loose)
+        loose.container = nil
+        check(label .. "floor transfer needs a source", best() == p.pocket[1])
+        local other = newPlayer()
+        loose.container = other.inv
+        table.insert(other.pocket, loose)
+        check(label .. "other survivor picked up the bandage", best() == p.pocket[1])
+        loose.container = floor
+        loose.world.getWorldObjectIndex = function() return -1 end
+        check(label .. "removed loose bandage", best() == p.pocket[1])
+        loose.world.getWorldObjectIndex = zero
+        SafeHouse.isSafehouseAllowLoot = function() return false end
+        check(label .. "safehouse rules for loose bandage", best() == (mp and p.pocket[1] or loose))
+        loose.world.getSquare = function() return nil end
+        check(label .. "floor square unloaded", best() == p.pocket[1])
+        floor.items = {}
+        local bag = middle
+        for i = 3, 12 do bag = nest(bag) end
+        check(label .. "twelve nested bags", Care.inKit(p, bag.inv.items[1]) and best() == bag.inv.items[1])
+        bag = nest(bag)
+        check(label .. "kit depth limit", not Care.inKit(p, bag.inv.items[1]) and best() == p.pocket[1])
+    end
+    CLIENT, KnoxSearch, KnoxGrid, SafeHouse = oldClient, oldSearch, oldGrid, oldSafe
+    ISInventoryPaneContextMenu.getContainers = containers
+end
+
+do
+    -- Replacement while an old treatment is suspended. A delayed death
+    -- callback must not stop another player's mini-game or clear the queue.
+    local was, client, enabled = PLAYER, CLIENT, SWITCH["health.games"]
+    CLIENT, SWITCH["health.games"] = true, true
+    local old, fresh = newPlayer(), newPlayer()
+    local function start(p)
+        PLAYER = p
+        local f = p.parts[4].f
+        f.isDeepWounded, f.getDeepWoundTime, f.getBleedingTime = true, 10, 5
+        P:new(0, 0, 1880, 928, 0, {}):quick(p, 3)
+        check("active treatment before replacement", G.session(p) and GAME and #Q.queue == 1)
+    end
+    start(old)
+    local first = GAME
+    local created = Events.OnCreatePlayer.callback
+    if created then created(1, newPlayer()) created(0, old) end
+    check("unrelated creation keeps action", GAME == first and G.session(old))
+    PLAYER = fresh
+    if created then created(0, fresh) end
+    check("replacement discards stale treatment", not G.session(old) and not GAME)
+    check("replacement leaves the timed action alone", #Q.queue == 1)
+    Q.queue = {}
+    start(fresh)
+    local current = GAME
+    Events.OnPlayerDeath.callback(old)
+    check("late death cannot stop new canvas", GAME == current and G.session(fresh) and #Q.queue == 1)
+    G.cancel(fresh)
+    PLAYER, CLIENT, SWITCH["health.games"] = was, client, enabled
+end
+
+do
+    -- Real model update and paint layer generation, only the game drawing
+    -- and the survivor's Java descriptor are stand-ins.
+    local function noop() end
+    local function zero() return 0 end
+    local p, framesBuilt, id = newPlayer(), 0, 1000000000
+    local it = {getID = function() return id end, getBodyLocation = function() return "underwear_bottom" end}
+    local worn = list({{getItem = function() return it end}})
+    p.getWornItems, p.getHumanVisual = function() return worn end, noop
+    local av = {getX=zero, getY=zero, getWidth=zero, getHeight=zero, javaObject={},
+        setSurvivorDesc=function() framesBuilt=framesBuilt+1 end, setDirection=noop, setAnimSetName=noop, setState=noop}
+    SurvivorFactory = {CreateSurvivor=function() return {setFemale=noop, setWornItem=noop,
+        getHumanVisual=function() return {copyFrom=noop} end, getWornItems=function() return {clear=noop} end} end}
+    instanceItem = function() return it end
+    knoxHealthPaint, knoxAvatarMirror = noop, noop
+    local view = {looks = {}}
+    local function update() NOW = NOW + 16 updateModel(av, p, 0, 0, 0, 0, view) end
+    for i=1,20 do update() end
+    check("model retained", framesBuilt == 1, framesBuilt)
+    id = id + 1
+    update()
+    check("worn item replaced", framesBuilt == 2, framesBuilt)
+    p.parts[1].f.bandaged = true
+    update()
+    p.parts[17].f.stitched = true
+    update()
+    p.parts[12].f.getSplintFactor = 1
+    update()
+    check("all three treatment flags refresh the model", framesBuilt == 5, framesBuilt)
+    view.hoverPart = 12
+    update()
+    local layer = av.knoxE.layers
+    check("hover produces a layer", #layer > 0)
+    view.hoverPart = nil
+    for i=1,60 do update() end
+    check("hover fades out and reuses the buffer", layer == av.knoxE.layers and #layer == 0)
+end
+
+-- Tab closed in mid-procedure. Reopening must finish on the current panel
+-- without retaining the old screen, restarting the action or bypassing MP.
+do
+    local was, client, start = PLAYER, CLIENT, knoxWoundGameStart
+    local enabled = SWITCH["health.games"]
+    for i = 1, 4 do
+        PLAYER, CLIENT = newPlayer(), i % 2 == 0
+        SWITCH["health.games"] = true
+        if i > 2 then knoxWoundGameStart = nil end
+        local p, label = PLAYER, "reopen " .. i .. ": "
+        local f = p.parts[4].f
+        f.isDeepWounded, f.getDeepWoundTime, f.getBleedingTime, f.getHealth = true, 10, 5, 62
+        local screen = {}
+        local first = P:new(0, 0, 1880, 928, 0, screen)
+        first:quick(p, 3)
+        local s = G.session(p)
+        check(label .. "single action", s and #Q.queue == 1 and s.mp == CLIENT)
+        check(label .. "old panel released", not luaHolds(G.cur, first) and not luaHolds(G.cur, screen))
+        local nextPanel = P:new(0, 0, 1880, 928, 0, {})
+        local completed, count = 0, #DONE_ACTIONS
+        nextPanel.stepOver = function(self, session, done)
+            if session.player == p and done then completed = completed + 1 end
+            P.stepOver(self, session, done)
+        end
+        for n = 1, 15 do
+            RUN_ACTIONS(3)
+            NOW = NOW + 3000
+            G.tick(p, 0, 0, false, false, 0.1, nextPanel)
+            if not G.session(p) then break end
+        end
+        check(label .. "new panel gets every result", completed == 3, completed)
+        check(label .. "no duplicate steps", #DONE_ACTIONS == count + 3 and f.bandaged and f.stitched
+            and not G.session(p) and #Q.queue == 0, #DONE_ACTIONS - count)
+        local rec = W.record(p, 3, p.parts[4])
+        check(label .. "manual action", G.start(first, p, rec, "xbandage"))
+        check(label .. "manual panel released", not luaHolds(G.cur, first))
+        nextPanel.gameDown = true
+        check(label .. "cancel on current panel", nextPanel:escape() and not nextPanel.gameDown
+            and not G.session(p) and #Q.queue == 0)
+    end
+    PLAYER, CLIENT, knoxWoundGameStart, SWITCH["health.games"] = was, client, start, enabled
+end
 
 say(string.format("health tab: %d passed, %d failed", pass, FAIL))

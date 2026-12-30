@@ -77,6 +77,7 @@ function PLAYER:getInventory() return pocket end
 function PLAYER:getPrimaryHandItem() return self.hand end
 function PLAYER:getSecondaryHandItem() end
 function PLAYER:isDead() return self.dead end
+function PLAYER:isLocalPlayer() return true end
 local q = {}
 ISTimedActionQueue = {queues = {[PLAYER] = {queue = q}}}
 function ISTimedActionQueue.add(a) table.insert(q,a) end

@@ -32,6 +32,7 @@ function item(name, w)
     nextId = nextId + 1
     local it = {name = name, w = w or 0.5, id = nextId, classes = {}}
     it.getName = function(self) return self.name end
+    it.isUnwanted = function(self, player) return self.unwantedBy == player end
     it.isHidden = function() return false end
     it.getID = function(self) return self.id end
     return it
@@ -297,6 +298,7 @@ end}
 
 -- the grids: the weight; things on their way (PENDING[item] = 0..1)
 PENDING = {}
+KnoxActions = {inTakeAll = function(it, player) return not it.locked and not it:isUnwanted(player) end}
 KnoxGrid = {pending = {}}
 function KnoxGrid.weightOf(it) return it.w end
 function KnoxGrid.pendingOf(it) local p = PENDING[it] if p then return {}, p end return nil end
@@ -304,6 +306,7 @@ function KnoxGrid.build() return {} end
 function KnoxGrid.useDelta(a) return a.delta end
 KnoxSearch = {queue = {}, done = 0, spent = 0, container = nil}
 function KnoxSearch.on() return false end
+function KnoxSearch.waiting() return false end
 function KnoxSearch.busy() return false end
 function KnoxSearch.needs() return false end
 function KnoxSearch.unseen() return false end

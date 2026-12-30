@@ -7,9 +7,12 @@ import java.util.Map;
 import me.zed_0xff.zombie_buddy.Patch;
 
 import se.krka.kahlua.integration.annotations.LuaMethod;
+import se.krka.kahlua.vm.KahluaTable;
 import zombie.ZomboidFileSystem;
+import zombie.core.Core;
 import zombie.core.textures.Texture;
 import zombie.core.utils.NativeImage;
+import zombie.ui.UITextBox2;
 
 /**
  * While the Knox screen is open the game counts the mouse as over its
@@ -19,6 +22,33 @@ import zombie.core.utils.NativeImage;
  * selecting tiles no longer makes the character aim, and clicks don't swing.
  */
 public class KnoxInput {
+
+    // A world may close with Tab or R down and no Lua close (30 Dec 2026).
+    static void resetUI() {
+        screenOpen = false;
+        knoxSetRMenuOpen(false);
+        contextDoneAt = 0;
+        inks.clear();
+        // Hard disconnects can bypass Lua :close(). Do not call unfocus()
+        // here: onLostFocus would invoke the old Lua during its reset.
+        if (Core.currentTextEntryBox instanceof UITextBox2 box && ownsField(box.getTable())) {
+            box.doingTextEntry = false;
+            Core.currentTextEntryBox = null;
+        }
+    }
+
+    static boolean ownsField(KahluaTable field) {
+        if (field == null || !(field.rawget("parent") instanceof KahluaTable panel)) return false;
+        KahluaTable cls = panel.getMetatable();
+        if (cls == null || !(cls.rawget("Type") instanceof String type)) return false;
+        return switch (type) {
+            case "KnoxScreen" -> panel.rawget("searchBox") == field;
+            case "KnoxEditor" -> panel.rawget("searchBox") == field || panel.rawget("nameBox") == field;
+            case "KnoxDevPanel" -> panel.rawget("search") == field;
+            case "KnoxTestBench" -> panel.rawget("note") == field;
+            default -> false;
+        };
+    }
 
     /** Set by Lua when the Knox screen opens and closes. */
     public static volatile boolean screenOpen;

@@ -17,16 +17,16 @@ require "Knox/KnoxTheme"
 require "Knox/KnoxWindowDrag"
 require "Knox/KnoxTestBench"
 
-KnoxStudio = ISPanel:derive("KnoxStudio")
+KnoxStudio = KnoxStudio or ISPanel:derive("KnoxStudio")
 local S = KnoxStudio
 local T = KnoxTheme
 local B = KnoxTestBench
 local MOD_ID = T.MOD_ID
 local MARKS = "knox_studio.txt"
 
-S.active = false     -- the mode is on (the panel shown or hidden)
+S.active = S.active or false     -- the mode is on (the panel shown or hidden)
 S.done = S.done or {}
-S.god = false
+S.god = S.god or false
 
 -- The scenes ---------------------------------------------------------------------
 
@@ -79,7 +79,7 @@ local function loadMarks()
     if not r then return end
     local line = r:readLine()
     while line do
-        local id = string.match(line, "^([%d%.]+)|1")
+        local id = string.match(line, "^(%d+%.%d+)|1%s*$")
         if id then S.done[id] = true end
         line = r:readLine()
     end
@@ -124,12 +124,18 @@ local function onFloor(player, ft)
 end
 local function settingsPage(page)
     if not KnoxSettings then return end
-    KnoxSettings.lastPage = page
-    if KnoxSettings.instance then KnoxSettings.instance:close() end
-    KnoxSettings.open()
+    if not KnoxSettings.instance or KnoxSettings.instance.closing then KnoxSettings.open() end
+    if KnoxSettings.instance then KnoxSettings.instance:selectPage(page) end
 end
 local function fluidOf(item)
     return item and item.getFluidContainer and item:getFluidContainer() or nil
+end
+
+-- Restore only the change this panel made, never another character in the same slot.
+local function releaseGod()
+    local owner, slot = S.godOwner, S.godSlot
+    S.god, S.godOwner, S.godSlot = false, nil, nil
+    if owner and getSpecificPlayer(slot) == owner then owner:setGodMod(false) end
 end
 
 S.ACTIONS = {
@@ -146,13 +152,18 @@ S.ACTIONS = {
             end
         end
     end,
-    God = function(p)
-        S.god = not S.god
-        p:setGodMod(S.god)
+    God = function(p, n)
+        if S.god then releaseGod() return end
+        if not p then return end
+        if not p:isGodMod() then
+            p:setGodMod(true)
+            S.godOwner, S.godSlot = p, n or p:getPlayerNum()
+        end
+        S.god = true
     end,
     Vanilla = function()
         Knox.vanillaShot = not Knox.vanillaShot
-        if Knox.vanillaShot and KnoxScreen.instance then KnoxScreen.instance:close() end
+        if Knox.vanillaShot and KnoxScreen and KnoxScreen.instance then KnoxScreen.instance:close() end
     end,
     Cleanup = function(p)
         B.cleanup(p)
@@ -230,6 +241,7 @@ S.ACTIONS = {
     Research = function(p, n)
         local screen = KnoxScreen and KnoxScreen.instance
         if screen and screen.loot then
+            local mp = isClient and isClient()
             for _, c in ipairs(screen.loot.containers or {}) do
                 local cont = c.container
                 if cont and cont:getType() ~= "floor" then
@@ -238,10 +250,12 @@ S.ACTIONS = {
                     for i = 0, items:size() - 1 do
                         local it = items:get(i)
                         if KnoxSearch then KnoxSearch.known[it] = nil end
-                        if it:hasModData() then it:getModData().knoxK = nil end
+                        -- In MP the server owns each character's knowledge, not the item.
+                        if not mp and it:hasModData() then it:getModData().knoxK = nil end
                     end
                 end
             end
+            if KnoxSearch then KnoxSearch.contentsChanged() end
             screen:close()
         end
         Knox.open(n or 0)
@@ -439,9 +453,16 @@ end
 
 function S:player() return getSpecificPlayer(self.playerNum) end
 
-function S:createChildren()
-    T.ensure()
-    local c = T.cell
+-- 2026-12-30 audit: sizes, fitted list labels and buttons are constant between
+-- changes to the theme, scenes or toolbar. A steady frame only moves the rows.
+function S:toolbar()
+    self.tools, self.toolsBottom = self:flow(S.TOOLS, T.pad, self.headerH + T.pad, self:getWidth() - T.pad * 2)
+    self.godLabel, self.vanillaLabel = S.god, Knox.vanillaShot
+    self.btns, self.nav = nil, nil
+end
+
+function S:layout()
+    local c, pad = T.cell, T.pad
     local sw, sh = getCore():getScreenWidth(), getCore():getScreenHeight()
     self:setWidth(math.min(sw - c, math.floor(c * 12.5)))
     self:setHeight(math.min(sh - c, math.floor(c * 13)))
@@ -449,17 +470,32 @@ function S:createChildren()
     self.listW = math.floor(c * 3.8)
     self.rowH = math.floor(c * 0.46)
     self.btnH = math.floor(c * 0.56)
-    self.wrapCache = {}
-    -- (where the list starts depends on the tools' rows: known before the first frame)
-    self.tools, self.toolsBottom = self:flow(S.TOOLS, T.pad, self.headerH + T.pad, self:getWidth() - T.pad * 2)
+    self.rowsCache, self.cards, self.epoch, self.sceneList = nil, {}, T.listEpoch, S.scenes
+    self.ft, self.fc = T.fontH(T.fontText), T.fontH(T.fontCaps)
+    local s = self.headerH - 8
+    self.closeBox = {self:getWidth() - s - 4, 4, s, s}
+    local x, by = self.listW + pad * 2, self:getHeight() - pad - self.btnH
+    local third = math.floor((self:getWidth() - x - pad - 12) / 3)
+    self.footer = {
+        {x, by, third, self.btnH, getText("IGUI_KnoxST_Prev"), id = "prev"},
+        {x + third + 6, by, third, self.btnH, "", id = "done"},
+        {x + (third + 6) * 2, by, third, self.btnH, getText("IGUI_KnoxST_Next"), id = "next"},
+    }
+    self.filmed, self.mark = getText("IGUI_KnoxST_Filmed"), getText("IGUI_KnoxST_MarkFilmed")
+    self.shot, self.voice = T.upper(getText("IGUI_KnoxST_Shot")), T.upper(getText("IGUI_KnoxST_Voice"))
+    self.hint, self.title = getText("IGUI_KnoxST_Hide"), getText("IGUI_KnoxST_Title")
+    self:toolbar()
+    self.doneCount = 0
+    for _, sc in ipairs(S.scenes) do if S.done[sc.id] then self.doneCount = self.doneCount + 1 end end
+end
+
+function S:createChildren()
+    T.ensure()
+    self:layout()
 end
 
 function S:scene() return S.scenes[self.sel] end
-
-function S:closeRect()
-    local s = self.headerH - 8
-    return {self:getWidth() - s - 4, 4, s, s}
-end
+function S:closeRect() return self.closeBox end
 
 --- Buttons laid out left to right from x, y within width w, wrapping: {x, y, w, h, label, id}.
 function S:flow(ids, x, y, w)
@@ -496,22 +532,53 @@ end
 function S:listTop() return self.toolsBottom + T.pad end
 
 function S:rowRect(k)
-    return {T.pad, self:listTop() + (k - 1 - self.scroll) * (self.rowH + 2), self.listW, self.rowH}
+    local row = self:rows()[k]
+    local r = row.box
+    if not r then r = {T.pad, 0, self.listW, self.rowH} row.box = r end
+    r[2] = self:listTop() + (k - 1 - self.scroll) * (self.rowH + 2)
+    return r
 end
 
-function S:wrapped(key, text, font, w)
-    local ck = key .. "|" .. w
-    local v = self.wrapCache[ck]
-    if not v then
-        v = T.wrap(text, font, w)
-        self.wrapCache[ck] = v
+local opts = {}
+local function drawButtons(ui, buttons, mx, my, over, mark)
+    opts.font = T.fontTile
+    for i = 1, #buttons do
+        local b = buttons[i]
+        opts.hover = over and T.inRect(mx, my, b)
+        opts.primary = (b.id == "done" and mark) or (buttons == ui.tools and
+            ((b.id == "God" and S.god) or (b.id == "Vanilla" and Knox.vanillaShot)))
+        T.button(ui, b, b[5], opts)
     end
-    return v
+end
+
+local function sceneCard(self, sc, pw)
+    local d = self.cards[sc]
+    if not d then
+        d = {title = T.wrap(T.upper(sc.title), T.fontCaps, pw),
+             chapter = T.upper(getText("IGUI_KnoxST_Chapter", sc.chapter.n, sc.chapter.title))}
+        if sc.shot ~= "" then d.shot = T.wrap(sc.shot, T.fontText, pw) end
+        if sc.voice ~= "" then d.voice = T.wrap(sc.voice, T.fontText, pw - T.pad * 2) end
+        self.cards[sc] = d
+    end
+    if d.count ~= self.doneCount then
+        d.count = self.doneCount
+        d.heading = d.chapter .. "   " .. d.count .. " / " .. #S.scenes
+    end
+    return d
 end
 
 function S:prerender()
+    if self.epoch ~= T.listEpoch or self.sceneList ~= S.scenes then
+        self:layout()
+        self:go(self.sel)
+        local sw, sh = getCore():getScreenWidth(), getCore():getScreenHeight()
+        self:setX(math.max(-self:getWidth() + 40, math.min(sw - 40, self:getX())))
+        self:setY(math.max(0, math.min(sh - 20, self:getY())))
+    elseif self.godLabel ~= S.god or self.vanillaLabel ~= Knox.vanillaShot then
+        self:toolbar()
+    end
     local w, h, pad = self:getWidth(), self:getHeight(), T.pad
-    local ft, fc = T.fontH(T.fontText), T.fontH(T.fontCaps)
+    local ft, fc = self.ft, self.fc
     local mx, my = self:getMouseX(), self:getMouseY()
     local over = self:isMouseOver()
 
@@ -519,40 +586,35 @@ function S:prerender()
     T.rect(self, 0, 0, w, h, T.color.window)
     T.rect(self, 0, 0, w, self.headerH, T.color.header)
     T.tileFrame(self, 0, 0, w, h, T.color.accent)
-    T.caps(self, getText("IGUI_KnoxST_Title"), 8, math.floor((self.headerH - fc) / 2), T.color.bright)
-    local cr = self:closeRect()
-    local hint = getText("IGUI_KnoxST_Hide")
+    T.caps(self, self.title, 8, math.floor((self.headerH - fc) / 2), T.color.bright)
+    local cr, hint = self:closeRect(), self.hint
     T.text(self, hint, cr[1] - pad - T.measure(T.fontTile, hint), math.floor((self.headerH - T.fontTileH) / 2), T.color.dim, T.fontTile)
     T.closeButton(self, cr[1], cr[2], cr[3], over and T.inRect(mx, my, cr))
-
-    -- the clean shot's tools
-    self.tools, self.toolsBottom = self:flow(S.TOOLS, pad, self.headerH + pad, w - pad * 2)
-    for _, b in ipairs(self.tools) do
-        local on = (b.id == "God" and S.god) or (b.id == "Vanilla" and Knox.vanillaShot)
-        T.button(self, b, b[5], {hover = over and T.inRect(mx, my, b), primary = on, font = T.fontTile})
-    end
+    drawButtons(self, self.tools, mx, my, over)
 
     -- the list, scrolled by the wheel; the scene on show framed in sand
-    local rows = self:rows()
-    local listBottom = h - pad
-    self:setStencilRect(0, self:listTop(), self.listW + pad * 2, listBottom - self:listTop())
-    for k, row in ipairs(rows) do
-        local r = self:rowRect(k)
-        if r[2] + r[4] > self:listTop() and r[2] < listBottom then
-            if row.kind == "chapter" then
+    local rows, top, listBottom = self:rows(), self:listTop(), h - pad
+    self:setStencilRect(0, top, self.listW + pad * 2, listBottom - top)
+    local last = math.min(#rows, self.scroll + math.ceil((listBottom - top) / (self.rowH + 2)))
+    local d = math.floor(self.rowH * 0.34)
+    for k = self.scroll + 1, last do
+        local row, r = rows[k], self:rowRect(k)
+        if row.kind == "chapter" then
+            if not row.text then
                 local text = row.chapter.n .. ". " .. row.chapter.title
-                T.text(self, T.fit(T.upper(text), T.fontTile, r[3]), r[1], r[2] + r[4] - T.fontTileH - 2, T.color.accent, T.fontTile)
-            else
-                local sc = S.scenes[row.i]
-                local on = row.i == self.sel
-                T.rect(self, r[1], r[2], r[3], r[4], on and T.color.header or T.color.cell)
-                if over and T.inRect(mx, my, r) and not on then self:drawRect(r[1], r[2], r[3], r[4], 0.05, 1, 1, 1) end
-                T.border(self, r[1], r[2], r[3], r[4], on and T.color.accent or T.color.border)
-                local d = math.floor(r[4] * 0.34)
-                T.rect(self, r[1] + 6, r[2] + math.floor((r[4] - d) / 2), d, d, S.done[sc.id] and T.color.ok or T.color.tileEdge)
-                T.text(self, T.fit(sc.title, T.fontText, r[3] - d - 18), r[1] + d + 12, r[2] + math.floor((r[4] - ft) / 2),
-                    on and T.color.bright or T.color.text, T.fontText)
+                row.text = T.fit(T.upper(text), T.fontTile, r[3])
             end
+            T.text(self, row.text, r[1], r[2] + r[4] - T.fontTileH - 2, T.color.accent, T.fontTile)
+        else
+            local sc = S.scenes[row.i]
+            local on = row.i == self.sel
+            T.rect(self, r[1], r[2], r[3], r[4], on and T.color.header or T.color.cell)
+            if over and T.inRect(mx, my, r) and not on then self:drawRect(r[1], r[2], r[3], r[4], 0.05, 1, 1, 1) end
+            T.border(self, r[1], r[2], r[3], r[4], on and T.color.accent or T.color.border)
+            T.rect(self, r[1] + 6, r[2] + math.floor((r[4] - d) / 2), d, d, S.done[sc.id] and T.color.ok or T.color.tileEdge)
+            if not row.text then row.text = T.fit(sc.title, T.fontText, r[3] - d - 18) end
+            T.text(self, row.text, r[1] + d + 12, r[2] + math.floor((r[4] - ft) / 2),
+                on and T.color.bright or T.color.text, T.fontText)
         end
     end
     self:clearStencilRect()
@@ -560,71 +622,61 @@ function S:prerender()
     -- the scene
     local sc = self:scene()
     if not sc then return end
-    local x, y = self.listW + pad * 2, self:listTop()
+    local x, y = self.listW + pad * 2, top
     local pw = w - x - pad
-    local filmed = 0
-    for _, s in ipairs(S.scenes) do if S.done[s.id] then filmed = filmed + 1 end end
-    T.text(self, T.upper(getText("IGUI_KnoxST_Chapter", sc.chapter.n, sc.chapter.title)) .. "   " .. filmed .. " / " .. #S.scenes,
-        x, y, T.color.dim, T.fontTile)
+    local card = sceneCard(self, sc, pw)
+    T.text(self, card.heading, x, y, T.color.dim, T.fontTile)
     y = y + T.fontTileH + 6
-    for _, l in ipairs(self:wrapped(sc.id .. "t", T.upper(sc.title), T.fontCaps, pw)) do
-        T.text(self, l, x, y, T.color.accent, T.fontCaps)
+    for i = 1, #card.title do
+        T.text(self, card.title[i], x, y, T.color.accent, T.fontCaps)
         y = y + fc + 2
     end
     y = y + pad
-    local function block(label, key, text, color)
-        if text == "" then return end
-        T.text(self, T.upper(getText(label)), x, y, T.color.dim, T.fontTile)
+    if card.shot then
+        T.text(self, self.shot, x, y, T.color.dim, T.fontTile)
         y = y + T.fontTileH + 4
-        for _, l in ipairs(self:wrapped(sc.id .. key, text, T.fontText, pw)) do
-            T.text(self, l, x, y, color, T.fontText)
+        for i = 1, #card.shot do
+            T.text(self, card.shot[i], x, y, T.color.text, T.fontText)
             y = y + ft + 2
         end
         y = y + pad
     end
-    block("IGUI_KnoxST_Shot", "s", sc.shot, T.color.text)
     -- the voice: on a darker plate, a sand line on the left (the text to read)
-    if sc.voice ~= "" then
-        local lines = self:wrapped(sc.id .. "v", sc.voice, T.fontText, pw - pad * 2)
-        T.text(self, T.upper(getText("IGUI_KnoxST_Voice")), x, y, T.color.dim, T.fontTile)
+    if card.voice then
+        T.text(self, self.voice, x, y, T.color.dim, T.fontTile)
         y = y + T.fontTileH + 4
-        local vh = #lines * (ft + 2) + pad
+        local vh = #card.voice * (ft + 2) + pad
         T.rect(self, x, y, pw, vh, T.color.cell)
         T.rect(self, x, y, 3, vh, T.color.accent)
         local vy = y + math.floor(pad / 2)
-        for _, l in ipairs(lines) do
-            T.text(self, l, x + pad, vy, T.color.bright, T.fontText)
+        for i = 1, #card.voice do
+            T.text(self, card.voice[i], x + pad, vy, T.color.bright, T.fontText)
             vy = vy + ft + 2
         end
         y = y + vh + pad
     end
-    -- its set-up buttons
-    self.btns, y = self:flow(sc.actions, x, y, pw)
-    for _, b in ipairs(self.btns) do
-        T.button(self, b, b[5], {hover = over and T.inRect(mx, my, b), font = T.fontTile})
+    -- Some scenes repeat toolbar buttons, including their current +/- label.
+    if not card.actions or card.y ~= y or card.god ~= S.god or card.vanilla ~= Knox.vanillaShot then
+        card.actions = self:flow(sc.actions, x, y, pw)
+        card.y, card.god, card.vanilla = y, S.god, Knox.vanillaShot
     end
-    -- back, filmed, next - at the bottom
-    local by = h - pad - self.btnH
-    local third = math.floor((pw - 12) / 3)
-    self.nav = {
-        {x, by, third, self.btnH, getText("IGUI_KnoxST_Prev"), id = "prev"},
-        {x + third + 6, by, third, self.btnH, getText(S.done[sc.id] and "IGUI_KnoxST_Filmed" or "IGUI_KnoxST_MarkFilmed"), id = "done"},
-        {x + (third + 6) * 2, by, third, self.btnH, getText("IGUI_KnoxST_Next"), id = "next"},
-    }
-    for _, b in ipairs(self.nav) do
-        T.button(self, b, b[5], {hover = over and T.inRect(mx, my, b), primary = b.id == "done" and S.done[sc.id], font = T.fontTile})
-    end
+    self.btns, self.nav = card.actions, self.footer
+    self.nav[2][5] = S.done[sc.id] and self.filmed or self.mark
+    drawButtons(self, self.btns, mx, my, over)
+    drawButtons(self, self.nav, mx, my, over, S.done[sc.id])
 end
 
 function S:go(i)
     self.sel = math.max(1, math.min(#S.scenes, i))
+    self.btns, self.nav = nil, nil
     -- the chosen scene's row in view
     local rows = self:rows()
     for k, row in ipairs(rows) do
         if row.kind == "scene" and row.i == self.sel then
-            local visible = math.floor((self:getHeight() - T.pad - self:listTop()) / (self.rowH + 2))
+            local visible = math.max(1, math.floor((self:getHeight() - T.pad - self:listTop()) / (self.rowH + 2)))
             if k - 1 < self.scroll + 1 then self.scroll = math.max(0, k - 2) end
             if k > self.scroll + visible then self.scroll = k - visible end
+            break
         end
     end
 end
@@ -642,16 +694,9 @@ function S:onMouseDown(x, y)
         S.stop()
         return true
     end
-    for _, list in ipairs({self.tools or {}, self.btns or {}}) do
-        for _, b in ipairs(list) do
-            if T.inRect(x, y, b) then
-                getSoundManager():playUISound("UIActivateButton")
-                self:run(b.id)
-                return true
-            end
-        end
-    end
-    for _, b in ipairs(self.nav or {}) do
+    -- The footer draws last. A button under it must not run a setup action.
+    for i = 1, self.nav and #self.nav or 0 do
+        local b = self.nav[i]
         if T.inRect(x, y, b) then
             getSoundManager():playUISound("UIActivateButton")
             local sc = self:scene()
@@ -659,19 +704,32 @@ function S:onMouseDown(x, y)
             elseif b.id == "next" then self:go(self.sel + 1)
             elseif sc then
                 S.done[sc.id] = not S.done[sc.id] or nil
+                self.doneCount = self.doneCount + (S.done[sc.id] and 1 or -1)
                 saveMarks()
                 if S.done[sc.id] then self:go(self.sel + 1) end
             end
             return true
         end
     end
-    if x < self.listW + T.pad * 2 and y > self:listTop() then
-        for k, row in ipairs(self:rows()) do
-            if row.kind == "scene" and T.inRect(x, y, self:rowRect(k)) then
-                self.sel = row.i
+    for i = 1, 2 do
+        local list = self.tools
+        if i == 2 then list = self.btns end
+        for j = 1, list and #list or 0 do
+            local b = list[j]
+            if T.inRect(x, y, b) then
                 getSoundManager():playUISound("UIActivateButton")
+                self:run(b.id)
                 return true
             end
+        end
+    end
+    if x < self.listW + T.pad * 2 and y > self:listTop() and y < self:getHeight() - T.pad then
+        local k = self.scroll + 1 + math.floor((y - self:listTop()) / (self.rowH + 2))
+        local row = self:rows()[k]
+        if row and row.kind == "scene" and T.inRect(x, y, self:rowRect(k)) then
+            self.sel, self.btns, self.nav = row.i, nil, nil
+            getSoundManager():playUISound("UIActivateButton")
+            return true
         end
     end
     KnoxWindowDrag.begin(self, x, y, self.headerH)
@@ -683,7 +741,7 @@ KnoxWindowDrag.install(S)
 function S:onRightMouseUp(x, y) return true end
 function S:onMouseWheel(del)
     local rows = #self:rows()
-    local visible = math.floor((self:getHeight() - T.pad - self:listTop()) / (self.rowH + 2))
+    local visible = math.max(1, math.floor((self:getHeight() - T.pad - self:listTop()) / (self.rowH + 2)))
     self.scroll = math.max(0, math.min(math.max(0, rows - visible), self.scroll + (del > 0 and 3 or -3)))
     return true
 end
@@ -691,6 +749,7 @@ end
 -- On and off ---------------------------------------------------------------------
 
 function S.start(playerNum)
+    if S.instance then S.stop() end
     S.load()
     loadMarks()
     local p = S:new(playerNum or 0)
@@ -717,11 +776,15 @@ function S.stop()
     S.instance = nil
     S.active = false
     Knox.vanillaShot = false
-    if S.god then
-        S.god = false
-        local pl = getSpecificPlayer(0)
-        if pl then pl:setGodMod(false) end
-    end
+    releaseGod()
+end
+
+function S.knoxHotReload()
+    local p = S.instance
+    if not p then return end
+    S.load()
+    p:layout()
+    p:go(p.sel)
 end
 
 Events.OnKeyPressed.Add(function(key)

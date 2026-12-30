@@ -117,6 +117,11 @@ public class KnoxViewpoint {
         held = false;
         windowOpen = false;
         panelOwned = false;   // (Knox's panel asks again once its Lua runs)
+        releasePanel();
+        waterFailed = false;
+        searchOn = false;    // no Lua frame callback when all game modules are off
+        hadHidden = false;
+        hiddenLast = 0;
         ClassLoader cl = ClassLoader.getSystemClassLoader();
         if (!has(cl, "viewpoint.FP")) return "";
         field();
@@ -386,6 +391,7 @@ public class KnoxViewpoint {
 
     /** something was left out of the last list: a search is still going on in it */
     private static volatile boolean hadHidden;
+    private static long lastSignature;
 
     /**
      * The panel's signature: while a thing in the container looked at is still
@@ -397,14 +403,25 @@ public class KnoxViewpoint {
      */
     public static long refreshed(long signature) {
         // (Knox's own panel shown: Viewpoint's rows are not seen - no need to rebuild them)
-        if (panelOwned) return signature;
-        return (searchOn && hadHidden) ? signature * 31L + System.currentTimeMillis() / 400L : signature;
+        long result = signature;
+        if (!panelOwned && searchOn) {
+            // Switching from unfiltered rows must work even when no item changed.
+            result = ~signature;
+            if (hadHidden) result ^= System.currentTimeMillis() / 400L;
+        }
+        // One signature covers every group (e.g. fridge and freezer). Forget
+        // the previous build only when Viewpoint will actually rebuild the list.
+        // An empty final group must not cancel an earlier search (30 Dec 2026).
+        if (result != lastSignature) {
+            lastSignature = result;
+            hadHidden = false;
+        }
+        return result;
     }
 
     /** The things of `list` the character has found (the list itself when that is all of them). */
     public static List<InventoryItem> seenOnly(List<InventoryItem> list) {
         hiddenLast = 0;
-        hadHidden = false;
         // (Knox's own panel shown: it asks the search itself - not each thing over again here)
         if (panelOwned || !searchOn || list == null || list.isEmpty()) return list;
         Object fn = LuaManager.getFunctionObject("KnoxViewpointUnseen");
@@ -679,14 +696,24 @@ public class KnoxViewpoint {
         return panel();
     }
 
+    // A pending action or sink can keep the last player and world reachable
+    // after disconnecting or switching the panel off (audit, 30 Dec 2026).
+    private static void releasePanel() {
+        wheelAcc = pressed = 0;
+        takeKey = -1;
+        wasBusy = false;
+        lastFirst = waterObject = waterBuilding = null;
+        lastWater = 0;
+        waterMs = 0;
+    }
+
     /** Knox draws the panel (true) or Viewpoint does. Returns whether Knox does. */
     @LuaMethod(name = "knoxVpPanelOwn", global = true)
     public static boolean knoxVpPanelOwn(boolean on) {
         boolean own = on && panel();
         if (own != panelOwned) {
             panelOwned = own;
-            wheelAcc = 0;
-            pressed = 0;
+            releasePanel();
         }
         return own;
     }

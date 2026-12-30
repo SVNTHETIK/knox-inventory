@@ -15,10 +15,17 @@ public final class KnoxSettingsAudio {
     private static final HashMap<String, Long> sounds = new HashMap<>();
     private static final float MASTER = 0.35f;
 
+    // Author's audit, 2026-12-30. These handles belong to the previous
+    // mixer too. Calling Stop or Release on them after a reload is unsafe.
+    static void forgetMixer() {
+        java.util.Arrays.fill(channels, 0L);
+        sounds.clear();
+    }
+
     @LuaMethod(name = "knoxSettingsSample", global = true)
     public static void sample(String take, double volume) {
         float gain = gain(volume, Core.getInstance().getOptionSoundVolume());
-        if (gain > 0) start(take, gain, false);
+        if (take != null && gain > 0) start(take, gain, false);
     }
 
     @LuaMethod(name = "knoxSettingsLoop", global = true)

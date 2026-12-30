@@ -32,6 +32,7 @@ local function car(id, key, x)
     function part:getDeviceData() return dd end
     local v = {id = id, key = key, x = x, y = 0, open = 0, dd = dd}
     function v:getId() return self.id end
+    function v:isDriver(p) return p.veh == self and not p.passenger end
     function v:getKeyId() return self.key end
     function v:getPartById() return part end
     function v:getX() return self.x end
@@ -46,7 +47,7 @@ local function player(oid, role, x)
     function p:getOnlineID() return self.oid end
     function p:getX() return self.x end
     function p:getY() return self.y end
-    function p:getZ() return 0 end
+    function p:getZ() return self.z or 0 end
     function p:getVehicle() return self.veh end
     return p
 end
@@ -198,7 +199,7 @@ local function javaOf(X)
     function J.knoxNetPosition(slot) return X.slots[slot] and pos(X.slots[slot]) or 0 end
     function J.knoxNetPlaying(slot) local s = X.slots[slot] return s ~= nil and pos(s) < s.len end
     function J.knoxNetStop(slot) X.slots[slot] = nil end
-    function J.knoxNetStopAll() X.slots = {} end
+    function J.knoxNetStopAll() X.slots, X.recv = {}, {} end
     -- the owner's own tracks (KnoxMusic)
     function J.knoxMusicPosition() return X.main and (X.main.pos + (X.main.paused and 0 or clock - X.main.since)) or 0 end
     function J.knoxMusicLength() return X.main and X.main.len or 0 end
@@ -224,7 +225,7 @@ local SERVER, A, B
 local PA, PB
 
 local function events(role)
-    role.handlers = {OnClientCommand = {}, OnServerCommand = {}, OnTick = {}, OnGameStart = {}}
+    role.handlers = {OnClientCommand = {}, OnServerCommand = {}, OnTick = {}, OnGameStart = {}, OnCreatePlayer = {}}
     local E = {}
     for name, list in pairs(role.handlers) do E[name] = {Add = function(f) table.insert(list, f) end} end
     return E
@@ -243,8 +244,9 @@ local function makeClient(name, p, files)
     for k, f in pairs(J) do X.G[k] = f end
     X.G.isClient = function() return true end
     X.G.isServer = function() return false end
-    X.G.getSpecificPlayer = function() return p end
+    X.G.getSpecificPlayer = function() return X.p end
     X.G.sendClientCommand = function(pl, module, cmd, args)
+        if cmd == "hello" then X.hellos = (X.hellos or 0) + 1 end
         local t = sent[name] or {}
         sent[name] = t
         table.insert(t, clock)
@@ -399,17 +401,29 @@ run(700)
 check("seek: B at A's place (1 s)", near(B.G.knoxNetPosition(0), A.G.knoxMusicPosition(), 1000))
 
 -- 3. distance, doors, passenger -----------------------------------------------------------------
-PB.x = 15
+-- The same curve as the driver outside. The setting for others scales
+-- the result, the far limit does not change the radio's zombie range.
+local base = 0.8 * 0.8 * 1.8 * 0.7 * 0.55 * 0.85
+local far = (5 + 20 * 0.8) * 4
+check("near: same gain as the driver", near(volNear, base * (1 - 5 / far) ^ 2, 0.00001))
+PB.x = far / 2
 run(400)
 s = slotOf(B, FILES.a.h)
-check("farther: quieter, darker", s and s.vol < volNear and s.dark > 0.5)
+check("half range: quarter volume, half muffling", s and near(s.vol, base / 4, 0.00001) and near(s.dark, 0.5, 0.00001))
 local shutVol = s and s.vol or 0
 CAR1.open = 1
 run(400)
 s = slotOf(B, FILES.a.h)
 check("a door open: louder", s and s.vol > shutVol and s.open == 1)
 CAR1.open = 0
-PB.x = 60
+PB.x = far - 1
+run(400)
+s = slotOf(B, FILES.a.h)
+check("just inside the limit", s and near(s.vol, base / (far * far), 0.00001))
+PB.x = far
+run(400)
+check("silent at the limit, still near enough for updates", slotCount(B) == 0 and any(B.MN.C.heard))
+PB.x = far + 16
 run(1500)
 check("out of range: B stops, the server says off", slotCount(B) == 0 and not any(B.MN.C.heard))
 PB.x = 5
@@ -458,12 +472,17 @@ CAR1.dd.power = true
 run(1000)
 
 -- 7. the parked car: both heard ------------------------------------------------------------------
-A.R.parked = {vehicle = CAR2, playing = true, list = {{name = "a.mp3", kind = "file"}}, at = 1, range = 25, hold = false}
+PA.veh = CAR2
+run(1150)
+PA.veh = CAR1
+A.R.parked = {vehicle = CAR2, playing = true, list = {{name = "a.mp3", kind = "file"}}, at = 1, range = 25,
+    volume = 0.4, fx = false, hold = false}
 A.park = {pos = 5000, since = clock, len = 180000}
 PB.x = 20
 run(1500)
 check("parked and main both heard", slotOf(B, FILES.a.h) ~= nil and slotOf(B, FILES.b.h) ~= nil)
 check("two streams on the server", SERVER.MN.S.streams["1|1"] ~= nil and SERVER.MN.S.streams["1|2"] ~= nil)
+check("parked car keeps its own knob", SERVER.MN.S.streams["1|2"] and SERVER.MN.S.streams["1|2"].vol == 0.4)
 A.R.parked = nil
 A.park = nil
 run(1000)
@@ -588,5 +607,206 @@ end
 ownerPlays(A, "a.mp3", 0)
 run(15000)
 check("parts lost: asked again, B has the file", B.cache[FILES.a.h] == true and slotOf(B, FILES.a.h) ~= nil)
+
+-- 17. a change inside EVENT_MS used to be lost until the 5 s heartbeat
+game()
+run(1000)
+PA.veh = CAR1
+ownerPlays(A, "a.mp3", 0)
+run(300)
+A.MM.paused, A.main.paused = true, true
+run(850)
+local early = slotOf(B, FILES.a.h)
+check("early pause sent after rate limit", early and early.paused)
+as(SERVER, function() SERVER.MN.serverOff(PA, {slot=1, n=1}) end)
+as(B, function()
+    B.MN.onOff({o=1, slot=1, n=1})
+    B.MN.onOff({o=1, slot=1, n="bad"})
+end)
+check("delayed stop ignored by both", SERVER.MN.S.streams["1|1"] and slotOf(B, FILES.a.h) == early)
+local oldReads = A.chunksRead
+A.switches.musicShare = false
+as(A, function() A.MN.onNeed({h=FILES.a.h, from=0, to=0}) end)
+check("switched off: not a single extra read", A.chunksRead == oldReads)
+A.switches.musicShare = true
+SCFG.share = 0
+run(11000)
+as(SERVER, function() SERVER.MN.serverHello(PA, {java=true, hear=true}) end)
+run(800)
+check("server switch reaches both clients", not A.MN.C.cfg.share and not B.MN.C.cfg.share)
+check("server switch clears active slots", not any(SERVER.MN.S.streams) and slotCount(B) == 0)
+
+-- 18. being a passenger never authorizes an announcement for the car.
+game()
+run(1000)
+PA.veh, PA.passenger = CAR1, true
+ownerPlays(A, "a.mp3", 0)
+run(1300)
+check("passenger without a driving history announces nothing", not any(SERVER.MN.S.streams))
+PA.passenger = false
+run(5000)
+check("driver's next state accepted", slotCount(B) == 1)
+
+-- 19. keep the nearest four even if the candidates arrive out of order.
+as(B, function()
+    PB.veh, PB.x = nil, 0
+    for i = 3, 70 do
+        local id = 100 + i
+        B.vehicles[id] = car(id, 1111, (71 - i) / 2)
+        B.MN.onState({o=i, slot=1, veh=id, key=1111, h=FILES.a.h, sz=FILES.a.sz, ext="mp3",
+            pos=1, len=90000, pl=true, vol=1, rng=20, fx=false, n=clock})
+    end
+    B.MN.C.lookAt = 0
+    B.MN.clientTick()
+    local list = B.MN.C.list
+    check("four nearest cars in order", #list == 4 and list[1].veh == 7 and list[2].veh == 170
+        and list[3].veh == 169 and list[4].veh == 168 and slotCount(B) == 4)
+end)
+
+-- 20. Both links may deliver the final off before the preceding state.
+game()
+run(1000)
+PA.veh = CAR1
+do
+    local k = "1|1"
+    local state = {slot=1, veh=7, key=1111, h=FILES.a.h, sz=FILES.a.sz, ext="mp3",
+        pos=1, len=90000, pl=true, vol=1, rng=20, fx=false, n=clock}
+    as(SERVER, function()
+        SERVER.MN.serverOff(PA, {slot=1,n=clock})
+        SERVER.MN.serverState(PA, state)
+        check("server: late state cannot undo a stop", not SERVER.MN.S.streams[k])
+        state.n = clock + 1
+        SERVER.MN.serverState(PA, state)
+        check("server: later restart accepted", SERVER.MN.S.streams[k] ~= nil)
+        SERVER.MN.serverOff(PA, {slot=1,n=state.n})
+        SERVER.MN.serverState(PA, state)
+        check("server: duplicate cannot revive a stopped slot", not SERVER.MN.S.streams[k])
+    end)
+    local st, off
+    for _, m in ipairs(queue) do
+        if m.to == B and m.cmd == "st" then st = m.args end
+        if m.to == B and m.cmd == "off" then off = m.args end
+    end
+    check("listener notices have distinct revisions", st and off and st.rev and off.rev > st.rev)
+    as(B, function()
+        B.MN.onOff(off)
+        B.MN.onState(st)
+        check("listener: delayed state after stop ignored", not B.MN.C.heard[k])
+    end)
+    queue = {}
+    local old = PA
+    PA = player(1,"New",2)
+    PA.veh, state.n = CAR1, 1
+    as(SERVER, function()
+        SERVER.MN.serverHello(PA, {java=true, hear=true})
+        SERVER.MN.serverState(PA, state)
+        SERVER.MN.serverOff(old, {slot=1,n=clock+10})
+        check("server: reused id starts from its own clock", SERVER.MN.S.streams[k] and SERVER.MN.S.streams[k].n == 1)
+    end)
+    deliver()
+    as(B, function()
+        B.MN.onOff(off)
+        check("listener: old connection cannot silence a new one", B.MN.C.heard[k] and B.MN.C.heard[k].n == 1)
+    end)
+end
+
+-- 21. B42 AddCoopPlayer creates the next character without a new OnGameStart.
+do
+    local function created(X, index, p)
+        if index == 0 then X.p = p end
+        as(X, function()
+            for _, f in ipairs(X.handlers.OnCreatePlayer) do f(index, p) end
+        end)
+    end
+    for _, role in ipairs({"A", "B"}) do
+        game()
+        run(1000)
+        if role == "A" then PA = player(1, "A", 2); created(A, 0, PA)
+        else PB = player(2, "B", 5); created(B, 0, PB) end
+        PA.veh = CAR1
+        ownerPlays(A, "a.mp3", 0)
+        run(12000)
+        local pf = SERVER.MN.S.prefs
+        check("respawn " .. role .. ": new character announced once", (role == "A" and A or B).hellos == 2
+            and pf[1] and pf[1].player == PA and pf[2] and pf[2].player == PB)
+        check("respawn " .. role .. ": music reaches listener", slotCount(B) == 1)
+    end
+    game()
+    run(1000)
+    PA.veh = CAR1
+    ownerPlays(A, "a.mp3", 0)
+    run(600)
+    local before = B.MN.C
+    created(B, 1, player(3, "B", 10))
+    check("second local player keeps the first connection", B.MN.C == before and slotCount(B) == 1)
+    PB = player(2, "B", 5)
+    created(B, 0, PB)
+    check("respawn clears old receiver and slots", B.MN.C ~= before and not B.MN.C.answered
+        and not any(B.MN.C.heard) and slotCount(B) == 0)
+    run(1600)
+    check("same id hears active stream before next 5 s pulse", slotCount(B) == 1)
+    PB = player(4, "B", 5)
+    created(B, 0, PB)
+    run(1600)
+    local pf = SERVER.MN.S.prefs
+    check("new id hears active stream, old id gone", not pf[2] and pf[4] and pf[4].player == PB and slotCount(B) == 1)
+    B.switches.musicHear = false
+    PB = player(4, "B", 5)
+    created(B, 0, PB)
+    run(1600)
+    check("respawn respects hear off", pf[4] and not pf[4].hear and slotCount(B) == 0)
+    game()
+    run(1000)
+    PA.veh = CAR1
+    ownerPlays(A, "b.mp3", 0)
+    run(450)
+    check("file in flight at respawn", any(B.MN.C.dls) and any(B.recv))
+    PB = player(2, "B", 5)
+    created(B, 0, PB)
+    check("old download released", not any(B.MN.C.dls) and not any(B.recv))
+    run(3500)
+    check("new character can fetch file again", B.begins == 2 and slotOf(B, FILES.b.h) ~= nil)
+    -- The radio is still on when the driver dies. Do not retain driving
+    -- permissions or the stream until the next proximity sweep.
+    PA = player(1, "A", 2)
+    created(A, 0, PA)
+    run(150)
+    check("new owner id cannot inherit the old car", not any(SERVER.MN.S.streams)
+        and not SERVER.MN.S.prefs[1].car and slotCount(B) == 0)
+    PA.veh = CAR1
+    ownerPlays(A, "a.mp3", 0)
+    run(1100)
+    check("replacement driver can start a new stream", slotOf(B, FILES.a.h) ~= nil)
+end
+
+-- 22. Same effective distance upstairs and downstairs, including
+-- the extra 15 tiles for updates beyond the audible range.
+do
+    game()
+    run(1000)
+    PA.veh = CAR1
+    ownerPlays(A, "a.mp3", 0)
+    local function at(x, y, z)
+        PB.x, PB.y, PB.z = x, y, z
+        run(1500)
+        return slotOf(B, FILES.a.h)
+    end
+    local level = at(17, 0, 0)
+    local vol = level and level.vol
+    check("same floor reference", vol and near(vol, base * (1 - 17 / far) ^ 2, 0.00001))
+    for _, sign in ipairs({1, -1}) do
+        local outside = at(3, 4, sign * 4)
+        check("four floors cost twelve tiles " .. sign, outside and vol and near(outside.vol, vol, 0.00001))
+        check("audible edge " .. sign, at(far - 13, 0, sign * 4) ~= nil)
+        check("silent with updates " .. sign, not at(far - 12, 0, sign * 4) and any(B.MN.C.heard))
+        check("update edge " .. sign, not at(far + 3, 0, sign * 4) and any(B.MN.C.heard))
+        check("beyond update edge " .. sign, not at(far + 4, 0, sign * 4) and not any(B.MN.C.heard))
+        check("zero horizontal budget " .. sign, not at(0, 0, sign * 33) and any(B.MN.C.heard))
+        check("negative budget " .. sign, not at(0, 0, sign * 34) and not any(B.MN.C.heard))
+    end
+    PB.veh = CAR1
+    local aboard = at(150, 0, 34)
+    check("same vehicle wins over stale coordinates", aboard and aboard.dark == -1)
+end
 
 print("DONE pass=" .. pass .. " fail=" .. fail)

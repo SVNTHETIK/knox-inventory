@@ -158,7 +158,7 @@ end
 --- The magazines carried, known fuller first, not known last (the order is made only
 --- on opening and after an action: not while one is being loaded).
 local function sortMags(list)
-    table.sort(list, function(a, b)
+    KnoxSort(list, function(a, b)
         local ka, kb = K.is(a) and a:getCurrentAmmoCount() + 1 or 0, K.is(b) and b:getCurrentAmmoCount() + 1 or 0
         if ka ~= kb then return ka > kb end
         return a:getID() < b:getID()
@@ -193,7 +193,7 @@ local function boxRows(player, gun, rows)
             table.insert(found, newRow("box", box, name))
         end
     end
-    table.sort(found, function(a, b) return a.name < b.name end)
+    KnoxSort(found, function(a, b) return a.name < b.name end)
     for _, r in ipairs(found) do table.insert(rows, r) end
     -- (all of them at once, two or more: the author 2026-11-14 - "пункт который открывает все
     -- пачки патронов"; under the boxes' rows)
@@ -568,11 +568,20 @@ function M.close()
     release()
 end
 
+-- Rows refer to the actual items and their containers. Keep a pending right
+-- click alive across the fold, not the old list (author, 30 Dec 2026).
+local function releaseRows()
+    table.wipe(M.rows)
+    M.gun, M.allMags, M.strip, M.tex, M.ink = nil, nil, nil, nil, nil
+    if not M.armed then M.player = nil end
+end
+
 --- At once, nothing left (dead, an error, back to the main menu).
 function M.abort()
     release()
     M.state, M.armed, M.armedItem, M.job, M.heldRack = nil, nil, nil, nil, nil
     M.jobRound, M.armedRound = nil, nil
+    releaseRows()
 end
 
 --- The element over the whole screen: it takes the clicks and the wheel while the menu is open.
@@ -605,7 +614,7 @@ function M.open(player, key)
     sizes()
     M.player, M.key = player, key
     M.rows, M.sel, M.strip = {}, 1, nil
-    if not M.build(player, false) then return false end
+    if not M.build(player, false) then releaseRows() return false end
     local now = getTimestampMs()
     M.state, M.openMs, M.lastMs = "open", now, now
     M.refreshMs, M.recountMs = now, now
@@ -1276,7 +1285,10 @@ function M.frame(ui)
     local now = getTimestampMs()
     if M.armed then fireArmed(now) end
     local state = M.state
-    if not state then return end
+    if not state then
+        if not M.armed then M.player = nil end
+        return
+    end
     if state == "open" and not stillOpen(M.player) then
         M.close()
         state = M.state
@@ -1285,7 +1297,10 @@ function M.frame(ui)
         local t = math.min(1, T.anim((now - M.foldMs) / FOLD_MS, "anim.rmenu"))
         local k = (1 - t) * (1 - t)
         if k > 0.01 and M.H then foldPlate(ui, k) end
-        if t >= 1 then M.state = nil end
+        if t >= 1 then
+            M.state = nil
+            releaseRows()
+        end
         return
     end
     local player = M.player
@@ -1540,6 +1555,7 @@ end
 
 Events.OnGameStart.Add(function()
     -- (a world entered with it left on: the Java part outlives the Lua)
+    if M.inNews and KnoxNewsLive then KnoxNewsLive.leave() end
     if knoxSetRMenuOpen then pcall(knoxSetRMenuOpen, false) end
     M.syncHide(true)
     if not T.active or M.layer then return end

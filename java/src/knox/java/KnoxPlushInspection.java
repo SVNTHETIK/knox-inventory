@@ -32,7 +32,6 @@ final class KnoxPlushInspection {
     static float smooth(float a,float b,float x){float v=clamp((x-a)/(b-a),0,1);return v*v*(3-2*v);}
     static Vector3f v(float x,float y,float z){return new Vector3f(x,y,z);}
     static Quaternionf q(){return new Quaternionf();}
-    static Vector3f copy(Vector3f a){return new Vector3f(a);}
     static Vector3f vec(float[] a,int i){return v(a[i],a[i+1],a[i+2]);}
 
     private static CompletableFuture<Void> work = CompletableFuture.completedFuture(null);

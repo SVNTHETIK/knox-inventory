@@ -93,6 +93,26 @@ function D.sourceInfo()
     return D.sourceOf(D.entity, D.source)
 end
 
+-- A held stack can outlive its view. Validate every member on release
+-- before changing stack IDs or taking over a queued move (2026-12-30).
+-- The game's floor list can be rebuilt under the mouse.
+function D.canMove(e, view)
+    if not e or e.ghost or e.reserved then return false end
+    local from = view and (view.container or (view.layout and view.layout.container)) or e.sourceContainer
+    local search = KnoxSearch and KnoxSearch.needs
+        and KnoxSearch.needs(from or (e.item and e.item:getContainer()))
+    for _, it in ipairs(e.items) do
+        if KnoxGrid.pending[it] or (search and KnoxSearch.unseen(it)) then return false end
+        local c = it:getContainer()
+        if not c or (from and c ~= from) then
+            if (from and from:getType() ~= "floor") or (c and c:getType() ~= "floor")
+                    or not (it.getWorldItem and it:getWorldItem()) then return false end
+        end
+        from = from or c
+    end
+    return true
+end
+
 --- Called every frame; drops the drag when the button was released outside any target.
 function D.update()
     if not D.entity then return end
@@ -118,16 +138,16 @@ end
 
 -- A toolbox and the hammer inside it already count towards the shelf's
 -- weight. Only the server-backed nested move handles this (Ryen, 2026-12-26).
-local function unpacking(item, dest)
-    if not (KnoxNestedTransfer and isClient and isClient()) then return false end
+local function unpacking(item, dest, player)
+    if not (KnoxNestedTransfer and KnoxNestedTransfer.route and isClient and isClient()) then return false end
     local src = item:getContainer()
     return src and KnoxNestedTransfer.unpackFits(src, dest, item)
-        and KnoxNestedTransfer.furniture(src:getOutermostContainer()) ~= nil
+        and KnoxNestedTransfer.route(player, src, dest) ~= nil
 end
 
 --- May `item` go into container `dest` at all (not counting grid space)?
 --- @return boolean ok, string|nil why  (a translation key when there is something to tell)
-function D.allowedIn(item, dest, player)
+function D.allowedIn(item, dest, player, fresh)
     -- a bag can't go inside itself, nor inside a bag that is (deep) inside it
     if not item or not dest then return false end
     local c, depth, seen = dest, 0, nil
@@ -146,10 +166,10 @@ function D.allowedIn(item, dest, player)
         c = holder:getContainer()
     end
     if item:getContainer() == dest then return true end          -- taking off into the same container
-    local why = KnoxGrid.nestRefusal(item, dest, player)         -- bags in bags: the bag outside grows
+    local why = KnoxGrid.nestRefusal(item, dest, player, fresh)  -- bags in bags: the bag outside grows
     if why then return false, why end
     if not dest:isItemAllowed(item) then return false end
-    if player and not dest:hasRoomFor(player, item) and not unpacking(item, dest) then return false end
+    if player and not dest:hasRoomFor(player, item) and not unpacking(item, dest, player) then return false end
     return true
 end
 
@@ -171,7 +191,8 @@ function D.joinTarget(layout, e, candidates)
     for _, t in ipairs(candidates or layout.placed) do
         -- (not a stack a search has not found yet: the thing would vanish into it)
         -- (nor a locked stack: what is locked is not added to by the quick moves)
-        if not t.overflow and KnoxGrid.canMerge(e, t) and not (KnoxSearch and KnoxSearch.unseen(t.item))
+        if not t.overflow and not (KnoxGrid.pending and KnoxGrid.pending[t.item])
+                and KnoxGrid.canMerge(e, t) and not (KnoxSearch and KnoxSearch.unseen(t.item, t))
                 and not (KnoxActions and KnoxActions.isLocked(t)) then
             return t
         end
@@ -193,7 +214,7 @@ end
 function D.weightRoom(layout, e, player)
     local more = layout.inKg
     if not (layout.free and player and more and more > 0) then return true end
-    if unpacking(e.items[1], layout.container) then return true end
+    if unpacking(e.items[1], layout.container, player) then return true end
     local ok, room = pcall(function() return layout.container:hasRoomFor(player, more + tileKg(e)) end)
     return not ok or room == true
 end
@@ -256,8 +277,7 @@ end
 
 -- Dropping a weapon part (a laser, a scope, a sling...) onto a gun puts it on the gun (the author
 -- 2026-11-14) - on its tile in a grid or in a hand slot: the game's action, as its menu does it
--- (ISInventoryPaneContextMenu.onUpgradeWeapon: the gun into the main inventory if needed, a
--- screwdriver in hand if there is one). Only where it goes: its place on the gun free, the gun whole.
+-- (without moving the gun to the pockets). Only where it goes: its place on the gun free, the gun whole.
 
 --- Would this part go on this gun now?
 function D.partFits(part, weapon, player)
@@ -298,8 +318,8 @@ end
 --- Put the part on the gun.
 function D.attachPart(player, weapon, part)
     -- (at once, no action: the author 2026-11-14, KnoxGridView.putPartOn)
-    if KnoxGridView and KnoxGridView.putPartOn and KnoxGridView.putPartOn(player, weapon, part) then return end
-    ISInventoryPaneContextMenu.onUpgradeWeapon(weapon, part, player)
+    if KnoxGridView and KnoxGridView.putPartOn then return KnoxGridView.putPartOn(player, weapon, part) end
+    return ISInventoryPaneContextMenu.onUpgradeWeapon(weapon, part, player)
 end
 
 -- Dropping a magazine or rounds onto a gun in a body slot - the back, a hand, both hands (the
@@ -353,9 +373,9 @@ function D.intoBag(bag, player, fresh)
     end
     local inv = bag.item:getInventory()
     local ok, layout, x, y, rr = false, nil, nil, nil, nil
-    local allowed, why = D.allowedIn(e.item, inv, player)
+    local allowed, why = D.allowedIn(e.item, inv, player, fresh)
     if allowed then
-        layout = KnoxGrid.build(inv, player)
+        layout = KnoxGrid.build(inv, player, not fresh)
         -- Match settle without changing the stack during a hover.
         local t = D.joinTarget(layout, e)
         if t then x, y, rr = t.x, t.y, t.r
@@ -389,6 +409,12 @@ local function tooFar(player, e, dest)
     return farOnGround(e.item, player)
         or (from and not KnoxActions.isReachable(from, player))
         or (dest and not KnoxActions.isReachable(dest, player)) or false
+end
+
+-- A body slot is also a drop target, without a destination grid.
+-- Recheck reach on release, never reuse the hover answer (2026-12-30).
+function D.canEquip(player)
+    return D.canMove(D.entity, D.source) and not tooFar(player, D.entity)
 end
 
 --- For the drop preview: is the dragged tile too far from its place or from
@@ -444,6 +470,28 @@ local function outOfReach(player, e, dest)
     return far
 end
 
+local function reserve(layout, e, x, y, r)
+    local w, h = KnoxGrid.dims(e, r)
+    layout:occupy({item = e.item, items = e.items, w = w, h = h, reserved = true}, x, y, 0)
+end
+
+-- A selection may span several windows. A secondary item may have
+-- left reach or already be moving while the first is fine (2026-12-30).
+local function settleExtras(player, extras, layout)
+    local dest = layout.container
+    for _, ex in ipairs(extras) do
+        local e = ex.entity
+        if e.item:getContainer() ~= dest and D.canMove(e, ex.view) and not tooFar(player, e, dest)
+                and D.allowedIn(e.item, dest, player, true) then
+            local x, y, r, joined = D.settle(layout, e, player)
+            if x then
+                D.moveTo(player, e, D.sourceOf(e, ex.view), layout, x, y, r)
+                if not joined then reserve(layout, e, x, y, r) end
+            end
+        end
+    end
+end
+
 --- Drop the dragged tile (and the selection with it) into a bag.
 local function dropIntoBag(bag, player, source, extras)
     local e = D.entity
@@ -464,33 +512,18 @@ local function dropIntoBag(bag, player, source, extras)
     local x, y, r, joined = D.settle(layout, e, player)
     if not x then return false end
     D.moveTo(player, e, source, layout, x, y, r)
-    if not joined then
-        local w, h = KnoxGrid.dims(e, r)
-        layout:occupy({item = e.item, items = e.items, w = w, h = h, reserved = true}, x, y, 0)
-    end
-    for _, ex in ipairs(extras) do
-        local te = ex.entity
-        if te.item ~= bag.item and D.allowedIn(te.item, layout.container, player) then
-            local fx, fy, fr, fjoined = D.settle(layout, te, player)
-            if fx then
-                D.moveTo(player, te, D.sourceOf(te, ex.view), layout, fx, fy, fr)
-                if not fjoined then
-                    local tw, th = KnoxGrid.dims(te, fr)
-                    layout:occupy({item = te.item, items = te.items, w = tw, h = th, reserved = true}, fx, fy, 0)
-                end
-            end
-        end
-    end
+    if not joined then reserve(layout, e, x, y, r) end
+    settleExtras(player, extras, layout)
     return true
 end
 
 --- Could the dragged tile go into this container at all (dropped on its name:
 --- a row of the surroundings list, a header)? Not into the one it lies in.
-function D.canDropInto(container, player)
+function D.canDropInto(container, player, fresh)
     local e = D.entity
     if not e or not container then return false end
     if e.item:getContainer() == container and not e.fromBody then return false end
-    return D.allowedIn(e.item, container, player)
+    return D.allowedIn(e.item, container, player, fresh)
 end
 
 --- Drop the dragged tile (and the selection with it) into a container given
@@ -498,8 +531,8 @@ end
 --- first free place.
 function D.dropInto(container, player)
     local e = D.entity
-    if not e then return false end
-    local ok, why = D.canDropInto(container, player)
+    if not D.canMove(e, D.source) then D.cancel() return false end
+    local ok, why = D.canDropInto(container, player, true)
     if ok and outOfReach(player, e, container) then ok, why = false, "IGUI_Knox_TooFar" end
     local source, extras = D.sourceInfo(), D.extras
     D.cancel()
@@ -526,36 +559,21 @@ function D.dropInto(container, player)
         return false
     end
     D.moveTo(player, e, source, layout, x, y, r)
-    if not joined then
-        local w, h = KnoxGrid.dims(e, r)
-        layout:occupy({item = e.item, items = e.items, w = w, h = h, reserved = true}, x, y, 0)
-    end
-    for _, ex in ipairs(extras) do
-        local te = ex.entity
-        if te.item:getContainer() ~= container and D.allowedIn(te.item, container, player) then
-            local fx, fy, fr, fjoined = D.settle(layout, te, player)
-            if fx then
-                D.moveTo(player, te, D.sourceOf(te, ex.view), layout, fx, fy, fr)
-                if not fjoined then
-                    local tw, th = KnoxGrid.dims(te, fr)
-                    layout:occupy({item = te.item, items = te.items, w = tw, h = th, reserved = true}, fx, fy, 0)
-                end
-            end
-        end
-    end
+    if not joined then reserve(layout, e, x, y, r) end
+    settleExtras(player, extras, layout)
     return true
 end
 
 --- Can the dragged tile go at x,y of this layout?
 --- @return boolean ok, string|nil why
-function D.canDrop(layout, x, y, player, merge)
+function D.canDrop(layout, x, y, player, merge, fresh)
     local e = D.entity
     if not e or not layout then return false end
     local dest = layout.container
     local sameGrid = sourceContainer() == dest
     if merge then
         if sameGrid then return true end
-        return D.allowedIn(e.item, dest, player)
+        return D.allowedIn(e.item, dest, player, fresh)
     end
     local w, h = D.dims()
     -- the overflow rows take nothing (no limit: there are none - under the last row the grid grows)
@@ -574,7 +592,7 @@ function D.canDrop(layout, x, y, player, merge)
     -- as near to it as it can; the author's bench 2026-11-08)
     if not layout:fits(x, y, w, h, ignore, true) then return false end
     if sameGrid then return true end
-    return D.allowedIn(e.item, dest, player)
+    return D.allowedIn(e.item, dest, player, fresh)
 end
 
 local DROP_NEIGHBORS = {{1, 0}, {-1, 0}, {0, 1}, {0, -1}}
@@ -591,7 +609,7 @@ local function nearbyDrop(view, x, y, part, player, mx, my, distance)
                 local dx = math.max(px - mx, 0, mx - (px + pw))
                 local dy = math.max(py - my, 0, my - (py + ph))
                 local d = dx * dx + dy * dy
-                if d < distance and D.canDrop(L, nx, ny, player, nil) then
+                if d < distance and D.canDrop(L, nx, ny, player, nil, true) then
                     bestX, bestY, distance = nx, ny, d
                 end
             end
@@ -609,7 +627,7 @@ function D.tryDropFallback(view, x, y, player)
         D.rotate()
         rx, ry = view:dropCell()
         local ok
-        ok, rotateWhy = D.canDrop(L, rx, ry, player, nil)
+        ok, rotateWhy = D.canDrop(L, rx, ry, player, nil, true)
         if ok then return rx, ry, true end
         D.rotate()
     end
@@ -638,9 +656,19 @@ function D.moveTo(player, e, source, layout, x, y, r)
     e.stackUndo = nil
     -- the floor in a car (KnoxLootPanel.carFloor): out of it, as the game drops
     -- things from a car - through the door, onto the ground by it (LBBz, 2026-10-19)
-    if layout.container:getType() == "floor" and player:getVehicle() then
+    if layout.container:getType() == "floor" and player:getVehicle()
+            and not (KnoxNestedTransfer and KnoxNestedTransfer.route
+                and KnoxNestedTransfer.route(player, e.item:getContainer(), layout.container)) then
         for _, item in ipairs(e.items) do
-            if not item:isFavorite() then ISInventoryPaneContextMenu.dropItem(item, player:getPlayerNum()) end
+            if not item:isFavorite() then
+                if not (KnoxNestedTransfer and KnoxNestedTransfer.dropFromCar
+                        and KnoxNestedTransfer.dropFromCar(player, item, layout.key, x, y, r)) then
+                    ISInventoryPaneContextMenu.dropItem(item, player:getPlayerNum())
+                end
+            elseif undo and item:getModData().knoxS == undo.id and undo[item] ~= undo.id then
+                -- A favourite stays where it was, including its original stack.
+                KnoxGrid.setStackId({item}, undo[item])
+            end
         end
         return
     end
@@ -656,7 +684,7 @@ function D.moveTo(player, e, source, layout, x, y, r)
     local nested = KnoxNestedTransfer and KnoxNestedTransfer.route
         and KnoxNestedTransfer.route(player, fromContainer, layout.container) ~= nil
     KnoxGrid.writePending(e, layout.key, x, y, r, nested)
-    if layout.free and not unpacking(e.item, layout.container) then
+    if layout.free and not (nested and KnoxNestedTransfer.unpackFits(fromContainer, layout.container, e.item)) then
         layout.inKg = (layout.inKg or 0) + tileKg(e)   -- (D.weightRoom)
     end
     local playerNum = player:getPlayerNum()
@@ -688,6 +716,11 @@ end
 --- Put the dragged tile(s) at x,y of the target view's container.
 function D.drop(view, x, y, player)
     local e = D.entity
+    if not D.canMove(e, D.source) then D.cancel() return false end
+    -- Check the other side too. A stale tile may still point at a magazine,
+    -- gun, bag or stack that somebody just took (audit, 2026-12-30).
+    local target = view:isMouseOver() and view:entityUnderMouse()
+    if target and target ~= e and not D.canMove(target, view) then D.cancel() return false end
     local radioTile, radio = D.radioTarget(view)
     if radioTile then
         local far = outOfReach(player, e, radio:getContainer())
@@ -734,7 +767,7 @@ function D.drop(view, x, y, player)
     end
     local layout = view.layout
     local merge = D.mergeTarget(view)
-    local ok, why = D.canDrop(layout, x, y, player, merge)
+    local ok, why = D.canDrop(layout, x, y, player, merge, true)
     if not ok and not why and not merge then
         local x2, y2 = D.tryDropFallback(view, x, y, player)
         if x2 then x, y, ok = x2, y2, true end
@@ -790,22 +823,8 @@ function D.drop(view, x, y, player)
     -- other selected tiles: first free spots in the same grid (never within
     -- their own container: those stay where they are)
     if fromGrid ~= layout.container or #extras > 0 then
-        local w, h = KnoxGrid.dims(e, r)
-        layout:occupy({item = e.item, items = e.items, w = w, h = h, reserved = true}, x, y, 0)
-        for _, ex in ipairs(extras) do
-            local te = ex.entity
-            if te.item:getContainer() ~= layout.container and D.allowedIn(te.item, layout.container, player) then
-                local src = D.sourceOf(te, ex.view)
-                local fx, fy, fr, fjoined = D.settle(layout, te, player)
-                if fx then
-                    D.moveTo(player, te, src, layout, fx, fy, fr)
-                    if not fjoined then
-                        local tw, th = KnoxGrid.dims(te, fr)
-                        layout:occupy({item = te.item, items = te.items, w = tw, h = th, reserved = true}, fx, fy, 0)
-                    end
-                end
-            end
-        end
+        reserve(layout, e, x, y, r)
+        settleExtras(player, extras, layout)
     end
     view:markDirty()
     return true

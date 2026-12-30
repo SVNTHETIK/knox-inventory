@@ -1,16 +1,11 @@
 -- The health tab and Casualties Undead (workshop 3805748433, mod id
 -- CasualtiesUndead) - taken over from the author's Grid Character Hub.
 --
--- CU works with the game's health panel, and most of it reaches Knox's untouched:
---   * its treatments are the game's timed actions turned into minigames; the
---     quick treatment and the drops queue those same actions;
---   * its body part menu entries (amputate, tourniquet, procedures, stumps) are
---     added in ISHealthPanel.doBodyPartContextMenu, which Knox's menus call;
--- What it draws itself is redone here: its stumps and conditions become chips
--- on the part's card, its missing limbs can't be hovered or dropped on, its
--- complication risk is written on each treatment, its vitals stand under the
--- overall health. Everything goes through CU's own API at call time, guarded: a
--- CU update that renames something only loses the extras.
+-- The treatment menu comes from ISHealthPanel, including CU's options,
+-- complication risks and timed actions. Only query an installed CU at
+-- call time. Missing limbs and medical supplies still use its own tests.
+-- The author's 19 October and 10 November revisions retired the vitals
+-- chart and dropping an item on a wound.
 
 KnoxHealthCU = KnoxHealthCU or {}
 local Compat = KnoxHealthCU
@@ -104,43 +99,12 @@ function Compat.chips(patient, bp, add)
     end)
 end
 
--- Items: CU's for what CU would offer on a body part ("CU:..." keys next to the
--- game's menu label keys; Compat.itemCheck turns a key into the item test).
+-- Treatment keys for a part, alongside the game's menu labels.
 local SWALLOW = {
     diuretic = "CasualtiesUndead.Diuretic",
     anticoagulant = "CasualtiesUndead.Anticoagulant",
     antibiotics = "Base.Antibiotics",
 }
-local PROC_TYPES = {
-    decompress = {"CasualtiesUndead.ChestNeedle"},
-    fluids = {"CasualtiesUndead.SalineBag"},
-    strap = {"Base.Bandage", "Base.BandageBox", "Base.RippedSheets", "Base.RippedSheetsDirty"},
-}
-local SAW_TAGS = {"base:saw", "base:smallsaw", "base:crudesaw"}
-local BLADE_CATEGORIES = {"SMALL_BLADE", "LONG_BLADE", "AXE", "SPEAR"}
-
-local function typeIn(types)
-    local set = {}
-    for _, t in ipairs(types) do set[t] = true end
-    return function(item) return set[item:getFullType()] == true end
-end
-
-local function isSaw(item)
-    local L = api().Limbs
-    for _, name in ipairs(L.SAW_TAGS or SAW_TAGS) do
-        if L.hasTag(item, name) then return true end
-    end
-    return false
-end
-
-local function isBlade(item)
-    if not (instanceof(item, "HandWeapon") and not item:isRanged()) or not WeaponCategory then return false end
-    for _, cat in ipairs(BLADE_CATEGORIES) do
-        if WeaponCategory[cat] and item:isOfWeaponCategory(WeaponCategory[cat]) then return true end
-    end
-    return false
-end
-
 --- Adds the CU keys for a body part to `keys` (kind: one status, nil: the whole part).
 function Compat.treatmentKeys(patient, bp, kind, keys)
     local CU = api()
@@ -189,148 +153,11 @@ function Compat.treatmentKeys(patient, bp, kind, keys)
     end)
 end
 
---- The item test for a "CU:..." key (nil for other keys).
-function Compat.itemCheck(key)
-    if type(key) ~= "string" or string.sub(key, 1, 3) ~= "CU:" then return nil end
-    local CU = api()
-    if not CU then return nil end
-    if key == "CU:tourniquet" then return typeIn({"CasualtiesUndead.Tourniquet"}) end
-    if key == "CU:saw" then return isSaw end
-    if key == "CU:heat" then return function(item) return CU.Heat.isTool(item) end end
-    if key == "CU:defib" then return typeIn({CU.Defib.ITEM}) end
-    local id = string.match(key, "^CU:prosthetic:(.+)$")
-    if id then return function(item) return CU.Limbs.fitsLimb(id, item:getFullType()) end end
-    local proc = string.match(key, "^CU:proc:(.+)$")
-    if proc then
-        if PROC_TYPES[proc] then return typeIn(PROC_TYPES[proc]) end
-        if proc == "trepan" then return isSaw end
-        if proc == "debride" or proc == "fasciotomy" then return isBlade end
-        return nil
-    end
-    local s = string.match(key, "^CU:swallow:(.+)$")
-    if s and SWALLOW[s] then return typeIn({SWALLOW[s]}) end
-    return nil
-end
-
 --- Is this one of CU's items (it belongs in the health tab's kit)?
 function Compat.isMedical(item)
     if not api() then return false end
     local m = item:getModule()
     return m == "CasualtiesUndead"
-end
-
--- Vitals (pulse, blood pressure, SpO2, blood volume), coloured by the thresholds
--- of CU's own chart; nil without CU or with its vitals report off.
-local vitalsCache = {}
-local VITALS_MS = 400
-
-function Compat.vitals(patient)
-    local CU = api()
-    if not (CU and CU.Physio and patient and ISCUVitalsUI) then return nil end
-    return guard(function()
-        if not ISCUVitalsUI:enabled() then return nil end
-        local now = getTimestampMs()
-        local c = vitalsCache[patient]
-        if not c or now - c.t > VITALS_MS then
-            c = {t = now, v = CU.Physio.read(patient)}
-            vitalsCache[patient] = c
-        end
-        local v = c.v
-        if not v then return nil end
-        local dead = v.rhythm == "arrest"
-        return {
-            {label = getText("IGUI_KnoxHP_VitalPulse"), value = dead and "---" or tostring(math.floor(v.bpm + 0.5)),
-             level = dead and 3 or ((v.bpm >= 130 or v.bpm <= 48 or v.rhythm ~= "sinus") and 2 or 1)},
-            {label = getText("IGUI_KnoxHP_VitalBP"), value = string.format("%d/%d", v.systolic, v.diastolic),
-             level = v.shock and 3 or (v.systolic < 100 and 2 or 1)},
-            {label = "SpO2", value = string.format("%d%%", v.saturation),
-             level = v.hypoxic and 3 or (v.saturation < 94 and 2 or 1)},
-            {label = getText("IGUI_KnoxHP_VitalBlood"), value = string.format("%d%%", math.floor(v.volume * 100 + 0.5)),
-             level = v.volume < 0.6 and 3 or (v.volume < 0.82 and 2 or 1)},
-        }
-    end)
-end
-
--- Drops: CU's items on a body part start CU's action there through CU's own menu
--- functions. true: done; "menu": the part's menu should open instead (a choice
--- to make, or why it can't be done); nil: the game's drop.
-local function stumpAt(CU, patient, part)
-    local L = CU.Limbs
-    if not (L and L.anyAmputation(patient)) then return nil end
-    for _, id in ipairs(L.ORDER) do
-        local e = L.entry(patient, id)
-        if e and L.stumpPartName(id, e.level) == part then return id, e end
-    end
-    return nil
-end
-
-local function dropOne(CU, doctor, patient, bp, item)
-    local Mn = CU.Menus
-    if not (Mn and doctor and patient) then return nil end
-    local part = BodyPartType.ToString(bp:getType())
-    local full = item:getFullType()
-    if full == "CasualtiesUndead.Tourniquet" then
-        local Tq = CU.Tourniquet
-        if Tq and Tq.enabled() and Tq.PARTS[part] and not Tq.active(patient, bp) and bp:getBleedingTime() > 0 then
-            Mn.tourniquet(doctor, patient, bp, item, false)
-            return true
-        end
-        return "menu"
-    end
-    if CU.Defib and full == CU.Defib.ITEM then
-        if (part == "Torso_Upper" or part == "Neck") and not CU.Defib.refuse(doctor, patient) then
-            Mn.defib(doctor, patient)
-            return true
-        end
-        return "menu"
-    end
-    local id, e = stumpAt(CU, patient, part)
-    if id and not e.sealed and CU.Heat and CU.Heat.isTool(item) then
-        if CU.Heat.temp(item) >= CU.Heat.threshold() then
-            Mn.cauterize(doctor, patient, item, id)
-            return true
-        end
-        return "menu"
-    end
-    if id and e.sealed and not e.prosthetic and CU.Limbs.fitsLimb(id, full) then
-        Mn.fitProsthetic(doctor, patient, item, id)
-        return true
-    end
-    if isSaw(item) and CU.Limbs.PART[part] and CU.sandbox("Amputation", true) == true then return "menu" end
-    local C, Pr = CU.Conditions, CU.Procedures
-    if C and Pr then
-        for proc, types in pairs(PROC_TYPES) do
-            if proc ~= "strap" and typeIn(types)(item) and C.wants(patient, proc) then
-                local site = Pr.LIST[proc] and Pr.LIST[proc].site
-                if type(site) == "function" then site = site(patient) end
-                local onSite = site and site:getType() == bp:getType()
-                if proc == "fluids" then onSite = string.find(part, "Arm") ~= nil or string.find(part, "Hand") ~= nil end
-                if onSite and not Pr.refuse(doctor, patient, proc) then
-                    Mn.procedure(doctor, patient, proc)
-                    return true
-                end
-                return "menu"
-            end
-        end
-    end
-    local spec = Mn.MEDICINE and Mn.MEDICINE[full]
-    if spec and spec.swallow and doctor == patient then
-        Mn.swallow(doctor, item)
-        return true
-    end
-    return nil
-end
-
-function Compat.dropItems(doctor, patient, bp, items)
-    local CU = api()
-    if not CU then return nil end
-    return guard(function()
-        for _, item in ipairs(items) do
-            local res = dropOne(CU, doctor, patient, bp, item)
-            if res then return res end
-        end
-        return nil
-    end)
 end
 
 -- Status menus: CU's entries that treat a game status stay in that status' menu.

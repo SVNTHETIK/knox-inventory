@@ -136,7 +136,7 @@ function instanceItem(ft)
     function it.isRanged() return false end
     function it.isRoundChambered() return false end
     function it.getAllWeaponParts() return jlist({}) end
-    function it.getDirtyness() return 0 end
+    function it.getDirtiness() return 0 end
     function it.getBloodlevel() return 0 end
     function it.getWetness() return 0 end
     function it.getHolesNumber() return 0 end

@@ -26,23 +26,30 @@ local COLS = 8                -- cells across
 local REBUILD_MS = 300        -- what is found is gathered again this often
 local DRAG_START_PX = 5
 local DOUBLE_CLICK_MS = 350
-local MAX_DEPTH = 2           -- bags in bags in a container: this deep
+local MAX_DEPTH = 3           -- same depth as KnoxGridView.countIn, including the root
 
---- Containers to look in, in order: {container, name, mine}.
-local function sources(screen, player)
-    local out, seen = {}, {}
+--- Containers to look in, in order: {container, name, mine}. When only the
+--- button needs a number, count on this walk instead (audit, 2026-12-30).
+local function sources(screen, player, q)
+    local out, seen, n = not q and {}, {}, 0
     local function add(c, name, mine, depth)
         if not c or seen[c] then return end
         seen[c] = true
-        table.insert(out, {container = c, name = name, mine = mine})
-        if depth >= MAX_DEPTH then return end
+        if out then
+            table.insert(out, {container = c, name = name, mine = mine})
+            if depth >= MAX_DEPTH then return end
+        end
         -- the bags lying in it, each a group of its own
         local items = c:getItems()
         for i = 0, items:size() - 1 do
             local it = items:get(i)
-            if instanceof(it, "InventoryContainer") and it:getInventory()
-                    and not (KnoxSearch and KnoxSearch.unseen(it)) and not KnoxGrid.isEquippedNow(it, player) then
-                add(it:getInventory(), it:getDisplayName(), mine, depth + 1)
+            local bag = depth < MAX_DEPTH and instanceof(it, "InventoryContainer")
+            if (q or bag) and not it:isHidden() and not (KnoxSearch and KnoxSearch.unseen(it)) then
+                local hit = q and KnoxGridView.hit(it, q)
+                if (hit or bag) and not KnoxGrid.isEquippedNow(it, player) then
+                    if hit then n = n + 1 end
+                    if bag then add(it:getInventory(), out and it:getDisplayName(), mine, depth + 1) end
+                end
             end
         end
     end
@@ -50,7 +57,7 @@ local function sources(screen, player)
     local loot = screen.loot
     for _, c in ipairs(loot and loot.containers or {}) do
         local cont = c.container
-        if not c.locked and (cont:getType() == "floor" or KnoxLootPanel.isSeen(cont)) then
+        if cont and not c.locked and (cont:getType() == "floor" or KnoxLootPanel.isSeen(cont)) then
             add(cont, c.name, false, 1)
         end
     end
@@ -58,7 +65,7 @@ local function sources(screen, player)
     for _, s in ipairs(screen.inventory and screen.inventory.sections or {}) do
         add(s.view.container, s.title, true, 1)
     end
-    return out
+    return out or n
 end
 
 function W:new(screen, playerNum)
@@ -70,6 +77,7 @@ function W:new(screen, playerNum)
     o.background = false
     o.moveWithMouse = false   -- moved by its header, see KnoxWindowDrag
     o.groups = {}
+    o.tileBounds, o.closeBounds, o.takeBounds, o.takeStyle = {}, {}, {}, {}
     o.total = 0
     o.scroll = 0
     o.builtMs = 0
@@ -96,10 +104,16 @@ function W:metrics()
     return m
 end
 
---- First free place of a w x h tile in an occupancy grid of COLS columns.
-local function place(occ, w, h)
-    for y = 0, 200 do
-        for x = 0, COLS - w do
+-- Author's audit, 2026-12-30. Occupied cells only grow while packing one
+-- group. For each size, resume after its last fit. The row below the
+-- bottom is always free, even in a search longer than 201 rows.
+local function place(occ, nextSlot, rows, w, h)
+    local size = h * COLS + w
+    local first = nextSlot[size] or 0
+    local row = math.floor(first / COLS)
+    local start = first - row * COLS
+    for y = row, rows do
+        for x = start, COLS - w do
             local free = true
             for yy = y, y + h - 1 do
                 for xx = x, x + w - 1 do
@@ -111,11 +125,56 @@ local function place(occ, w, h)
                 for yy = y, y + h - 1 do
                     for xx = x, x + w - 1 do occ[yy * COLS + xx] = true end
                 end
+                nextSlot[size] = y * COLS + x + w
                 return x, y
             end
         end
+        start = 0
     end
-    return 0, 0
+end
+
+local function bigger(a, b)
+    local sa, sb = a.w * a.h, b.w * b.h
+    if sa ~= sb then return sa > sb end
+    return a.item:getFullType() < b.item:getFullType()
+end
+
+-- A stack can hold keys with different names. The button counts only
+-- matching, known items. Take, drag and the right-click menu must use
+-- exactly those items, without changing the stack or its grid.
+local function foundTile(e, q, container, old)
+    if e.reserved then return end
+    local items = e.items
+    local part
+    for i, it in ipairs(items) do
+        if not (KnoxSearch and KnoxSearch.unseen(it)) and KnoxGridView.hit(it, q) then
+            if part then part[#part + 1] = it end
+        elseif not part then
+            if #items == 1 then return end
+            part = {}
+            for k = 1, i - 1 do part[k] = items[k] end
+        end
+    end
+    items = part or items
+    if not items[1] then return end
+    -- This is a new, read-only grid, even when nothing in it changed.
+    -- Keep only an exact match, including every member in the same order.
+    if old and old.item == items[1] and #old.items == #items and old.part == (part ~= nil)
+            and old.w == e.w and old.h == e.h and old.r == e.r and old.ghost == e.ghost
+            and old.x == e.x and old.y == e.y and not old.stackUndo then
+        local same = true
+        for i = 2, #items do
+            if old.items[i] ~= items[i] then same = false break end
+        end
+        if same then return old end
+    end
+    if not part then
+        local snapshot = {}
+        for i = 1, #items do snapshot[i] = items[i] end
+        items = snapshot
+    end
+    return {item = items[1], items = items, w = e.w, h = e.h, r = e.r, ghost = e.ghost,
+        x = e.x, y = e.y, part = part ~= nil, sourceContainer = container}
 end
 
 -- The groups live on from one gathering to the next (by their container), so
@@ -135,67 +194,79 @@ function W:rebuild()
     local now = getTimestampMs()
     self.builtMs = now
     self.query = q
-    local fresh = {}
+    self.canTake = false
+    local old, oldBy, fresh = self.groups, {}, {}
+    for _, g in ipairs(old) do oldBy[g.container] = g end
     if q and (player or self.previewSources) then
         for _, src in ipairs(self.previewSources or sources(self.screen, player)) do
-            local L = KnoxGrid.build(src.container, player)
-            local tiles = {}
+            local L = KnoxGrid.build(src.container, player, true)
+            local o = oldBy[src.container]
+            local same = o and not o.gone and o.inputs
+            local inputs = {}
             for _, e in ipairs(L.placed) do
                 -- (a thing on its way out of here: its faded copy, which the grid
                 -- also shows; what is on its way in shows where it comes from)
-                if not e.reserved and not (KnoxSearch and KnoxSearch.unseen(e.item))
-                        and KnoxGridView.entityHit(e, q) then
-                    table.insert(tiles, e)
+                local previous = same and o.inputs[#inputs + 1]
+                local tile = foundTile(e, q, src.container, previous)
+                if tile then
+                    if not src.mine and not tile.ghost then self.canTake = true end
+                    if tile ~= previous then same = false end
+                    inputs[#inputs + 1] = tile
                 end
             end
-            if #tiles > 0 then
+            if same and #inputs == #o.inputs then
+                o.src = src
+                fresh[#fresh + 1] = o
+            elseif #inputs > 0 then
                 -- biggest first, packed into a strip as wide as the window
-                table.sort(tiles, function(a, b)
-                    local sa, sb = a.w * a.h, b.w * b.h
-                    if sa ~= sb then return sa > sb end
-                    return a.item:getFullType() < b.item:getFullType()
-                end)
-                local occ, rows, n = {}, 0, 0
+                local tiles = {}
+                for i = 1, #inputs do tiles[i] = inputs[i] end
+                KnoxSort(tiles, bigger)
+                local occ, nextSlot, rows, n = {}, {}, 0, 0
                 for _, e in ipairs(tiles) do
                     local w, h = KnoxGrid.dims(e, e.r)
                     if w > COLS then w, h = h, w end
                     w = math.min(w, COLS)
-                    e.fx, e.fy = place(occ, w, h)
+                    e.fx, e.fy = place(occ, nextSlot, rows, w, h)
                     e.fw, e.fh = w, h
                     rows = math.max(rows, e.fy + h)
                     n = n + #e.items
                 end
-                table.insert(fresh, {src = src, tiles = tiles, rows = rows, n = n, container = src.container})
+                table.insert(fresh, {src = src, inputs = inputs, tiles = tiles, rows = rows, n = n,
+                    countText = tostring(n), container = src.container})
             end
         end
     end
     -- carry the groups over: what they showed, where they are, how solid
-    local old, oldBy = self.groups or {}, {}
-    for _, g in ipairs(old) do oldBy[g.container] = g end
     local seen = {}
     for _, g in ipairs(fresh) do
         local o = oldBy[g.container]
         seen[g.container] = true
-        if o and not o.gone then
+        if o and o ~= g and not o.gone then
             g.y, g.a, g.plate = o.y, o.a, o.plate
             g.leaving = o.leaving or {}
             g.arrive = o.arrive or {}
             local was, has = {}, {}
             for _, e in ipairs(o.tiles) do was[e.item] = e end
             for _, e in ipairs(g.tiles) do has[e.item] = e end
+            for i = #g.leaving, 1, -1 do
+                if has[g.leaving[i].e.item] then table.remove(g.leaving, i) end
+            end
             for item, e in pairs(was) do
-                if not has[item] then table.insert(g.leaving, {e = e, ms = now}) end
+                if not has[item] then
+                    g.arrive[item] = nil
+                    table.insert(g.leaving, {e = e, ms = now})
+                end
             end
             for item in pairs(has) do
                 if not was[item] then g.arrive[item] = now end
             end
-        else
+        elseif o ~= g then
             g.a, g.leaving, g.arrive = 0, {}, {}   -- (a new group: fades in where it belongs)
         end
     end
     -- groups that are gone stay a moment, fading, where they were
-    local merged = {}
-    for _, g in ipairs(fresh) do table.insert(merged, g) end
+    local merged = fresh
     for i, o in ipairs(old) do
         if not seen[o.container] then
             if not o.gone then o.gone, o.goneMs = true, now end
@@ -228,10 +299,12 @@ end
 function W:animate()
     local m = self:metrics()
     local now = getTimestampMs()
-    local dt = math.min(100, now - (self.animMs or now))
+    local dt = math.max(0, math.min(100, now - (self.animMs or now)))
     self.animMs = now
-    local fade = T.animOn and not T.animOn("anim.found") and 1 or math.min(1, dt / FADE_MS)
-    local keep = {}
+    local instant = T.animOn and not T.animOn("anim.found")
+    local fade = instant and 1 or math.min(1, dt / FADE_MS)
+    local k = instant and 1 or math.min(1, dt / SLIDE_MS)
+    local keep = 0
     local y = 0
     for _, g in ipairs(self.groups) do
         if g.gone then
@@ -240,10 +313,9 @@ function W:animate()
             g.a = math.min(1, (g.a or 0) + fade)
         end
         if not (g.gone and g.a <= 0) then
-            table.insert(keep, g)
-            g.target = y
+            keep = keep + 1
+            self.groups[keep] = g
             if g.y == nil then g.y = y end
-            local k = (T.animOn and not T.animOn("anim.found")) and 1 or math.min(1, dt / SLIDE_MS)
             g.y = g.y + (y - g.y) * k
             if math.abs(y - g.y) < 0.5 then g.y = y end
             -- (a group going takes less and less room)
@@ -251,7 +323,7 @@ function W:animate()
             y = y + groupH(m, g) * share
         end
     end
-    self.groups = keep
+    for i = #self.groups, keep + 1, -1 do self.groups[i] = nil end
     self.contentH = y
     local maxH = self.previewMaxH or self.screen:getHeight() - self:getY() - T.cell
     local h = m.headerH + T.pad + math.max(T.cell, math.floor(y + 0.5))
@@ -260,29 +332,14 @@ function W:animate()
     self.scroll = math.max(0, math.min(self.scroll, self.contentH - (self:getHeight() - m.headerH - T.pad)))
 end
 
---- (kept for the open: lay out at once)
-function W:layout()
-    self:animate()
-end
 --- Number of things found, for the button (counted by the window's own rule).
 function W.count(screen)
     local w = W.instance
-    if w and w.query == KnoxGridView.query() then return w.total end
     local q = KnoxGridView.query()
+    if w and w.screen == screen and w.query == q then return w.total end
     local player = screen:player()
     if not q or not player then return 0 end
-    local n = 0
-    for _, src in ipairs(sources(screen, player)) do
-        local items = src.container:getItems()
-        for i = 0, items:size() - 1 do
-            local it = items:get(i)
-            if not KnoxGrid.isEquippedNow(it, player) and not (KnoxSearch and KnoxSearch.unseen(it))
-                    and KnoxGridView.hit(it, q) then
-                n = n + 1
-            end
-        end
-    end
-    return n
+    return sources(screen, player, q)
 end
 
 -- Geometry ---------------------------------------------------------------------------
@@ -301,36 +358,52 @@ function W:closeRect()
     local m = self:metrics()
     local mg = T.barMargin(m.headH)
     local s = m.headH - mg * 2
-    return {self:getWidth() - m.frame - mg - s, m.frame + mg, s, s}
+    local r = self.closeBounds
+    r[1], r[2], r[3], r[4] = self:getWidth() - m.frame - mg - s, m.frame + mg, s, s
+    return r
 end
 
 --- "Take all": as tall as the close cross, a margin left of it.
-function W:takeRect()
-    local c = self:closeRect()
+function W:takeRect(c)
+    c = c or self:closeRect()
     local mg = T.barMargin(self:metrics().headH)
     local text = T.upper(getText("IGUI_Knox_TakeFound"))
     -- (its caption with the same room each side as above and below it)
     local pad = math.floor(c[4] * 0.5 + 0.5)
     local w = T.measure(T.fontCaps, text) + pad * 2
-    return {c[1] - mg - w, c[2], w, c[4]}, text
+    local r = self.takeBounds
+    r[1], r[2], r[3], r[4] = c[1] - mg - w, c[2], w, c[4]
+    return r, text
 end
 
 --- Top-left of the group's tiles area and of a tile, in the window.
-function W:tileRect(g, e)
+function W:tileRect(g, e, r)
     local m = self:metrics()
     local x = T.pad + e.fx * T.cell + 1
     local y = m.headerH + T.pad + math.floor((g.y or 0) + 0.5) + m.barH + e.fy * T.cell + 1 - self.scroll
-    return {x, y, e.fw * T.cell - 1, e.fh * T.cell - 1}
+    r = r or {}
+    r[1], r[2], r[3], r[4] = x, y, e.fw * T.cell - 1, e.fh * T.cell - 1
+    return r
+end
+
+local function inBody(w, mx, my)
+    return not w.foldMs and not w.previewSources and mx >= 0 and mx < w:getWidth()
+        and my >= w:metrics().headerH + 1 and my < w:getHeight()
 end
 
 function W:tileAt(mx, my)
+    if not inBody(self, mx, my) then return nil end
     local m = self:metrics()
-    if my < m.headerH then return nil end
+    local x = mx - T.pad - 1
+    if x < 0 or x >= COLS * T.cell then return nil end
+    local y = my - m.headerH - T.pad - m.barH - 1 + self.scroll
     for _, g in ipairs(self.groups) do
-        if not g.gone then
+        local dy = y - math.floor((g.y or 0) + 0.5)
+        if not g.gone and dy >= 0 and dy < g.rows * T.cell then
             for _, e in ipairs(g.tiles) do
                 -- (a thing being moved can't be taken: as in the grids)
-                if not e.ghost and T.inRect(mx, my, self:tileRect(g, e)) then return e, g end
+                if not e.ghost and dy >= e.fy * T.cell and dy < (e.fy + e.fh) * T.cell - 1
+                        and x >= e.fx * T.cell and x < (e.fx + e.fw) * T.cell - 1 then return e, g end
             end
         end
     end
@@ -346,20 +419,39 @@ end
 
 --- The group whose card is at mx, my (a thing held over it goes into its container).
 function W:groupAt(mx, my)
-    if my <= self:metrics().headerH then return nil end
+    if not inBody(self, mx, my) then return nil end
     for _, g in ipairs(self.groups) do
         if not g.gone and T.inRect(mx, my, self:cardRect(g)) then return g end
     end
     return nil
 end
 
+-- A remote player can take the stack, its bag, or the container itself
+-- between scans. Verify the source at the action, not just at mouse-down.
+local function reachable(g, player)
+    if not player or g.gone or not KnoxActions.isReachable(g.container, player) then return false end
+    local mine = g.container == player:getInventory() or g.container:isInCharacterInventory(player)
+    return mine == g.src.mine
+end
+
+local function current(e, g, player, checked)
+    if not KnoxDrag.canMove(e, g) or (not checked and not reachable(g, player)) then return false end
+    for _, it in ipairs(e.items) do
+        if it:isHidden() or KnoxGrid.isEquippedNow(it, player) or (KnoxSearch and KnoxSearch.unseen(it)) then
+            return false
+        end
+    end
+    return true
+end
+
 --- Things around to take (not on the character already, not being moved).
 function W:aroundTiles()
     local out = {}
+    local player = self:player()
     for _, g in ipairs(self.groups) do
-        if not g.src.mine and not g.gone then
+        if not g.src.mine and reachable(g, player) then
             for _, e in ipairs(g.tiles) do
-                if not e.ghost then table.insert(out, e) end
+                if current(e, g, player, true) then table.insert(out, e) end
             end
         end
     end
@@ -406,7 +498,8 @@ function W:prerender()
         T.unfold(self, sx, sy, br and br[3], br and br[4])
         return
     end
-    if q ~= self.query or getTimestampMs() - self.builtMs > REBUILD_MS then self:rebuild() end
+    local now = getTimestampMs()
+    if q ~= self.query or now < self.builtMs or now - self.builtMs > REBUILD_MS then self:rebuild() end
     self:animate()
     -- it unfolds out of its button on the top bar
     if T.unfold(self, sx, sy, br and br[3], br and br[4]) then return end
@@ -425,10 +518,11 @@ function W:prerender()
     -- header: the title with what is searched, how much is found (a plate as
     -- the surroundings' list has), Take all, close
     local cr = self:closeRect()
-    local tr, takeText = self:takeRect()
-    local canTake = #self:aroundTiles() > 0
+    local tr, takeText = self:takeRect(cr)
+    local canTake = self.canTake
     local takeHot = over and T.inRect(mx, my, tr) and canTake
-    T.button(self, tr, "", {hover = takeHot, disabled = not canTake})
+    self.takeStyle.hover, self.takeStyle.disabled = takeHot, not canTake
+    T.button(self, tr, "", self.takeStyle)
     if takeHot then T.tileFrame(self, tr[1], tr[2], tr[3], tr[4], T.color.accent) end   -- (sand frames are 2 px)
     local tc = takeHot and T.color.accent or T.color.text
     T.inkCentre(self, takeText, tr[1], tr[2], tr[3], tr[4], tc.r, tc.g, tc.b, canTake and 1 or 0.3, T.fontCaps)
@@ -449,73 +543,94 @@ function W:prerender()
     if self.total == 0 and #self.groups == 0 then
         T.textCentre(self, getText("IGUI_Knox_FoundNone"), math.floor(w / 2), bodyY + T.pad + math.floor((T.cell - ft) / 2), T.color.dim, T.fontText)
     end
-    local now = getTimestampMs()
+    local r = self.tileBounds
+    local cell = T.cell
     for _, g in ipairs(self.groups) do
         local ga = g.a or 1
         ga = ga * ga * (3 - 2 * ga)
         local gy = m.headerH + T.pad + math.floor(g.y + 0.5) - self.scroll
         local gx, gw = T.pad, COLS * T.cell + 1
         local gh = m.barH + g.rows * T.cell + 1
-        -- each container a card of its own: a title bar (its name, its count
-        -- on a plate) over a grid of cells, framed, a gap to the next one
-        T.rect(self, gx, gy, gw, m.barH, T.color.header, ga)
-        T.rect(self, gx, gy + m.barH - 1, gw, 1, T.color.border, ga)
-        g.plate = g.plate or {}
-        local px = T.countPlate(self, g.plate, tostring(g.n), self:rightEdge(), gy, m.barH, true, nil, ga)
-        local name = T.upper(g.src.name or "?")
-        if g.src.mine then name = name .. "  " .. T.upper(getText("IGUI_Knox_FoundMine")) end
-        -- (the character's own containers in sand: name and card frame - the author's wish, 2026-10-15)
-        T.inkLeft(self, T.fit(name, T.fontCaps, px - gx - 16), gx + 8, gy, m.barH, g.src.mine and T.color.accent or T.color.text, T.fontCaps, ga)
-        -- the cells, lined as a grid is
-        local ay = gy + m.barH
-        T.rect(self, gx, ay, gw, g.rows * T.cell + 1, T.color.cell, T.gridAlpha() * ga)
-        local line, la = T.color.line, T.gridLineAlpha() * ga
-        for i = 0, COLS do self:drawRect(gx + i * T.cell, ay, 1, g.rows * T.cell + 1, la, line.r, line.g, line.b) end
-        for j = 0, g.rows do self:drawRect(gx, ay + j * T.cell, gw, 1, la, line.r, line.g, line.b) end
-        for _, e in ipairs(g.tiles) do
-            local r = self:tileRect(g, e)
-            local ta = ga
-            -- just come: it drops into its cell from a little above, fading in
-            local came = g.arrive and g.arrive[e.item]
-            if came then
-                local t = T.anim(math.min(1, (now - came) / SETTLE_MS), "anim.found")
-                if t >= 1 then
-                    g.arrive[e.item] = nil
-                else
-                    local k = (1 - t) * (1 - t)
-                    r[2] = r[2] - math.floor(T.cell * 0.22 * k + 0.5)
-                    ta = ta * (0.35 + 0.65 * t)
+        local visible = gy < h + 2 and gy + gh > bodyY - 2
+        if visible then
+            -- each container a card of its own: a title bar (its name, its count
+            -- on a plate) over a grid of cells, framed, a gap to the next one
+            T.rect(self, gx, gy, gw, m.barH, T.color.header, ga)
+            T.rect(self, gx, gy + m.barH - 1, gw, 1, T.color.border, ga)
+            g.plate = g.plate or {}
+            local px = T.countPlate(self, g.plate, g.countText, self:rightEdge(), gy, m.barH, true, nil, ga)
+            local name = T.upper(g.src.name or "?")
+            if g.src.mine then name = name .. "  " .. T.upper(getText("IGUI_Knox_FoundMine")) end
+            -- (the character's own containers in sand: name and card frame - the author's wish, 2026-10-15)
+            T.inkLeft(self, T.fit(name, T.fontCaps, px - gx - 16), gx + 8, gy, m.barH, g.src.mine and T.color.accent or T.color.text, T.fontCaps, ga)
+            -- the cells, lined as a grid is
+            local ay = gy + m.barH
+            T.rect(self, gx, ay, gw, g.rows * T.cell + 1, T.color.cell, T.gridAlpha() * ga)
+            local line, la = T.color.line, T.gridLineAlpha() * ga
+            for i = 0, COLS do self:drawRect(gx + i * T.cell, ay, 1, g.rows * T.cell + 1, la, line.r, line.g, line.b) end
+            local first = math.max(0, math.floor((bodyY - ay) / cell))
+            local last = math.min(g.rows, math.floor((h - ay) / cell))
+            for j = first, last do self:drawRect(gx, ay + j * cell, gw, 1, la, line.r, line.g, line.b) end
+            for _, e in ipairs(g.tiles) do
+                local y = ay + e.fy * cell + 1
+                local ta = ga
+                -- just come: it drops into its cell from a little above, fading in
+                local came = g.arrive and g.arrive[e.item]
+                if came then
+                    local t = T.anim(math.min(1, (now - came) / SETTLE_MS), "anim.found")
+                    if t >= 1 then
+                        g.arrive[e.item] = nil
+                    else
+                        local k = (1 - t) * (1 - t)
+                        y = y - math.floor(cell * 0.22 * k + 0.5)
+                        ta = ta * (0.35 + 0.65 * t)
+                    end
+                end
+                if y < h and y + e.fh * cell - 1 > bodyY then
+                    r[1], r[2], r[3], r[4] = gx + e.fx * cell + 1, y, e.fw * cell - 1, e.fh * cell - 1
+                    local hover = not g.gone and not e.ghost and over and my >= bodyY and my < h
+                        and T.inRect(mx, my, r) and not KnoxDrag.isActive()
+                    if hover then self.hoverTile, self.hoverMine = e, g.src.mine end
+                    drawTile(self, e, r, hover, ta)
                 end
             end
-            local hover = not g.gone and not e.ghost and over and my > bodyY and T.inRect(mx, my, r) and not KnoxDrag.isActive()
-            if hover then self.hoverTile, self.hoverMine = e, g.src.mine end
-            drawTile(self, e, r, hover, ta)
+        elseif not g.plate or g.plate.text ~= g.countText then
+            -- A count starts rolling when it changes even while scrolled away.
+            g.plate = g.plate or {}
+            T.countPlate(self, g.plate, g.countText, self:rightEdge(), gy, m.barH, true, nil, ga)
         end
         -- gone from it: fading out where it lay
-        local stay = {}
-        for _, l in ipairs(g.leaving or {}) do
+        local stay = 0
+        for _, l in ipairs(g.leaving) do
             local t = T.anim(math.min(1, (now - l.ms) / FADE_MS), "anim.found")
             if t < 1 then
-                local k = (1 - t) * (1 - t)
-                drawTile(self, l.e, self:tileRect(g, l.e), false, ga * k)
-                table.insert(stay, l)
+                self:tileRect(g, l.e, r)
+                if r[2] < h and r[2] + r[4] > bodyY then
+                    local k = (1 - t) * (1 - t)
+                    drawTile(self, l.e, r, false, ga * k)
+                end
+                stay = stay + 1
+                g.leaving[stay] = l
             end
         end
-        g.leaving = stay
-        if self.previewSources then
-            local edge = g.src.mine and T.color.accent or T.color.tileEdge
-            T.tileFrame(self, gx - 2, gy - 2, gw + 4, gh + 4, edge, ga, 3)
-        elseif g.src.mine then
-            T.tileFrame(self, gx, gy, gw, gh, T.color.accent, ga)
-        else
-            T.border(self, gx, gy, gw, gh, T.color.tileEdge, ga)
-        end
-        -- a thing held over the card: let go, it goes into that container
-        -- (green: it may, red: it may not - no room, a bag into a bag...)
-        if KnoxDrag.isActive() and not g.gone and over and T.inRect(mx, my, {gx, gy, gw, gh}) then
-            local dc = KnoxDrag.canDropInto(g.container, self:player()) and T.color.ok or T.color.bad
-            self:drawRect(gx, gy, gw, gh, 0.16, dc.r, dc.g, dc.b)
-            T.tileFrame(self, gx, gy, gw, gh, dc)
+        for j = #g.leaving, stay + 1, -1 do g.leaving[j] = nil end
+        if visible then
+            if self.previewSources then
+                local edge = g.src.mine and T.color.accent or T.color.tileEdge
+                T.tileFrame(self, gx - 2, gy - 2, gw + 4, gh + 4, edge, ga, 3)
+            elseif g.src.mine then
+                T.tileFrame(self, gx, gy, gw, gh, T.color.accent, ga)
+            else
+                T.border(self, gx, gy, gw, gh, T.color.tileEdge, ga)
+            end
+            -- a thing held over the card: let go, it goes into that container
+            -- (green: it may, red: it may not - no room, a bag into a bag...)
+            if KnoxDrag.isActive() and not g.gone and over and my >= bodyY and my < h
+                    and mx >= gx and mx < gx + gw and my >= gy and my < gy + gh then
+                local dc = KnoxDrag.canDropInto(g.container, self:player()) and T.color.ok or T.color.bad
+                self:drawRect(gx, gy, gw, gh, 0.16, dc.r, dc.g, dc.b)
+                T.tileFrame(self, gx, gy, gw, gh, dc)
+            end
         end
     end
     -- the selection frame being drawn
@@ -541,10 +656,11 @@ local BAND_START_PX = 5
 --- The window's tiles that are picked, as {e, g}.
 function W:picked()
     local out = {}
+    local player = self:player()
     for _, g in ipairs(self.groups) do
         if not g.gone then
             for _, e in ipairs(g.tiles) do
-                if not e.ghost and KnoxSelect.isSelected(e) then table.insert(out, {e = e, g = g}) end
+                if KnoxSelect.isSelected(e) and current(e, g, player) then table.insert(out, {e = e, g = g}) end
             end
         end
     end
@@ -564,7 +680,7 @@ function W:updateBand()
     end
     local m = self:metrics()
     b.x1 = math.max(0, math.min(self:getWidth(), self:getMouseX()))
-    b.y1 = math.max(m.headerH, math.min(self:getHeight(), self:getMouseY()))
+    b.y1 = math.max(m.headerH + 1, math.min(self:getHeight(), self:getMouseY()))
     local x0, x1 = math.min(b.x0, b.x1), math.max(b.x0, b.x1)
     local y0, y1 = math.min(b.y0, b.y1), math.max(b.y0, b.y1)
     local sel = {}
@@ -573,8 +689,9 @@ function W:updateBand()
         if not g.gone then
             for _, e in ipairs(g.tiles) do
                 if not e.ghost then
-                    local r = self:tileRect(g, e)
-                    if r[1] < x1 and r[1] + r[3] > x0 and r[2] < y1 and r[2] + r[4] > y0 then
+                    local r = self:tileRect(g, e, self.tileBounds)
+                    if r[1] < x1 and r[1] + r[3] > x0 and r[2] < y1 and r[2] + r[4] > y0
+                            and current(e, g, self:player()) then
                         for _, it in ipairs(e.items) do sel[it] = true end
                     end
                 end
@@ -587,28 +704,29 @@ end
 -- Mouse -------------------------------------------------------------------------------
 
 function W:onMouseDown(x, y)
-    if self.foldMs then return true end
+    if self.foldMs or self.previewSources or x < 0 or y < 0 or x >= self:getWidth() or y >= self:getHeight() then return true end
     local m = self:metrics()
     if T.inRect(x, y, self:closeRect()) then
         self:close()
         return true
     end
+    if self.query ~= KnoxGridView.query() then return true end
     local tr = self:takeRect()
     if T.inRect(x, y, tr) then
         local tiles = self:aroundTiles()
         if #tiles > 0 then
             getSoundManager():playUISound("UIActivateButton")
-            KnoxActions.moveTiles(tiles, KnoxActions.playerViews(), self:player())
+            KnoxActions.moveTiles(tiles, KnoxActions.playerViews(), self:player(), true)
             self.builtMs = 0
         end
         return true
     end
     local e, g = self:tileAt(x, y)
     if e then
-        self.press = {e = e, g = g, x = getMouseX(), y = getMouseY(), mods = KnoxControls.mods()}
+        self.press = {e = e, g = g, x = getMouseX(), y = getMouseY(), mods = KnoxControls.mods(), query = self.query}
         return true
     end
-    if y < m.headerH then
+    if y < m.headerH + 1 then
         KnoxWindowDrag.begin(self, x, y, m.headerH)
         return true
     end
@@ -624,7 +742,8 @@ end
 --- A tile of the window, as a tile from nowhere in particular (it lies in its
 --- own container, which may not be shown: no faded copy is left there).
 local function asPart(e)
-    return {item = e.item, items = e.items, w = e.w, h = e.h, r = e.r, part = true}
+    return {item = e.item, items = e.items, w = e.w, h = e.h, r = e.r, part = true,
+        sourceContainer = e.sourceContainer}
 end
 
 function W:onMouseMove(dx, dy)
@@ -641,6 +760,7 @@ function W:onMouseMove(dx, dy)
     end
     if math.abs(getMouseX() - p.x) + math.abs(getMouseY() - p.y) < DRAG_START_PX then return end
     self.press = nil
+    if p.query ~= KnoxGridView.query() or not current(p.e, p.g, self:player()) then return end
     local part = asPart(p.e)
     local w, h = KnoxGrid.dims(part, part.r)
     -- a picked tile takes the rest of what is picked here along
@@ -665,6 +785,7 @@ end
 
 function W:onMouseUp(x, y)
     KnoxWindowDrag.stop(self)
+    if self.foldMs or self.previewSources then return true end
     if self.band then
         self.band = nil
         return true
@@ -673,7 +794,7 @@ function W:onMouseUp(x, y)
         -- let go over a card: into that card's container, at its first free place
         -- (or onto a stack of its kind there); anywhere else in the window: nothing
         local g = self:groupAt(x, y)
-        if g then
+        if g and reachable(g, self:player()) then
             KnoxDrag.dropInto(g.container, self:player())
             for _, v in ipairs(KnoxActions.allViews()) do v:markDirty() end
             self.builtMs = 0
@@ -684,6 +805,7 @@ function W:onMouseUp(x, y)
     self.press = nil
     if not p then return true end
     local player = self:player()
+    if not inBody(self, x, y) or p.query ~= KnoxGridView.query() or not current(p.e, p.g, player) then return true end
     local now = getTimestampMs()
     local act = KnoxControls.actionFor("mouse", p.mods .. "lmb")
     if self.lastClick and self.lastClick.e == p.e.item and now - self.lastClick.ms < DOUBLE_CLICK_MS then
@@ -723,6 +845,7 @@ function W:onRightMouseUp(x, y)
     local e, g = self:tileAt(x, y)
     if not e then return true end
     local player = self:player()
+    if self.query ~= KnoxGridView.query() or not current(e, g, player) then return true end
     local list = e.items
     local entry = list[1]
     if #list > 1 then
@@ -748,6 +871,7 @@ end
 
 function W:close()
     if W.instance == self then W.instance = nil end
+    self.press, self.band, self.lastClick = nil, nil, nil
     T.fold(self, function(w)
         w:setVisible(false)
         w.screen:removeChild(w)

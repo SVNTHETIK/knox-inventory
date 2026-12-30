@@ -3,6 +3,8 @@ package knox.java;
 import java.nio.ByteBuffer;
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.TimeUnit;
 
 import org.lwjgl.opengl.GL11;
 import org.lwjglx.BufferUtils;
@@ -32,7 +34,7 @@ public class KnoxIconFx {
     /** The largest page read: a bigger one is not an icons' page. */
     private static final int MAX_PAGE = 8192;
     /** A page's pixels are kept for a moment: several broken things read the same one. */
-    private static final long PAGE_KEEP_MS = 3000;
+    private static final long PAGE_KEEP_NS = 3_000_000_000L;
     private static final int STRIPE_PERIOD = 8, STRIPE_WIDTH = 4;
     private static final int MAX_HATCH = 2048;
 
@@ -41,9 +43,40 @@ public class KnoxIconFx {
     private static final HashMap<Long, Texture> HATCH = new HashMap<>();
     private static boolean hatchFailed;
 
-    private static ByteBuffer page;
-    private static int pageId = -1;
-    private static long pageMs;
+    private record Atlas(TextureID owner, int id, ByteBuffer bytes, int min) {}
+    private static Atlas page;
+    private static long pageTime;
+
+    // Lua keeps the finished icons, so there may be no next request to
+    // release this large temporary readback (audit, 30 Dec 2026). Only
+    // one delayed check, and no strong reference to discarded pages.
+    private static synchronized void expire() {
+        long left = PAGE_KEEP_NS - (System.nanoTime() - pageTime);
+        if (left <= 0) page = null;
+        else CompletableFuture.delayedExecutor(left, TimeUnit.NANOSECONDS).execute(KnoxIconFx::expire);
+    }
+
+    private static synchronized Atlas atlas(Texture icon, int bytes) {
+        if (page == null || page.owner != icon.getTextureId() || page.id != icon.getID() || page.bytes.capacity() != bytes) {
+            ByteBuffer data = BufferUtils.createByteBuffer(bytes);
+            int[] filter = new int[1];
+            RenderThread.invokeOnRenderContext(() -> {
+                KnoxHealthPaint.read(icon, data);
+                int prev = GL11.glGetInteger(GL11.GL_TEXTURE_BINDING_2D);
+                try {
+                    GL11.glBindTexture(GL11.GL_TEXTURE_2D, icon.getID());
+                    filter[0] = GL11.glGetTexParameteri(GL11.GL_TEXTURE_2D, GL11.GL_TEXTURE_MIN_FILTER);
+                } finally {
+                    GL11.glBindTexture(GL11.GL_TEXTURE_2D, prev);
+                }
+            });
+            boolean schedule = page == null;
+            page = new Atlas(icon.getTextureId(), icon.getID(), data, filter[0]);
+            pageTime = System.nanoTime();
+            if (schedule) expire();
+        } else pageTime = System.nanoTime();
+        return page;
+    }
 
     /** A picture of our own: its size and place on the texture set here, not by the game. */
     private static final class Made extends Texture {
@@ -69,13 +102,19 @@ public class KnoxIconFx {
         return p;
     }
 
-    private static void filter(TextureID id, int min, int mag) {
-        int prev = GL11.glGetInteger(GL11.GL_TEXTURE_BINDING_2D);
-        GL11.glBindTexture(GL11.GL_TEXTURE_2D, id.getID());
-        GL11.glTexParameteri(GL11.GL_TEXTURE_2D, GL11.GL_TEXTURE_MIN_FILTER, min);
-        GL11.glTexParameteri(GL11.GL_TEXTURE_2D, GL11.GL_TEXTURE_MAG_FILTER, mag);
-        GL11.glBindTexture(GL11.GL_TEXTURE_2D, prev);
-        Texture.lastTextureID = -1;
+    private static TextureID texture(int w, int h, ByteBuffer pixels, int min) {
+        TextureID[] made = new TextureID[1];
+        RenderThread.invokeOnRenderContext(() -> {
+            try (var state = KnoxPixels.unpack()) {
+                TextureID id = made[0] = new TextureID(w, h, pixels);
+                state.bind(id.getID());
+                GL11.glTexParameteri(GL11.GL_TEXTURE_2D, GL11.GL_TEXTURE_MIN_FILTER, min);
+                GL11.glTexParameteri(GL11.GL_TEXTURE_2D, GL11.GL_TEXTURE_MAG_FILTER, GL11.GL_NEAREST);
+            } finally {
+                Texture.lastTextureID = -1;
+            }
+        });
+        return made[0];
     }
 
     /** The icon in grey, nil if it can't be had (not loaded yet, or it failed). */
@@ -94,10 +133,6 @@ public class KnoxIconFx {
                 return null;
             }
         }
-        if (page != null && System.currentTimeMillis() - pageMs > PAGE_KEEP_MS) {
-            page = null;
-            pageId = -1;
-        }
         // Author, 2026-12-26: B42 restores the copy's own filter on bind.
         // Include grey copies already cached before a DEV reload.
         grey.getTextureId().setMagFilter(GL11.GL_NEAREST);
@@ -112,20 +147,8 @@ public class KnoxIconFx {
         if (w <= 0 || h <= 0 || x0 < 0 || y0 < 0 || x0 + w > hwW || y0 + h > hwH) throw new IllegalStateException("place " + x0 + "," + y0 + " " + w + "x" + h);
         final int outW = powerOfTwo(w), outH = powerOfTwo(h);
         final ByteBuffer out = BufferUtils.createByteBuffer(outW * outH * 4);
-        final int[] filters = new int[1];
-        RenderThread.invokeOnRenderContext(() -> {
-            if (pageId != icon.getID() || page == null || page.capacity() != hwW * hwH * 4) {
-                page = BufferUtils.createByteBuffer(hwW * hwH * 4);
-                pageId = icon.getID();
-                KnoxHealthPaint.read(icon, page);
-            }
-            int prev = GL11.glGetInteger(GL11.GL_TEXTURE_BINDING_2D);
-            GL11.glBindTexture(GL11.GL_TEXTURE_2D, icon.getID());
-            filters[0] = GL11.glGetTexParameteri(GL11.GL_TEXTURE_2D, GL11.GL_TEXTURE_MIN_FILTER);
-            GL11.glBindTexture(GL11.GL_TEXTURE_2D, prev);
-            Texture.lastTextureID = -1;
-        });
-        pageMs = System.currentTimeMillis();
+        Atlas atlas = atlas(icon, hwW * hwH * 4);
+        ByteBuffer data = atlas.bytes;
         // (the author 2026-11-14, a screenshot: the grey pictures' edges ragged and dark, and
         // stray dashes at their corners. The dashes: the page's pixels on the very rim of the
         // icon's place - its neighbours' on the page; the rim is left clear. The dark edge: a
@@ -135,10 +158,10 @@ public class KnoxIconFx {
         for (int y = 0; y < h; y++) {
             for (int x = 0; x < w; x++) {
                 int from = ((y0 + y) * hwW + x0 + x) * 4;
-                int r = page.get(from) & 255, g = page.get(from + 1) & 255, b = page.get(from + 2) & 255;
+                int r = data.get(from) & 255, g = data.get(from + 1) & 255, b = data.get(from + 2) & 255;
                 boolean rim = x == 0 || y == 0 || x == w - 1 || y == h - 1;
                 lum[y * w + x] = Math.round(0.299f * r + 0.587f * g + 0.114f * b);
-                alpha[y * w + x] = rim ? 0 : page.get(from + 3) & 255;
+                alpha[y * w + x] = rim ? 0 : data.get(from + 3) & 255;
             }
         }
         for (int y = 0; y < h; y++) {
@@ -163,10 +186,9 @@ public class KnoxIconFx {
                 out.put(to + 3, (byte) alpha[i]);
             }
         }
-        final TextureID id = new TextureID(outW, outH, out);
         // (a mipmapped filter would look for levels this picture hasn't got)
-        final int min = filters[0] == GL11.GL_NEAREST ? GL11.GL_NEAREST : GL11.GL_LINEAR;
-        RenderThread.invokeOnRenderContext(() -> filter(id, min, GL11.GL_NEAREST));
+        int min = atlas.min == GL11.GL_NEAREST ? GL11.GL_NEAREST : GL11.GL_LINEAR;
+        TextureID id = texture(outW, outH, out, min);
         return new Made(id, w, h, outW, outH, icon);
     }
 
@@ -202,8 +224,7 @@ public class KnoxIconFx {
                     out.put(to + 3, (byte) ((x + y) % period < stripe ? 255 : 0));
                 }
             }
-            final TextureID id = new TextureID(outW, outH, out);
-            RenderThread.invokeOnRenderContext(() -> filter(id, GL11.GL_NEAREST, GL11.GL_NEAREST));
+            TextureID id = texture(outW, outH, out, GL11.GL_NEAREST);
             t = new Made(id, w, h, outW, outH, null);
             HATCH.put(key, t);
             return t;
@@ -212,10 +233,5 @@ public class KnoxIconFx {
             System.out.println("[Knox] a magazine's stripes: " + e);
             return null;
         }
-    }
-
-    /** Is this pixel on a stripe? (going up to the right, as the approved mockup) */
-    static boolean stripe(int x, int y) {
-        return (x + y) % STRIPE_PERIOD < STRIPE_WIDTH;
     }
 }

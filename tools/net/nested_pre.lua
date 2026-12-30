@@ -13,6 +13,8 @@ ISPanel, ISWearClothing, ISClothingExtraAction, KnoxThread = ISUIElement, {}, {}
 local event = {Add = function() end}
 Events = {OnTick = event, OnPreUIDraw = event, OnCreatePlayer = event, OnGameStart = event,
     OnClothingUpdated = event, OnEquipPrimary = event, OnEquipSecondary = event}
+-- KnoxNet registers the first OnCreatePlayer callback.
+Events.OnCreatePlayer = {Add = function(f) startSession = startSession or f end}
 for _, name in ipairs({"ClimbThroughWindow", "ClimbOverFence", "ClimbOverWall", "Climb", "ClimbDown",
         "CloseWindow", "OpenWindow", "ForceOpen"}) do
     _G[name .. "State"] = {instance = function() return name end}

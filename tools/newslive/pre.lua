@@ -2,8 +2,11 @@
 -- tools/lists/load_pre + rmenu_pre (loaded before KnoxSlotPicker, KnoxLoad, KnoxMagKnown,
 -- KnoxRMenu, KnoxSelect and KnoxGridView, which are the real ones): the frame's event kept,
 -- an element that remembers, the game's context menu and actions as far as they are asked.
-PREDRAW = {}
-Events.OnPreUIDraw = {Add = function(f) table.insert(PREDRAW, f) end, Remove = function() end}
+PREDRAW, START_GAME = {}, {}
+Events.OnGameStart = {Add = function(f) table.insert(START_GAME, f) end}
+Events.OnPreUIDraw = {Add = function(f) table.insert(PREDRAW, f) end, Remove = function(f)
+    for i = #PREDRAW, 1, -1 do if PREDRAW[i] == f then table.remove(PREDRAW, i) end end
+end}
 function frame(ms)
     clock = clock + (ms or 16)
     for _, f in ipairs(PREDRAW) do f() end
@@ -73,6 +76,7 @@ function Container:RemoveOneOf(key)
     return false
 end
 function Container:getType() return "none" end
+function Container:getCapacity() return 0 end
 ItemContainer = {new = function() return newContainer("news") end}
 
 -- the game's actions, with the fields the real ones have
@@ -138,6 +142,7 @@ KnoxGrid.fixedSize = {}
 KnoxGrid.freeSize = {}
 function KnoxGrid.useOf() return nil end
 function KnoxGrid.updateUse(player) USE_ASKED = player end
+function KnoxGrid.writePlace() NEWS_PLACES = (NEWS_PLACES or 0) + 1 end
 function KnoxGrid.dims(e, r) return e.w, e.h end
 function KnoxGrid.isStackable() return false end
 function KnoxGrid.build(c, player)
@@ -158,11 +163,15 @@ KnoxOrder = {silhouettes = function() return {"the player's own layout"} end}
 KnoxDrag.extras = {}
 function KnoxDrag.isActive() return KnoxDrag.entity ~= nil end
 function KnoxDrag.cancel() KnoxDrag.entity = nil end
+function KnoxDrag.allowedIn(_, _, player, fresh)
+    CHECK_PLAYER, CHECK_FRESH = player, fresh
+    return true
+end
 function KnoxDrag.explain() EXPLAINED = true end
 function KnoxDrag.update() end
 KnoxActions = {lootViews = function() return {} end, windowViews = function() return {} end, activeBag = function() return nil end,
     isLocked = function() return false end,
-    allViews = function() return KnoxActions.newsView and {KnoxActions.newsView} or {} end}
+    allViews = function() return KnoxActions.newsViews or {} end}
 KnoxControls = {mods = function() return "" end, isHeld = function(id) return id == "quickItems" and HELD end,
     actionFor = function(_, gesture) return gesture == "rmb" and "menu" or nil end, isRotateButton = function() return false end}
 KnoxTooltip = {apply = function() APPLIED = (APPLIED or 0) + 1 end, want = function() end, reset = function() RESET = true end}

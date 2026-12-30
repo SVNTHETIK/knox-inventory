@@ -47,7 +47,9 @@ local ROUND_MS, MOVE_MS = 450, 900   -- a round in or out; a magazine in or out,
 local HOLD_MS = 500                  -- (the game's and the menu on R's)
 local COLS, ROWS = 8, 2
 local EMPTY = {}
+local hot = {}
 
+if W.leave then W.leave() end   -- a DEV reload may replace an open world
 W.live = false        -- the post is up, its world made
 W.broken = false      -- an error: no blocks until the game is started again
 W.menuUp = false      -- the context menu is showing (the reader lets it have the clicks)
@@ -191,6 +193,12 @@ end
 -- timed action - is done here for the pretend one, at once, by the same rules.
 local function mine(player) return W.live and player == W.player end
 
+-- The full-screen reader can open above an existing inventory, even in MP.
+-- Only containers created by this post can take part (author, 30 Dec 2026).
+local function owned(c)
+    return W.live and c ~= nil and W.containers[c] == true
+end
+
 --- What the dragged tile weighs, when `item` is its first thing; else the thing alone.
 local function heldKg(item)
     local e = KnoxDrag.entity
@@ -203,9 +211,13 @@ end
 if not W.wrapped12 then
     W.wrapped12 = true
     local allowed = KnoxDrag.allowedIn
-    function KnoxDrag.allowedIn(item, dest, player)
-        if not mine(player) then return allowed(item, dest, player) end
-        local ok, why = allowed(item, dest, nil)
+    function KnoxDrag.allowedIn(item, dest, player, fresh)
+        if not mine(player) then
+            if W.live and (owned(dest) or item and owned(item:getContainer())) then return false end
+            return allowed(item, dest, player, fresh)
+        end
+        if not item or not owned(dest) or not owned(item:getContainer()) then return false end
+        local ok, why = allowed(item, dest, nil, fresh)
         if not ok then return ok, why end
         -- (the weight, as the game's hasRoomFor: what is in it and what comes)
         local cap = dest:getCapacity() or 0
@@ -216,8 +228,14 @@ if not W.wrapped12 then
     end
     local moveTo = KnoxDrag.moveTo
     function KnoxDrag.moveTo(player, e, source, layout, x, y, r)
-        if not mine(player) then return moveTo(player, e, source, layout, x, y, r) end
         local dest = layout.container
+        if not W.live then return moveTo(player, e, source, layout, x, y, r) end
+        local demo = mine(player)
+        if demo ~= owned(dest) then return end
+        for _, it in ipairs(e.items) do
+            if demo ~= owned(it:getContainer()) then return end
+        end
+        if not demo then return moveTo(player, e, source, layout, x, y, r) end
         for _, it in ipairs(e.items) do
             local from = it:getContainer()
             if from ~= dest then
@@ -231,6 +249,10 @@ if not W.wrapped12 then
     end
     local fits = KnoxDrag.partFits
     function KnoxDrag.partFits(part, weapon, player)
+        if W.live and part and weapon then
+            local demo = mine(player)
+            if demo ~= owned(part:getContainer()) or demo ~= owned(weapon:getContainer()) then return false end
+        end
         if not mine(player) then return fits(part, weapon, player) end
         if not part or not weapon or part == weapon then return false end
         if not instanceof(part, "WeaponPart") or not instanceof(weapon, "HandWeapon") then return false end
@@ -258,8 +280,9 @@ if not W.wrapped12 then
     end
     local takeOff = KnoxGridView.takePartOff
     function KnoxGridView.takePartOff(player, part, weapon)
+        if W.live and weapon and mine(player) ~= owned(weapon:getContainer()) then return end
         if not mine(player) then return takeOff(player, part, weapon) end
-        if not part or not weapon then return end
+        if not part or not weapon or weapon:getWeaponPart(part:getPartType()) ~= part then return end
         weapon:detachWeaponPart(part)
         local to = weapon:getContainer() or W.inv
         part:getModData().knox = nil   -- (the first free place, as the game's inventory takes it)
@@ -279,6 +302,7 @@ end
 --- magazines nobody has looked into, thirty rounds. What the gun takes is asked of the gun.
 local function makeMags()
     local inv = ItemContainer.new()
+    W.containers[inv] = true
     W.inv = inv
     KnoxGrid.fixedSize[inv] = {cols = COLS, rows = ROWS}
     local gun = instanceItem("Base.Pistol")
@@ -312,6 +336,7 @@ end
 --- A container of the post's own, `kind` its type (its place key), `cap` the weight it holds.
 local function box(kind, cap)
     local c = ItemContainer.new()
+    W.containers[c] = true
     c:setType(kind)
     c:setCapacity(cap)
     return c
@@ -388,7 +413,7 @@ end
 
 --- The worlds the post asked for (W.need: "mags", "free", "parts").
 local function makeWorld()
-    W.grids = {}
+    W.grids, W.containers = {}, {}
     if W.need.mags then makeMags() end
     if W.need.free then makeFree() end
     if W.need.parts then makeParts() end
@@ -500,7 +525,7 @@ end
 function W.dropItems(_, items)
     for _, it in ipairs(items) do
         local c = it:getContainer()
-        if c and not it:isFavorite() and c ~= W.floor then
+        if owned(c) and not it:isFavorite() and c ~= W.floor then
             c:Remove(it)
             if W.floor then
                 it:getModData().knox = nil   -- (the first free place there)
@@ -583,10 +608,10 @@ local function enter(host)
     W.live, W.host, W.want = true, host, nil
     W.queue, W.problem, W.menuUp = {}, nil, false
     W.rDownMs, W.rOpened, W.rSeen, W.rView = nil, false, nil, nil
+    W.wasHide = K.hide
     makeWorld()
     KnoxLoad.index()   -- (read now, with the post coming up: not as the mouse comes onto a thing)
     Q.queues[PLAYER] = {queue = W.queue}
-    W.wasHide = K.hide
     K.hide = true
     if knoxHideRounds then pcall(knoxHideRounds, true) end
     -- the context menu: the game gives each player one with the world; made here its way
@@ -597,11 +622,22 @@ local function enter(host)
     W.menu.player = 0
     W.menu:setAlwaysOnTop(true)
     W.oldGet = getPlayerContextMenu
-    _G.getPlayerContextMenu = function() return W.menu end
+    W.getMenu = function(index, ...)
+        if index and index ~= 0 and W.oldGet then return W.oldGet(index, ...) end
+        return W.menu
+    end
+    _G.getPlayerContextMenu = W.getMenu
     W.dragLayer = KnoxDragLayer:new()
     W.dragLayer.noTooltip = true   -- (W.step applies it, before the UI is drawn)
     layer(W.dragLayer)
-    W.rLayer = layer(RL:new())
+    -- The in-game R layer also draws M.frame. Suspend it and keep its own
+    -- catch and queue marker while this reader borrows the reload menu.
+    W.worldMenu = {layer = M.layer, visible = M.layer and M.layer:getIsVisible(), catch = M.catch,
+        failed = M.failed, job = M.job, jobRound = M.jobRound}
+    if M.layer then M.layer:setVisible(false) end
+    M.catch, M.job, M.jobRound = nil, nil, nil
+    W.rLayer = RL:new()
+    layer(W.rLayer)
     M.layer, M.inNews = W.rLayer, true
     W.key = (KeybindId and getCore():getKey(KeybindId.RELOAD_WEAPON)) or Keyboard.KEY_R
     W.keyName = (knoxKeyName and knoxKeyName(W.key) or Keyboard.getKeyName(W.key)) or "R"
@@ -626,18 +662,26 @@ local function drop(el)
     end) end
 end
 
+local liveFrame
+
 --- All of it gone, each part whatever became of the others.
 function W.leave()
+    if W.live or W.want then Events.OnPreUIDraw.Remove(liveFrame) end
+    W.want, W.need = nil, nil
+    table.wipe(hot)
     if not W.live then return end
     W.live, W.menuUp = false, false
     pcall(KnoxDrag.cancel)
     pcall(KnoxSelect.clear)
-    pcall(function()
-        M.abort()
-        M.inNews, M.layer, M.failed = false, nil, false
+    local world = W.worldMenu
+    if world then
+        pcall(M.abort)
         drop(M.catch)
-        M.catch = nil
-    end)
+        M.inNews, M.layer, M.catch = false, world.layer, world.catch
+        M.failed, M.job, M.jobRound = world.failed, world.job, world.jobRound
+        if world.layer and world.visible then world.layer:setVisible(true) end
+        W.worldMenu = nil
+    end
     drop(W.rLayer)
     drop(W.dragLayer)
     pcall(function()
@@ -660,15 +704,14 @@ function W.leave()
         drop(menu)
         KnoxContextMenu.target = nil
     end)
-    if W.oldGet then _G.getPlayerContextMenu = W.oldGet end
+    if W.getMenu and getPlayerContextMenu == W.getMenu then _G.getPlayerContextMenu = W.oldGet end
     K.hide = W.wasHide == true
     if knoxHideRounds then pcall(knoxHideRounds, K.hide) end
     pcall(function()
         if W.queue then table.wipe(W.queue) end
         KnoxGrid.updateUse(PLAYER)
-        Q.queues[PLAYER] = nil
     end)
-    KnoxActions.newsView = nil
+    Q.queues[PLAYER] = nil
     pcall(function()
         local h = W.host
         for _, g in pairs(W.grids or EMPTY) do
@@ -680,14 +723,18 @@ function W.leave()
         end
     end)
     KnoxActions.newsViews = nil
-    for _, g in pairs(W.grids or EMPTY) do
-        KnoxGrid.liveGrids[g.inv] = nil
-        KnoxGrid.fixedSize[g.inv] = nil
-        KnoxGrid.freeSize[g.inv] = nil
+    -- Also release containers if an item failed before its view was built.
+    for inv in pairs(W.containers or EMPTY) do
+        KnoxGrid.liveGrids[inv] = nil
+        KnoxGrid.fixedSize[inv] = nil
+        KnoxGrid.freeSize[inv] = nil
     end
-    W.grids, W.floor, W.need, W.hdr = nil, nil, nil, nil
-    W.view, W.host, W.want, W.inv, W.gun, W.queue = nil, nil, nil, nil, nil, nil
-    W.menu, W.oldGet, W.dragLayer, W.rLayer, W.rView = nil, nil, nil, nil, nil
+    -- As when the inventory closes, drop both Lua and Java's recorded
+    -- commands. A pooled list can own a grid and its entire parent reader.
+    if T.releaseLists then T.releaseLists() end
+    W.grids, W.floor, W.containers, W.hdr = nil, nil, nil, nil
+    W.view, W.host, W.problem, W.inv, W.gun, W.queue = nil, nil, nil, nil, nil, nil
+    W.menu, W.oldGet, W.getMenu, W.dragLayer, W.rLayer, W.rView = nil, nil, nil, nil, nil, nil
 end
 
 function W.fail(err)
@@ -756,13 +803,15 @@ local function step(now)
     tops()
 end
 
-local function liveFrame()
+liveFrame = function()
     if W.want and not W.live and not W.broken then
         local host = W.want
-        W.want = nil
         if KnoxMenuNewsReader.instance == host then
+            if M.armed or M.state then return end
             local ok, err = pcall(enter, host)
             if not ok then W.fail(err) end
+        else
+            W.leave()
         end
     end
     if not W.live then return end
@@ -770,8 +819,6 @@ local function liveFrame()
     if not ok then W.problem = W.problem or err end
     if W.problem then W.fail(W.problem) end
 end
-Events.OnPreUIDraw.Add(liveFrame)
-T.offInGame(Events.OnPreUIDraw, liveFrame, "inventory")   -- (the news in the Knox screen)
 
 Events.OnGameStart.Add(function() W.leave() end)
 
@@ -784,8 +831,9 @@ end
 
 --- The post wants its live world: `world` ("mags", "free", "parts") made with it next frame.
 local function ask(host, world)
+    if not W.want and not W.live then Events.OnPreUIDraw.Add(liveFrame) end
+    if W.want ~= host then W.need = {} end
     W.want = host
-    W.need = W.need or {}
     W.need[world] = true
 end
 
@@ -868,7 +916,6 @@ end
 -- mouse anywhere on a block - grid, header, gap - keeps the gear turning; the views' own
 -- isMouseOver dropped it on the headers, between the grids and under a tooltip - the
 -- author 2026-11-15, "the background sometimes stops")
-local hot = {}
 local function markHot(host, world, x, y, w, h, view)
     local r = hot[world]
     if not r then

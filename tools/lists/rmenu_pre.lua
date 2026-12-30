@@ -37,6 +37,25 @@ function Container:getSomeTypeRecurse(t, n)
     return JList(out)
 end
 function Container:getItems() return JList(self.items) end
+function Container:getContainingItem() return self.holder end
+function Container:getItemWithID(id)
+    for _, it in ipairs(self.items) do if it.id == id then return it end end
+end
+function Container:getItemWithIDRecursiv(id)
+    local it = self:getItemWithID(id)
+    if it then return it end
+    for _, v in ipairs(self.items) do
+        if v.inner then
+            it = v.inner:getItemWithIDRecursiv(id)
+            if it then return it end
+        end
+    end
+end
+function Item:getOutermostContainer()
+    local c = self.container
+    while c and c.holder do c = c.holder.container end
+    return c
+end
 
 -- the actions: the queue is real enough to be seen and emptied
 QUEUE = {}
@@ -61,10 +80,32 @@ ISUnloadBulletsFromMagazine = action("ISUnloadBulletsFromMagazine", "magazine")
 ISReloadWeaponAction = action("ISReloadWeaponAction", "gun")
 ISUnloadBulletsFromFirearm = action("ISUnloadBulletsFromFirearm", "gun")
 ISEjectMagazine = action("ISEjectMagazine", "gun")
-ISEjectMagazine.unloadAmmo = function(self) self.made = instanceItem("Base.9mmClip") end
+ISEjectMagazine.unloadAmmo = function(self, other)
+    if other then self.other = instanceItem(other) end
+    self.made = instanceItem(self.gun:getMagazineType())
+    if self.character then
+        self.character:getInventory():add(self.made)
+        self.gun.clip = false
+    end
+    return self.made
+end
 ISInsertMagazine = action("ISInsertMagazine", "gun")
-ISLoadBulletsInMagazine.animEvent = function() end
-ISUnloadBulletsFromMagazine.animEvent = function() end
+function ISInsertMagazine:loadAmmo()
+    self.gun.clip = true
+    self.character:getInventory():remove(self.magazine)
+    self.magazine.container = nil
+end
+function ISInsertMagazine:perform() return true end
+ISLoadBulletsInMagazine.animEvent = function(self, event)
+    if event == "InsertBullet" and not self.loadedThisLoop and not isClient() then
+        self.magazine.n = self.magazine:getCurrentAmmoCount() + 1
+    end
+end
+ISUnloadBulletsFromMagazine.animEvent = function(self, event)
+    if event == "RemoveBullet" and not isClient() then
+        self.magazine.n = math.max(0, self.magazine:getCurrentAmmoCount() - 1)
+    end
+end
 ISUnloadBulletsFromMagazine.start = function() end
 ISReloadWeaponAction.canRack = function(gun) return gun.canRack ~= false end
 RACK_HOOK = function() end

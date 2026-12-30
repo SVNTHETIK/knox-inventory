@@ -506,6 +506,32 @@ end
 mouse = nil
 D.hideFor(vdash)
 frames(d2, 20)
+ok("the hidden panel releases the driver and vehicle parts", not d2.vehicle and not d2.vdash
+    and not d2.character and not d2.st and not d2.vehicleGone and not d2.inManager)
+do
+    local v = makeCar("CarNormal", base())
+    ISVehicleDashboard.setVehicle(vdash, v)
+    frames(d2, 3)
+    d2:setVisible(false)
+    D.hideFor(vdash)
+    -- While the inventory is covering it the panel gets no prerender.
+    ok("exiting under inventory releases even without a frame", not d2.inManager
+        and not d2.vehicle and not d2.shownAt and not d2.goneAt)
+    ISVehicleDashboard.setVehicle(vdash, v)
+    ok("driver can return to the same car", d2.inManager and d2:getIsVisible() and d2.vehicle == v)
+    local clicks = 0
+    local function press() clicks = clicks + 1 end
+    d2:run(press)
+    d2.down, d2.rdown = "ign", "ign"
+    D.hideFor(vdash)
+    d2:run(press)
+    ok("release during exit cannot use old controls", clicks == 1 and not d2.down and not d2.rdown)
+    ISVehicleDashboard.setVehicle(vdash, v)
+    frames(d2, 20)
+    ok("re-entry during slide keeps the live vehicle", d2.vehicle == v and d2.shownAt and d2.inManager)
+    D.hideFor(vdash)
+    frames(d2, 20)
+end
 
 local miss = {}
 for k in pairs(missingPics) do table.insert(miss, k) end
@@ -513,4 +539,63 @@ ok("every picture asked for is there", #miss == 0, table.concat(miss, ", "))
 miss = {}
 for k in pairs(missingText) do table.insert(miss, k) end
 ok("every text is translated", #miss == 0, table.concat(miss, ", "))
+-- Author, 2026-12-30. Heater commands are echoed later, as a whole
+-- vehicle part. Replay the two bursts observed on the dedicated server.
+do
+    local v, state = nil, base()
+    state.keyIn = true
+    v = makeCar("CarNormal", state)
+    local p = {vehicle=v}
+    function p:getVehicle() return self.vehicle end
+    function p:isDead() return false end
+    function v:getId() return 7 end
+    function v:isDriver(chr) return chr == p end
+    function getVehicleById(id) return id == 7 and v end
+    function isClient() return true end
+    local panel = D:new()
+    panel.vehicle, panel.character, panel.shownAt = v, p, clock
+    local md = state.heaterMd
+    local function echo(n)
+        md.active, md.temperature = commands[n].on, commands[n].temp
+        panel:read(clock)
+    end
+    commands = {}
+    panel:act("heater"); panel:act("temp")
+    ok("MP heater: one command in flight, no speculative part write", #commands == 1 and commands[1].on
+        and not md.active and md.temperature == 0)
+    echo(1)
+    ok("MP heater: toggle preserved in temperature update", #commands == 2 and commands[2].on and commands[2].temp == 8)
+    echo(2)
+    ok("MP heater: on, 8, no repeat", md.active and md.temperature == 8 and not panel.pendingHeat and #commands == 2)
+    commands = {}
+    for i = 1, 3 do panel:act("temp") end
+    echo(1)
+    ok("MP heater: 8, 15, 25, -25 in two commands", #commands == 2 and commands[1].temp == 15 and commands[2].temp == -25)
+    echo(2)
+    commands = {}
+    for i = 1, 60 do panel:wheel("temp", -1) end
+    echo(1)
+    ok("MP heater: rapid wheel clamps at 25 without a flood", #commands == 2 and commands[2].temp == 25)
+    echo(2)
+    commands = {}
+    panel:act("temp"); panel:act("temp")
+    md.active, md.temperature = false, 15
+    panel:read(clock)
+    ok("MP heater: external change wins", not panel.pendingHeat and #commands == 1)
+    commands = {}
+    panel:act("heater"); panel:act("heater"); panel:act("heater")
+    echo(1)
+    ok("MP heater: returning to first target sends nothing extra", #commands == 1 and not panel.pendingHeat)
+    commands = {}
+    panel:act("heater"); panel:act("temp"); clock = clock + 2500; echo(1)
+    ok("MP heater: expired input discarded", #commands == 1 and not panel.pendingHeat)
+    commands = {}
+    panel:act("heater"); panel:act("temp"); p.vehicle = nil; echo(1)
+    ok("MP heater: exit drops queued input", #commands == 1 and not panel.pendingHeat)
+    p.vehicle = v
+    commands = {}
+    panel:act("temp"); panel:act("temp"); state.keyIn = false; echo(1)
+    ok("MP heater: power loss drops queued input", #commands == 1 and not panel.pendingHeat)
+end
+verifyIgnition(ok)
 print(string.format("DONE pass=%d fail=%d", pass, fail))

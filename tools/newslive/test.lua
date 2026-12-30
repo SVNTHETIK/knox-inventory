@@ -51,7 +51,10 @@ end
 
 run("it comes", function()
     check("nothing yet", not W.live and W.view == nil)
+    check("no idle reader callback", #PREDRAW == 0)
     W.hostGrid(HOST, 300, 400, VIEW)
+    W.hostGrid(HOST, 300, 400, VIEW)
+    check("one callback no matter how many blocks", #PREDRAW == 1)
     check("asked only, during the drawing", W.want == HOST and not W.live)
     frame()
     check("before the next frame's drawing: up", W.live and W.view ~= nil and W.problem == nil, W.problem)
@@ -68,6 +71,7 @@ run("it comes", function()
     check("not known", not K.is(m[1]) and T.magLevel(m[1]) == T.LEVEL_UNKNOWN)
     check("the magazines in their places", m[1]:getModData().knox.x == 1 and m[2]:getModData().knox.x == 2)
     check("the context menu is its own", getPlayerContextMenu(0) == W.menu and W.menu ~= GAME_MENU)
+    check("other local players keep their context menu", getPlayerContextMenu(1) == GAME_MENU)
     check("the menu on R draws on its own layer", M.layer == W.rLayer and M.inNews == true)
     check("everything over the post", W.menu.alwaysOnTop and W.dragLayer.alwaysOnTop and W.rLayer.alwaysOnTop)
     check("the layer leaves the tooltip to the frame", W.dragLayer.noTooltip == true)
@@ -249,6 +253,36 @@ run("the game's queue and hands are only passed on", function()
     for i = #GAME_QUEUE, 1, -1 do GAME_QUEUE[i] = nil end
 end)
 
+run("the post cannot move or drop real items", function()
+    local real = newItem("Base.Beans", INV)
+    local demo = newItem("Base.Beans", W.inv)
+    local view = W.view
+    local target = {container = W.inv, key = "test"}
+    check("fresh flag reaches the game's backpack check", KnoxDrag.allowedIn(real, INV, PLAYER, true)
+        and CHECK_PLAYER == PLAYER and CHECK_FRESH == true)
+    CHECK_FRESH = nil
+    check("fresh flag reaches the post's backpack check", KnoxDrag.allowedIn(demo, W.inv, W.player, true)
+        and CHECK_PLAYER == nil and CHECK_FRESH == true)
+    check("no real item in a demo grid", not KnoxDrag.allowedIn(real, W.inv, W.player))
+    check("no demo item in a real grid", not KnoxDrag.allowedIn(demo, INV, PLAYER))
+    local before = NEWS_PLACES
+    KnoxDrag.moveTo(W.player, {item = demo, items = {demo, real}}, view, target, 0, 0, 0)
+    check("mixed group refused before any move", real:getContainer() == INV and NEWS_PLACES == before)
+    if real:getContainer() ~= INV then INV:add(real) end
+    KnoxDrag.moveTo(W.player, {item = demo, items = {demo}}, view, {container = INV}, 0, 0, 0)
+    check("no demo move to the real inventory", demo:getContainer() == W.inv)
+    if demo:getContainer() ~= W.inv then W.inv:add(demo) end
+    W.dropItems(nil, {real})
+    check("no game item removed by a demo context menu", real:getContainer() == INV)
+    local laser = newItem("Base.Laser", INV)
+    check("no real weapon part on the demo gun", not KnoxDrag.partFits(laser, W.gun, W.player))
+    W.inv:add(laser)
+    check("a demo part still fits", KnoxDrag.partFits(laser, W.gun, W.player))
+    W.inv:Remove(laser)
+    W.inv:Remove(demo)
+    INV:Remove(real)
+end)
+
 run("the post closed: all of it gone", function()
     local view, drag, layer, menu, inv = W.view, W.dragLayer, W.rLayer, W.menu, W.inv
     KEYS[R] = true
@@ -258,7 +292,9 @@ run("the post closed: all of it gone", function()
     frame()
     KEYS[R] = nil
     check("not live", W.live == false)
+    check("no more callbacks after leaving", #PREDRAW == 0)
     check("no menu on R", M.state == nil and M.layer == nil and M.catch == nil and M.inNews == false)
+    check("no demo magazine left on R", M.player == nil and M.gun == nil and M.job == nil and #M.rows == 0)
     check("the Java flags back", RMENU_FLAG == false and HIDE_FLAG == false and K.hide == false)
     check("the elements gone", not drag.inUI and not layer.inUI and not menu.inUI)
     check("the game's menu back", getPlayerContextMenu(0) == GAME_MENU)
@@ -273,6 +309,83 @@ run("the post closed: all of it gone", function()
     for i = #GAME_QUEUE, 1, -1 do GAME_QUEUE[i] = nil end
     frame()
     check("nothing comes back by itself", W.live == false and W.view == nil)
+end)
+
+run("a game starts with the post still up", function()
+    local oldActive = T.active
+    T.active = true
+    KnoxMenuNewsReader.instance = HOST
+    up()
+    local layer = W.rLayer
+    for _, start in ipairs(START_GAME) do start() end
+    check("a real layer on game start", not W.live and M.layer and M.layer ~= layer and M.layer.inUI)
+    check("no news callback in game", #PREDRAW == 0)
+    if M.layer then M.layer:removeFromUIManager() end
+    T.active, M.layer, K.hide = oldActive, nil, false
+end)
+
+run("closed before the first frame", function()
+    W.hostGrid(HOST, 300, 400, VIEW)
+    W.leave()
+    check("no deferred opening on game start", W.want == nil and W.need == nil)
+    frame()
+    check("a discarded request has no world", not W.live and not W.need)
+end)
+
+run("back to the real game after reading an older post", function()
+    local world, catcher = KnoxRMenuLayer:new(), KnoxRMenuCatch:new()
+    local realJob = newItem("Base.Pistol")
+    world:addToUIManager()
+    catcher:addToUIManager()
+    catcher:setVisible(false)
+    M.layer, M.catch, M.failed, M.job = world, catcher, true, realJob
+    KnoxMenuNewsReader.instance = HOST
+    up()
+    check("one active reload layer", not world:getIsVisible() and M.layer == W.rLayer and M.catch == nil)
+    -- Simulate a live gun grid tracking this reader for its animated backdrop.
+    W.grids.guns = {view = W.view, inv = W.inv, cols = 8}
+    W.hostBlock(HOST, "parts", 600, 400, VIEW)
+    KEYS[R] = true
+    hold(600)
+    check("demo catch is its own", M.state == "open" and M.catch ~= catcher)
+    KEYS[R] = nil
+    KnoxMenuNewsReader.instance = nil
+    frame()
+    check("world layer restored", M.layer == world and world:getIsVisible() and world.inUI)
+    check("real catch restored", M.catch == catcher and catcher.inUI and not catcher:getIsVisible())
+    check("no reset of the player's fallback or job", M.failed == true and M.job == realJob)
+    check("backdrop does not keep the old reader", not luaHolds(W.busy, HOST))
+    world:removeFromUIManager()
+    catcher:removeFromUIManager()
+    M.layer, M.catch, M.failed, M.job = nil, nil, false, nil
+end)
+
+run("partly built news and exceptional cleanup", function()
+    local make, create = ItemContainer.new, instanceItem
+    local inv
+    ItemContainer.new = function() inv = make() return inv end
+    instanceItem = function() return nil end
+    local quiet = print
+    print = function() end
+    K.hide = true
+    KnoxMenuNewsReader.instance = HOST
+    W.hostGrid(HOST, 300, 400, VIEW)
+    frame()
+    print = quiet
+    ItemContainer.new, instanceItem = make, create
+    check("partial grid unregistered", W.broken and not W.live and inv and KnoxGrid.fixedSize[inv] == nil)
+    check("early failure did not change hide setting", K.hide == true)
+    K.hide, W.broken = false, false
+    local get = getPlayerContextMenu
+    getPlayerContextMenu = nil
+    up()
+    local old = KnoxGrid.updateUse
+    KnoxGrid.updateUse = function() error("simulated cleanup failure") end
+    W.leave()
+    KnoxGrid.updateUse = old
+    check("queue gone despite a failed final update", Q.queues[W.player] == nil)
+    check("no global context accessor left behind", getPlayerContextMenu == nil)
+    getPlayerContextMenu = get
 end)
 
 run("opened again: new things, as they were", function()

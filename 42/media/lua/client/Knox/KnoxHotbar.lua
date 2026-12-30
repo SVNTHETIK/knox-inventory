@@ -182,16 +182,35 @@ end
 
 --- What shows of tile `at`'s state: its height, as T.levelKey has it.
 local function levelShown(shows, at, item, size)
-    if not item then return false end
+    if not item then
+        shows.levelFor[at], shows.levelFrom[at] = nil, nil
+        return false
+    end
     if shows.levelFor[at] ~= item then shows.levelFor[at], shows.levelFrom[at] = item, T.levelKind(item) end
     return T.levelKey(item, size, T.itemLevel(item, shows.levelFrom[at]))
+end
+
+-- Keep the fact that the slot has been used (the first item ever has
+-- no settling animation), but let go of an item that has left the bar.
+local function releaseTile(memo)
+    if not memo then return end
+    memo.levelFor, memo.levelFrom = nil, nil
+    if memo.knoxSettle then memo.knoxSettle.item = nil end
 end
 
 local function barRemember(hb, n, p, s)
     local shows = hb.knoxBarShows
     if not shows then
-        shows = {stamp = 0, at = 0, slot = {}, tex = {}, item = {}, level = {}, cat = {}, levelFor = {}, levelFrom = {}}
+        shows = {stamp = 0, at = 0, slot = {}, kind = {}, tex = {}, item = {}, level = {}, cat = {}, levelFor = {}, levelFrom = {}}
         hb.knoxBarShows = shows
+    end
+    shows.kind = shows.kind or {}   -- existing DEV bar
+    -- A belt or holster can be taken off and its items left behind.
+    for i = n + 1, shows.n or 0 do
+        shows.slot[i], shows.kind[i], shows.tex[i], shows.item[i] = nil, nil, nil, nil
+        shows.level[i+2], shows.cat[i+2], shows.levelFor[i+2], shows.levelFrom[i+2] = nil, nil, nil, nil
+        if hb.knoxRefs then hb.knoxRefs[i] = nil end
+        if hb.knoxSlotSettle then hb.knoxSlotSettle[i] = nil end
     end
     shows.stamp = shows.stamp + 1
     shows.n, shows.p, shows.s, shows.hands = n, p, s, hb.knoxHands
@@ -201,7 +220,13 @@ local function barRemember(hb, n, p, s)
     shows.ammoS, shows.maxS = shows.gunS and s:getCurrentAmmoCount(), shows.gunS and s:getMaxAmmo()
     for i = 1, n do
         local slot = hb.availableSlot[i]
-        shows.slot[i], shows.tex[i], shows.item[i] = slot, slot.texture, hb.attachedItems[i]
+        shows.slot[i], shows.kind[i], shows.tex[i], shows.item[i] = slot, slot.slotType, slot.texture, hb.attachedItems[i]
+        if not shows.item[i] and hb.knoxSlotSettle then releaseTile(hb.knoxSlotSettle[i]) end
+    end
+    if hb.knoxHandSettle then
+        if not p or p == s then releaseTile(hb.knoxHandSettle.right) end
+        if not s or p == s then releaseTile(hb.knoxHandSettle.left) end
+        if not p or p ~= s then releaseTile(hb.knoxHandSettle.both) end
     end
     for at = 1, n + 2 do
         local item = tileAt(hb, at, n, p, s)
@@ -224,13 +249,13 @@ local function barQuiet(hb)
     local slots, items, chr = hb.availableSlot, hb.attachedItems, hb.chr
     local n = #slots
     local p, s = chr:getPrimaryHandItem(), chr:getSecondaryHandItem()
-    local same = shows ~= nil and shows.n == n and shows.p == p and shows.s == s and shows.hands == hb.knoxHands
+    local same = shows ~= nil and shows.kind and shows.n == n and shows.p == p and shows.s == s and shows.hands == hb.knoxHands
         and shows.order == T.settings["hotbar.order"] and shows.hide == (KnoxMagKnown and KnoxMagKnown.hide)
     if same then
         for i = 1, n do
             -- (the picture apart: other clothes giving the same slot change it on the same table)
             local slot = slots[i]
-            if shows.slot[i] ~= slot or shows.tex[i] ~= slot.texture or shows.item[i] ~= items[i] then
+            if shows.slot[i] ~= slot or shows.kind[i] ~= slot.slotType or shows.tex[i] ~= slot.texture or shows.item[i] ~= items[i] then
                 same = false
                 break
             end
@@ -360,7 +385,7 @@ function ISHotbar:render()
             end
         end
         if item and inHand(self.chr, item) then edge = T.color.accent end   -- taken in hand
-        -- the item's tooltip (shown before the next frame by KnoxSlotPicker's OnPreUIDraw)
+        -- the item's tooltip (shown before the next frame by KnoxSlotPicker)
         -- (a gun with its panel above - the quick items' key held: no tooltip over
         -- the panel's cells, 2026-10-30)
         if hot and item and not ISMouseDrag.dragging then
@@ -393,18 +418,34 @@ end
 -- Hover: the tooltip; click: out of the hand; right click: its menu; an item
 -- dropped from a game window: into that hand.
 
+local NO_HANDS = {}
 --- {x, y, w, h, primary, item} for each tile to draw (one when both hands hold one thing).
 function ISHotbar:handRects()
-    if not withHands(self) then return {} end
+    if not withHands(self) then
+        self.knoxHandsLayout = nil
+        return NO_HANDS
+    end
     local size, y = self.slotWidth, self.margins + 1
     local x1 = self.margins + 1
     local x2 = x1 + size + self.slotPad
     local p, s = self.chr:getPrimaryHandItem(), self.chr:getSecondaryHandItem()
-    if p and p == s then
-        return {{x1, y, size * 2 + self.slotPad, size, true, p, both = true}}
+    local rects = self.knoxHandsLayout
+    if not rects then
+        rects = {{}, right = {}}
+        self.knoxHandsLayout = rects
     end
-    -- switched: left hand (secondary) on the left, right hand (primary) on the right
-    return {{x1, y, size, size, false, s}, {x2, y, size, size, true, p}}
+    local left, right = rects[1], rects.right
+    left[1], left[2], left[4] = x1, y, size
+    if p and p == s then
+        left[3], left[5], left[6], left.both = size * 2 + self.slotPad, true, p, true
+        right[6], rects[2] = nil, nil
+    else
+        -- Left hand (secondary) on the left, right hand (primary) on the right.
+        left[3], left[5], left[6], left.both = size, false, s, nil
+        right[1], right[2], right[3], right[4], right[5], right[6] = x2, y, size, size, true, p
+        rects[2] = right
+    end
+    return rects
 end
 
 function ISHotbar:handAt(mx, my)
@@ -481,7 +522,10 @@ function ISHotbar:onMouseDown(x, y)
     if KnoxControls.isHeld("hotbarMove") and not ISMouseDrag.dragging then
         local pos = self:knoxPositionAt(x, y)
         if pos ~= -1 and not self:handAt(x, y) then
-            self.knoxSlotDrag = {index = O.indexAt(self, pos), x = getMouseX(), y = getMouseY()}
+            local index = O.indexAt(self, pos)
+            local slot = self.availableSlot[index]
+            if not slot then return false end
+            self.knoxSlotDrag = {index = index, kind = slot.slotType, x = getMouseX(), y = getMouseY()}
             return true
         end
     end
@@ -535,6 +579,7 @@ function ISHotbar:onMouseUpOutside(x, y)
     if KnoxScreen and KnoxScreen.instance then return end
     local item = d.item
     if d.index and self.attachedItems[d.index] ~= item then return end
+    if not d.index and not inHand(self.chr, item) then return end
     if item:getContainer() ~= self.chr:getInventory() then return end
     -- over another window (chat, the sidebar): not the world, nothing happens
     local over = false
@@ -548,6 +593,9 @@ function ISHotbar:onMouseUpOutside(x, y)
     if over then return end
     -- (a favorite is not dropped, as by the game's own "Drop")
     if item:isFavorite() then return end
+    local X = KnoxNestedTransfer
+    if X and X.canDropFromUI and withHands(self) and X.canDropFromUI(self.chr)
+            and X.dropFromCar(self.chr, item) then return end
     ISInventoryPaneContextMenu.dropItem(item, self.playerNum)
 end
 
@@ -764,7 +812,8 @@ function ISHotbar:onMouseUp(x, y)
     if sd then
         -- a slot let go on the bar: shown there from now on (a press without a move: nothing)
         self.knoxSlotDrag = nil
-        if sd.moved then
+        local slot = self.availableSlot[sd.index]
+        if sd.moved and slot and (not sd.kind or sd.kind == slot.slotType) then
             local pos = self:knoxPositionAt(x, math.floor(self.height / 2))
             if pos ~= -1 and pos ~= O.positionOf(self, sd.index) then
                 O.move(self, sd.index, pos)

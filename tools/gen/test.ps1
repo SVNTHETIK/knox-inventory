@@ -18,6 +18,7 @@ if ($snap) {
 Push-Location $game
 try {
     & $java -cp "$game\projectzomboid.jar" $run "pics=$pics" "root=$($root -replace '\\', '/')" @extra (Join-Path $PSScriptRoot "stubs.lua") `
+        (Join-Path $root "42\media\lua\shared\Knox\KnoxCommandOrder.lua") `
         (Join-Path $root "42\media\lua\shared\Knox\KnoxGenerator.lua") (Join-Path $root "42\media\lua\client\Knox\KnoxGenDemo.lua") `
         (Join-Path $root "42\media\lua\client\Knox\KnoxGeneratorWindow.lua") (Join-Path $root "42\media\lua\client\Knox\KnoxNewsBack.lua") `
         (Join-Path $PSScriptRoot "test.lua")

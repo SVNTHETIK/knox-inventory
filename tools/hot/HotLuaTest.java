@@ -106,7 +106,16 @@ public class HotLuaTest {
     }
 
     static boolean fromFile(Object o, String path) {
-        return o instanceof LuaClosure c && path.equalsIgnoreCase(norm(String.valueOf(KnoxLuaSource.path(c))));
+        if (!(o instanceof LuaClosure c)) return false;
+        String file = norm(String.valueOf(KnoxLuaSource.path(c)));
+        if (path.equalsIgnoreCase(file)) return true;
+        // A timer captures the method or callback itself.
+        if (file.endsWith("/KnoxPerf.lua")) {
+            for (Object value : KnoxHotEngine.upvaluesOf(c)) {
+                if (value instanceof LuaClosure fn && path.equalsIgnoreCase(norm(String.valueOf(KnoxLuaSource.path(fn))))) return true;
+            }
+        }
+        return false;
     }
 
     static void setup(String stubs) throws Exception {
@@ -165,9 +174,46 @@ public class HotLuaTest {
         }
     }
 
+    private static void setupFiles(String[] args) throws Exception {
+        setup(args[0]);
+        if (args.length > 2) {
+            Object[] result = runFile(norm(args[2]));
+            if (!Boolean.TRUE.equals(result[0])) throw new AssertionError("DEV stubs: " + result[1]);
+        }
+    }
+
+    private static void devCall(String where, LuaClosure fn, Object... args) {
+        Object[] result = runChunk(fn, args);
+        if (!Boolean.TRUE.equals(result[0])) {
+            throw new AssertionError(where + ": " + result[1] + (result.length > 2 ? "\n" + result[2] : ""));
+        }
+    }
+
+    private static void startCounter(String root) {
+        // Run only the counter's own startup callbacks. Other game events
+        // require the world. The screen lifecycle is exercised by dev.lua.
+        KahluaTable perf = (KahluaTable) env.rawget("KnoxPerf");
+        KahluaTable timers = (KahluaTable) perf.rawget("timers");
+        for (String name : List.of("OnGameStart", "OnPreUIDraw")) {
+            int count = 0;
+            for (Event e : events) if (e.name.equals(name)) {
+                for (LuaClosure fn : e.callbacks) {
+                    if (timers.rawget(fn) == null && fromFile(fn, root + "shared/Knox/KnoxPerf.lua")) {
+                        devCall(name, fn);
+                        count++;
+                    }
+                }
+            }
+            if (count != 1) throw new AssertionError(name + " has " + count + " profiler hooks");
+        }
+        devCall("open", (LuaClosure) env.rawget("devStart"));
+    }
+
     public static void main(String[] args) throws Exception {
+        boolean dev = args.length > 2;
+        String label = dev ? "hot-dev: " : "hot: ";
         // what a reload does, on a made-up file (HotScenario)
-        fails += HotScenario.run(args[0]);
+        if (!dev) fails += HotScenario.run(args[0]);
 
         // Knox's files: shared, then client; by name, case aside
         String root = norm(new File(args[1]).getAbsolutePath());
@@ -175,7 +221,9 @@ public class HotLuaTest {
         for (String sub : new String[] {"shared", "client"}) {
             List<String> list = new ArrayList<>();
             File dir = new File(root + sub);
-            Files.walk(dir.toPath()).filter(p -> p.toString().endsWith(".lua")).forEach(p -> list.add(norm(p.toString())));
+            try (var stream = Files.walk(dir.toPath())) {
+                stream.filter(p -> p.toString().endsWith(".lua")).forEach(p -> list.add(norm(p.toString())));
+            }
             list.sort(String.CASE_INSENSITIVE_ORDER);
             for (String p : list) {
                 String rel = p.substring((root + sub + "/").length());
@@ -184,14 +232,19 @@ public class HotLuaTest {
         }
 
         // first pass: which of the game's things the files touch
-        setup(args[0]);
+        setupFiles(args);
         loadAll(null);
+        List<String> eventNames = events.stream().map(e -> e.name).toList();
         List<String> made = new ArrayList<>();
         KahluaTable list = (KahluaTable) env.rawget("STUB_MADE");
         for (int i = 1; i <= list.len(); i++) made.add(String.valueOf(list.rawget(i)));
 
         // second pass: those made first, as the game has them before Knox
-        setup(args[0]);
+        setupFiles(args);
+        if (dev) {
+            // In B42 these Events exist before the profiler is loaded.
+            for (String name : eventNames) if (eventsTable.rawget(name) == null) addEvent(name);
+        }
         StringBuilder pre = new StringBuilder("local _\n");
         for (String m : made) {
             String[] p = m.split("\t");
@@ -204,6 +257,7 @@ public class HotLuaTest {
         KnoxHotEngine engine = new KnoxHotEngine(env, HotLuaTest::lists);
         engine.setKnoxRoot(root);
         loadAll(engine);
+        if (dev) startCounter(root);
 
         int ran = 0, skipped = 0;
         for (String path : files.values()) {
@@ -252,6 +306,7 @@ public class HotLuaTest {
                     break;
                 }
                 for (String w : engine.warnings) System.out.println("warn " + what + ": " + w);
+                if (dev) devCall(what, (LuaClosure) env.rawget("devAfter"), name);
                 // handlers
                 for (Event e : events) {
                     Integer was = counts.get(e.name);
@@ -296,8 +351,10 @@ public class HotLuaTest {
             }
             ran++;
         }
-        System.out.println("hot: " + files.size() + " files, " + ran + " run again twice, " + skipped + " skipped (not loading over the stubs)");
-        System.out.println(fails == 0 ? "hot: all pass" : "hot: " + fails + " FAIL");
+        if (dev) devCall("close", (LuaClosure) env.rawget("devFinish"));
+        if (skipped > 0) fail(skipped + " skipped file(s)");
+        System.out.println(label + files.size() + " files, " + ran + " run again twice, " + skipped + " skipped (not loading over the stubs)");
+        System.out.println(label + (fails == 0 ? "all pass" : fails + " FAIL"));
         System.exit(fails == 0 ? 0 : 1);
     }
 

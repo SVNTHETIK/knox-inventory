@@ -53,6 +53,8 @@ local function rec(e) if REC then REC[#REC + 1] = e end end
 RECORD = rec
 function getTextOrNull(k) return k end
 function isClient() return CLIENT end
+function isServer() return false end
+ISBaseTimedAction = {derive = function() return {} end}
 function isShiftKeyDown() return SHIFT end
 function isMouseButtonDown(b) return BUTTONS[b] == true end
 function getMouseX() return MX end
@@ -71,7 +73,9 @@ MoodleType = setmetatable({}, {__index = function(t, k) return k end})
 CharacterStat = setmetatable({}, {__index = function(t, k) return k end})
 ItemTag = {}
 Events = setmetatable({}, {__index = function(t, k)
-    local e = {Add = function() end, Remove = function() end}
+    local e = {}
+    e.Add = function(fn) e.callback = fn end
+    e.Remove = function(fn) if e.callback == fn then e.callback = nil end end
     rawset(t, k, e)
     return e
 end})
@@ -125,6 +129,15 @@ function IT:getAlcoholPower() return self.alc or 0 end
 function IT:hasTag() return false end
 function IT:hasComponent() return false end
 function IT:getContainer() return self.container end
+function IT:getWorldItem() return self.world end
+function IT:getIsCraftingConsumed() return self.consumed == true end
+function IT:isHidden() return self.hidden == true end
+function IT:isAlcoholic() return self.alcoholic == true end
+function IT:getOutermostContainer()
+    local c = self.container
+    while c and c:getContainingItem() do c = c:getContainingItem():getContainer() end
+    return c
+end
 function IT:getTex() return {path = "Item_" .. self.type} end
 function IT:isBroken() return false end
 function IT:IsInventoryContainer() return self.__class == "InventoryContainer" end
@@ -133,8 +146,14 @@ function IT:getInventory() return self.inv end
 
 local function container(items, owner)
     local c = {items = items}
+    function c:getType() return self.kind or "inventorymale" end
     function c.getItems() return list(c.items) end
     function c.getContainingItem() return owner end
+    function c:contains(item)
+        for _, it in ipairs(self.items) do if it == item then return true end end
+        return false
+    end
+    function c:isRemoveItemAllowed(item) return item ~= self.blocked end
     for _, it in ipairs(items) do it.container = c end
     return c
 end
@@ -157,8 +176,7 @@ function newPlayer()
     p.pocket = {item("Bandage", {bandage = 4}), item("Pills"), item("Pills"), item("Tweezers"), item("Splint"), bag}
     p.inv = container(p.pocket, nil)
     function p:getBodyDamage()
-        return {getBodyParts = function() return list(p.parts) end, getHealth = function() return p.health end,
-                getTemperature = function() return 36.9 end}
+        return {getBodyParts = function() return list(p.parts) end, getHealth = function() return p.health end}
     end
     function p:getModData() return p.md end
     function p:getMoodles()
@@ -275,6 +293,7 @@ function ISPanel:clearStencilRect() self.stencil = false end
 -- The layout kit (KnoxTheme), checking its arguments ------------------------------------------------
 KnoxTheme = {}
 local T = KnoxTheme
+function T.mod(a, n) return a - math.floor(a / n) * n end
 T.cell, T.pad, T.javaFonts, SWITCH = 48, 12, true, {}
 local function rgb(r, g, b) return {r = r, g = g, b = b} end
 T.color = setmetatable({window = rgb(0.07, 0.08, 0.08), header = rgb(0.1, 0.1, 0.1), border = rgb(0.16, 0.18, 0.18),

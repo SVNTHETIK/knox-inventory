@@ -97,11 +97,6 @@ local function hasp(s, ...)
     return false
 end
 
-local FRESH = {Vegetables = true, Vegetable = true, Fruits = true, Berry = true, Meat = true, Poultry = true,
-    Fish = true, Seafood = true, Beef = true, Game = true, Venison = true, Egg = true, Mushroom = true,
-    Herb = true, Greens = true, Insect = true, Citrus = true, HotPepper = true, Sausage = true, Bacon = true,
-    Cheese = true, Roe = true}
-
 --- The material of a thing from its script's fields (see the head of the file).
 --- info: {ft, type, cat, weight, tags = {name = true}, fabric, world, static, drop,
 ---        placeOne, tap, body, foodType, packaged, eatType, fluid}

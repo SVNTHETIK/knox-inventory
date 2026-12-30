@@ -186,6 +186,46 @@ public final class KnoxHotEngine {
         return null;
     }
 
+    // The profiler, when on, hands the game a wrapper for each handler. A
+    // second profiler can wrap that one in turn (author's audit, 2026-12-30).
+    private LuaClosure timer(LuaClosure callback, KahluaTable timers) {
+        if (callback == null || timers == null) return null;
+        if (timers.rawget(callback) instanceof KahluaTable) return callback;
+        if (callback.upvalues == null || isKnoxFile(fileOf(callback))) return null;
+        for (UpValue u : callback.upvalues) {
+            if (u != null && u.getValue() instanceof LuaClosure w && timers.rawget(w) instanceof KahluaTable) return w;
+        }
+        return null;
+    }
+
+    // The reload edits Event.callbacks directly. No Events.X.Remove is
+    // called for a replaced handler or a failed run's discarded additions.
+    // Reconcile on that edit only, never on a frame.
+    private void refreshTimers(KahluaTable timers, List<ArrayList<LuaClosure>> lists, Runner runner) {
+        if (timers == null || !(env.rawget("KnoxPerf") instanceof KahluaTable perf)
+                || !(perf.rawget("refresh") instanceof LuaClosure refresh)) return;
+        try {
+            KahluaTableIterator it = timers.iterator();
+            while (it.advance()) {
+                if (it.getValue() instanceof KahluaTable state) state.rawset("live", 0.0);
+            }
+            for (ArrayList<LuaClosure> list : lists) {
+                for (LuaClosure callback : list) {
+                    LuaClosure w = timer(callback, timers);
+                    if (w == null) continue;
+                    KahluaTable state = (KahluaTable) timers.rawget(w);
+                    state.rawset("live", (Double) state.rawget("live") + 1.0);
+                }
+            }
+            Object[] result = runner.call(refresh, new Object[0]);
+            if (result == null || result.length == 0 || !Boolean.TRUE.equals(result[0])) {
+                warnings.add("KnoxPerf refresh failed: " + (result != null && result.length > 1 ? result[1] : "?"));
+            }
+        } catch (RuntimeException | LinkageError e) {
+            warnings.add("KnoxPerf refresh failed: " + e);
+        }
+    }
+
     // ----------------------------------------------------------------------------------------
     // the baseline
 
@@ -216,6 +256,28 @@ public final class KnoxHotEngine {
 
     // ----------------------------------------------------------------------------------------
     // the run
+
+    // A timed wrapper on a game method must not hide the underlying
+    // Knox hook from its next reload (author's audit, 2026-12-30).
+    private static LuaClosure hookOf(LuaClosure c, String file) {
+        if (same(fileOf(c), file)) return c;
+        if (!isWrapperFile(fileOf(c)) || c.upvalues == null) return null;
+        for (UpValue u : c.upvalues) {
+            if (u != null && u.getValue() instanceof LuaClosure inner && same(fileOf(inner), file)) return inner;
+        }
+        return null;
+    }
+
+    // After an outer mod was kept on a previous reload, the current
+    // wrapper captures it instead of the original game method.
+    private Object hookBase(LuaClosure hook, Object base) {
+        if (hook.upvalues == null || base == null || holds(hook, base)) return base;
+        for (UpValue u : hook.upvalues) {
+            if (u != null && !open(u) && u.getValue() instanceof LuaClosure outer
+                    && !isKnoxFile(fileOf(outer)) && holds(outer, base)) return outer;
+        }
+        return base;
+    }
 
     private static final class Hook {
         KahluaTable t;
@@ -282,10 +344,12 @@ public final class KnoxHotEngine {
             List<Object[]> found = new ArrayList<>();
             HashMap<Object, Object> had = baseline.get(t);
             while (ti.advance()) {
-                if (!(ti.getValue() instanceof LuaClosure c) || !same(fileOf(c), name)) continue;
+                if (!(ti.getValue() instanceof LuaClosure c)) continue;
+                LuaClosure hook = hookOf(c, name);
+                if (hook == null) continue;
                 // (the globals: only a function of the game's the file wrapped - its own are its own)
                 if (t == env && (had == null || !had.containsKey(ti.getKey()))) continue;
-                found.add(new Object[] {ti.getKey(), c});
+                found.add(new Object[] {ti.getKey(), c, hook});
             }
             for (Object[] kv : found) {
                 Hook h = new Hook();
@@ -297,7 +361,7 @@ public final class KnoxHotEngine {
                 if (b != null) {
                     Object base = b.get(h.key);
                     if (!(base instanceof LuaClosure bc && same(fileOf(bc), name))) {
-                        h.base = base;
+                        h.base = hookBase((LuaClosure) kv[2], base);
                         known = true;
                     }
                 }
@@ -305,7 +369,7 @@ public final class KnoxHotEngine {
                     // (no baseline: the one function of somebody else's the wrapper holds - the original)
                     Object only = null;
                     int count = 0;
-                    LuaClosure w = (LuaClosure) h.wrapper;
+                    LuaClosure w = (LuaClosure) kv[2];
                     if (w.upvalues != null) {
                         for (UpValue u : w.upvalues) {
                             Object v = u == null ? null : u.getValue();
@@ -345,7 +409,9 @@ public final class KnoxHotEngine {
                 for (UpValue u : f.upvalues) {
                     if (u == null || open(u)) continue;
                     // (Knox's wrapper of this very function: one of the file's that holds what was there before Knox)
-                    if (u.getValue() instanceof LuaClosure w && same(fileOf(w), name) && holds(w, base)) {
+                    if (u.getValue() instanceof LuaClosure w) {
+                        LuaClosure hook = hookOf(w, name);
+                        if (hook == null || !holds(hook, base)) continue;
                         Inner in = new Inner();
                         in.t = t;
                         in.key = kv[0];
@@ -423,6 +489,8 @@ public final class KnoxHotEngine {
         Set<Prototype> freshProtos = null;   // (made when first needed: every function the new file has)
         Set<LuaClosure> inLists = null;
         List<LuaClosure> freshMade = null;
+        KahluaTable timers = env.rawget("KnoxPerf") instanceof KahluaTable perf
+            && Boolean.TRUE.equals(perf.rawget("on")) && perf.rawget("timers") instanceof KahluaTable t ? t : null;
         int swappedSame = 0;
         List<String> names = eventNames != null ? eventNames.get() : null;
         // (failed: the old ones stay, the new ones go)
@@ -466,15 +534,37 @@ public final class KnoxHotEngine {
                         freshProtos = Collections.newSetFromMap(new IdentityHashMap<>());
                         protos(chunk.prototype, freshProtos);
                         inLists = Collections.newSetFromMap(new IdentityHashMap<>());
-                        for (ArrayList<LuaClosure> x : lists) inLists.addAll(x);
+                        for (ArrayList<LuaClosure> x : lists) {
+                            inLists.addAll(x);
+                            if (timers != null) for (LuaClosure c2 : x) {
+                                LuaClosure w = timer(c2, timers);
+                                if (w != null && ((KahluaTable) timers.rawget(w)).rawget("fn") instanceof LuaClosure fn) inLists.add(fn);
+                            }
+                        }
                         freshMade = madeBy(name, freshProtos, foreign);
                     }
-                    LuaClosure twin = same(fileOf(c), name) ? sameCode(c, freshMade, inLists) : null;
+                    LuaClosure w = timer(c, timers);
+                    KahluaTable state = w == null ? null : (KahluaTable) timers.rawget(w);
+                    LuaClosure fn = state != null && state.rawget("fn") instanceof LuaClosure f ? f : c;
+                    LuaClosure twin = same(fileOf(fn), name) ? sameCode(fn, freshMade, inLists) : null;
                     if (twin != null) {
                         // the same function, made anew by this run: it stands in (the new code's Remove finds it)
                         inLists.add(twin);
-                        n = twin;
-                        swappedSame++;
+                        if (w == null) {
+                            n = twin;
+                            swappedSame++;
+                        } else {
+                            // Leave both profilers in place. Only turn the timed
+                            // function itself and its key for Events.X.Remove.
+                            for (UpValue u : w.upvalues) {
+                                if (u != null && !open(u) && u.getValue() == fn) {
+                                    u.setValue(twin);
+                                    state.rawset("nextFn", twin);
+                                    swappedSame++;
+                                    break;
+                                }
+                            }
+                        }
                     } else if (!sameCodeIn(c, name, freshProtos)) {
                         // (unchanged code that the run did not add: "only once" - stays quietly)
                         warnings.add(eventName(names, i) + ": the old handler of line " + lineOf(c, name)
@@ -532,6 +622,7 @@ public final class KnoxHotEngine {
         // every reference to a new table made by this run: to the old one
         int rebound = 0;
         if (!map.isEmpty()) rebound = rebind(name, map, foreign, lists);
+        refreshTimers(timers, lists, runner);
 
         lastReport = "handlers " + (keepOld ? "kept" : "new " + total + ", more " + added + ", dropped " + gone + ", made anew " + swappedSame) + ", game functions wrapped again "
             + rewrapped + "/" + (hooks.size() + inners.size()) + ", tables kept " + pairs.size() + ", references turned " + rebound;

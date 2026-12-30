@@ -19,6 +19,7 @@ function getTextOrNull() return nil end
 ISHotbar = ISPanel:derive("ISHotbar")
 function ISHotbar:setSizeAndPosition() end
 function ISHotbar:getSlotForKey() return -1 end
+function ISHotbar:activateSlot(index) self.activated = index end
 function ISHotbar:update() end
 function ISHotbar:attachItem() end
 function ISHotbar:removeItem() end
@@ -35,3 +36,15 @@ function ISHotbar:getSlotIndexAt(x, y)
 end
 function getMouseX() return 0 end
 function getMouseY() return 0 end
+
+-- B42.23 builds the two different corpse actions before unequipping.
+ISGrabCorpseAction = {}
+function ISGrabCorpseAction:new(character, corpseBody)
+    return setmetatable({character = character, corpse = corpseBody:getItem()}, {__index = self})
+end
+function ISGrabCorpseAction:perform() return true end
+ISGrabCorpseItem = {}
+function ISGrabCorpseItem:new(character, item)
+    return setmetatable({character = character, item = item}, {__index = self})
+end
+function ISGrabCorpseItem:perform() return true end

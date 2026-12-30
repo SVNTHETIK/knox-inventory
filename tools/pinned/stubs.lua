@@ -126,7 +126,10 @@ function UI:getAbsoluteY() return 0 end
 MainScreen = {}
 local function evt()
     local hooks = {}
-    return {Add = function(f) table.insert(hooks, f) end, Remove = function() end, hooks = hooks}
+    local function remove(f)
+        for i = #hooks, 1, -1 do if hooks[i] == f then table.remove(hooks, i) end end
+    end
+    return {Add = function(f) table.insert(hooks, f) end, Remove = remove, hooks = hooks}
 end
 Events = setmetatable({}, {__index = function(t, k) local e = evt() rawset(t, k, e) return e end})
 function getCore() return {getScreenWidth = function() return 1920 end, getScreenHeight = function() return 1080 end} end

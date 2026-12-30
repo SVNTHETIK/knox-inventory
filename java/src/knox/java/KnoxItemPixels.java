@@ -48,10 +48,6 @@ public final class KnoxItemPixels {
         }
     }
 
-    static boolean pixelView(Texture icon) {
-        return icon instanceof View;
-    }
-
     private static boolean modded(InventoryItem item) {
         if (item == null || item.getScriptItem() == null) return false;
         String mod = item.getScriptItem().getModID();

@@ -44,7 +44,8 @@ end
 
 --- Index of the hotbar slot with definition name `name`, or nil.
 function KnoxQuickSlot.indexOf(hb, name)
-    for i, slot in ipairs(hb and hb.availableSlot or {}) do
+    if not hb or not hb.availableSlot then return nil end
+    for i, slot in ipairs(hb.availableSlot) do
         if slot.def and slot.def.name == name then return i end
     end
     return nil
@@ -56,7 +57,7 @@ end
 
 function KnoxQuickSlot:slot()
     local hb = self:hotbar()
-    return hb and hb.availableSlot[self.index]
+    return hb and hb.availableSlot and hb.availableSlot[self.index]
 end
 
 function KnoxQuickSlot:item()
@@ -75,22 +76,24 @@ end
 --- here goes to `from`, if there is anything - the author, 2026-10-29)
 function KnoxQuickSlot:canSwap(item, from)
     local hb, slot = self:hotbar(), self:slot()
-    local other = hb and hb.availableSlot[from]
-    if not slot or not other or from == self.index or not hb:canBeAttached(slot, item) then return false end
+    local other = hb and hb.availableSlot and hb.availableSlot[from]
+    if not slot or not other or from == self.index or not hb.attachedItems or hb.attachedItems[from] ~= item
+            or KnoxGrid.pendingOf(item) or not hb:canBeAttached(slot, item) then return false end
     local here = self:item()
-    return here == nil or hb:canBeAttached(other, here)
+    return here == nil or (not KnoxGrid.pendingOf(here) and hb:canBeAttached(other, here))
 end
 
 function KnoxQuickSlot:accepts(item)
     local hb, slot = self:hotbar(), self:slot()
-    if not hb or not slot then return false end
+    if not hb or not slot or not slot.def then return false end
     local from = fromQuick()
     if from then return self:canSwap(item, from) end
     -- from the body only out of a hand (the game's attach takes it out of the
     -- hand first); worn things stay where they are
     local e = KnoxDrag.entity
     if e.fromBody and e.slotId ~= "hand1" and e.slotId ~= "hand2" and e.slotId ~= "hands" then return false end
-    return item ~= self:item() and hb:canBeAttached(slot, item)
+    local here = self:item()
+    return item ~= here and not (here and KnoxGrid.pendingOf(here)) and hb:canBeAttached(slot, item)
 end
 
 --- The game's attachment of `item` in hotbar slot `slot` (a bag on the back moves
@@ -118,12 +121,20 @@ function KnoxQuickSlot:swapFrom(item, from)
         ISTimedActionQueue.add(ISDetachItemHotbar:new(player, item))
         local put = ISAttachItemHotbar:new(player, item, attachmentIn(hb, slot, item), index, slot.def)
         if here then
+            local kind, def = other.slotType, other.def
             local perform = put.perform
             put.perform = function(a)
                 perform(a)
-                local at = attachmentIn(hb, other, here)
-                if at and at ~= "null" and player:getInventory():contains(here) then
-                    hb:attachItem(here, at, from, other.def, false)
+                -- A belt can be changed and a new item attached while this action waits.
+                -- Do not overwrite that slot, or restore an item someone else took.
+                local current = hb.availableSlot and hb.availableSlot[from]
+                if not current or current.slotType ~= kind or current.def ~= def
+                        or getPlayerHotbar(player:getPlayerNum()) ~= hb or not hb.attachedItems or hb.attachedItems[from]
+                        or hb.attachedItems[index] ~= a.item or not player:getInventory():contains(here)
+                        or hb:isInHotbar(here) or not hb:canBeAttached(current, here) then return end
+                local at = attachmentIn(hb, current, here)
+                if at and at ~= "null" then
+                    hb:attachItem(here, at, from, def, false)
                     if syncItemFields then syncItemFields(player, here) end
                 end
             end
@@ -135,9 +146,11 @@ end
 -- A quick slot's ready list (the inventory's FPS, stage 2 - the author, 2026-10-29):
 -- one per slot of each player, for good, as the equipment slots' (KnoxEquipment).
 -- It holds the cell, the item and the frame while the slot is not under the mouse.
-local quickLists = {}
+KnoxQuickSlot.lists = rawget(KnoxQuickSlot, "lists") or {}
+local quickLists = KnoxQuickSlot.lists
 
 function KnoxQuickSlot:render()
+    if self.knoxReleased then return end
     if self.defName then
         self.index = KnoxQuickSlot.indexOf(self:hotbar(), self.defName) or 0
     end
@@ -147,7 +160,14 @@ function KnoxQuickSlot:render()
     local back = self.defName == "Back"
     -- an item leaving this slot stays here faded until its move ends
     local alpha = 1
-    local leaving, progress = KnoxGrid.leavingSlot(self.screen.pendingNow or {}, "quick:" .. self.index)
+    if self.slotIndex ~= self.index then
+        self.slotIndex, self.slotKey = self.index, "quick:" .. self.index
+    end
+    local id = self.slotKey
+    local moves = self.screen.pendingNow
+    local moving = moves and (not moves.slots or moves.slots[1])
+    local leaving, progress
+    if moving then leaving, progress = KnoxGrid.leavingSlot(moves, id) end
     if leaving then item, alpha = leaving, 0.4 end
     -- being dragged out: faded, as a tile in a bag (the author 2026-11-14)
     local dragged = not leaving and item ~= nil and KnoxDrag.entity ~= nil and KnoxDrag.entity.item == item
@@ -218,13 +238,12 @@ function KnoxQuickSlot:render()
     end
     -- a slot moved with Alt: dark where it was, a sand frame where it would go (as on the hotbar)
     local frame = KnoxEquip.SLOT_FRAME
-    local id = "quick:" .. self.index
     local mv = KnoxQuickSlot.moving
     if mv and mv.moved then
         if mv.slot == self then self:drawRect(0, 0, w, h, 0.55, 0, 0, 0)
         elseif over and self.pos then T.tileFrame(self, -2, -2, w + 4, h + 4, T.color.accent, 1, frame) end
     end
-    if item and not leaving and KnoxEquip.isReplaced({item}) then
+    if item and not leaving and KnoxEquip.replace[item] then
         T.replaceMark(self, 0, 0, w, h, frame)
     end
     if item and not leaving and KnoxContextMenu and KnoxContextMenu.isTarget(item) then
@@ -241,7 +260,7 @@ function KnoxQuickSlot:render()
             T.inUse(self, 0, 0, w, h, use, frame)
         end
     end
-    if KnoxGrid.arrivingSlot(self.screen.pendingNow or {}, id) or KnoxEquip.isHinted(id) then
+    if (moving and KnoxGrid.arrivingSlot(moves, id)) or KnoxEquip.isHinted(id) then
         T.target(self, 0, 0, w, h, nil, nil, frame)
     end
 
@@ -284,7 +303,18 @@ end
 --- What choosing an item in the quick pick panel does: attach it here.
 function KnoxQuickSlot:pickFn()
     local hb, slot, index, player = self:hotbar(), self:slot(), self.index, self.screen:player()
+    local kind, def = slot and slot.slotType, slot and slot.def
     return function(it)
+        -- The picker stays open when the pointer leaves the slot. The player,
+        -- belt and item can all have changed before the click (audit, 2026-12-30).
+        if self.knoxReleased then return end
+        local current = self:slot()
+        if not player or self.screen:player() ~= player or player:isDead()
+                or not current or self:hotbar() ~= hb or self.index ~= index or current.slotType ~= kind
+                or current.def ~= def or self:item() or not it or KnoxGrid.pendingOf(it) then return end
+        local c = it:getContainer()
+        if not KnoxGrid.onCharacter(c, player) or not c:contains(it) or KnoxGrid.isEquippedNow(it, player)
+                or (KnoxSearch and KnoxSearch.unseen(it)) or not hb:canBeAttached(current, it) then return end
         KnoxGrid.track(player, {it}, KnoxEquip.gridSourceOf(it, player), {kind = "slot", id = "quick:" .. index}, function()
             hb:attachItem(it, slot.def.attachments[it:getAttachmentType()], index, slot.def, true)
         end)
@@ -321,14 +351,14 @@ function KnoxQuickSlot.drawMove(ui)
     local x = math.floor(getMouseX() - ui:getAbsoluteX() - size / 2)
     local y = math.floor(getMouseY() - ui:getAbsoluteY() - size / 2)
     local hb = mv.slot:hotbar()
-    local item = hb and hb.attachedItems[mv.index]
+    local item = hb and hb.attachedItems and hb.attachedItems[mv.index]
     if item then
         T.dragTile(ui, item, x, y, size, size, nil, 0.9)
         local side = math.floor(size * 0.66)
         T.itemIcon(ui, item, x + math.floor((size - side) / 2), y + math.floor((size - side) / 2), side, 1)
     else
         T.rect(ui, x, y, size, size, T.color.cell, 0.9)
-        local slot = hb and hb.availableSlot[mv.index]
+        local slot = hb and hb.availableSlot and hb.availableSlot[mv.index]
         if slot and slot.texture then
             local side = math.floor(size * 0.5)
             ui:drawTextureScaledAspect(slot.texture, x + math.floor((size - side) / 2), y + math.floor((size - side) / 2), side, side, 0.2, 1, 1, 1)
@@ -337,13 +367,27 @@ function KnoxQuickSlot.drawMove(ui)
     T.tileFrame(ui, x, y, size, size, T.color.accent)
 end
 
+-- Slot indices are not stable identities. A change of belt can keep the
+-- same number of slots while replacing the one under the mouse (2026-12-30).
+local function sameSlot(self, p)
+    local slot = self:slot()
+    return not self.knoxReleased and slot and self.index == p.index and self:hotbar() == p.bar
+        and slot.slotType == p.kind and slot.def == p.def and p.player and self.screen:player() == p.player
+end
+
 function KnoxQuickSlot:onMouseDown(x, y)
+    local slot = self:slot()
+    self.press = nil
+    if self.knoxReleased or not slot then return true end
+    local p = {index = self.index, x = getMouseX(), y = getMouseY(), bar = self:hotbar(),
+               player = self.screen:player(), kind = slot.slotType, def = slot.def}
     if canMove(self) then
-        KnoxQuickSlot.moving = {slot = self, index = self.index, x = getMouseX(), y = getMouseY()}
-        self.press = nil
-        return true
+        p.slot = self
+        KnoxQuickSlot.moving = p
+    else
+        p.item = self:liveItem()
+        self.press = p
     end
-    self.press = {item = self:liveItem(), x = getMouseX(), y = getMouseY()}
     return true
 end
 
@@ -356,7 +400,9 @@ function KnoxQuickSlot:onMouseMove(dx, dy)
     local p = self.press
     if p and p.item and not KnoxDrag.isActive() and isMouseButtonDown(0) then
         if math.abs(getMouseX() - p.x) + math.abs(getMouseY() - p.y) >= DRAG_START_PX then
-            KnoxDrag.startFromBody(p.item, "quick:" .. self.index)
+            if sameSlot(self, p) and p.item == self:liveItem() then
+                KnoxDrag.startFromBody(p.item, "quick:" .. self.index)
+            end
             self.press = nil
         end
     end
@@ -371,13 +417,15 @@ function KnoxQuickSlot:onMouseUpOutside(x, y)
 end
 
 function KnoxQuickSlot:onMouseUp(x, y)
+    if self.knoxReleased then return true end
     local hb, slot = self:hotbar(), self:slot()
     local mv = KnoxQuickSlot.moving
     if mv then
         -- a slot let go on another: shown there from now on (a press without a move: nothing)
         KnoxQuickSlot.moving = nil
-        if mv.moved and hb and self.pos and self.pos ~= mv.slot.pos then
-            KnoxHotbarOrder.move(hb, mv.index, self.pos)
+        if mv.moved and slot and self.pos and self.pos ~= mv.slot.pos and mv.slot.screen == self.screen
+                and sameSlot(mv.slot, mv) and T.on("hotbar") and KnoxHotbarOrder
+                and KnoxHotbarOrder.indexAt(hb, self.pos) == self.index and KnoxHotbarOrder.move(hb, mv.index, self.pos) then
             getSoundManager():playUISound("UIActivateButton")
         end
         return true
@@ -387,6 +435,7 @@ function KnoxQuickSlot:onMouseUp(x, y)
         -- a part onto the gun in this slot: it goes on the gun, at once (the author 2026-11-14)
         local gun = self:item()
         local player = self.screen:player()
+        if not KnoxDrag.canEquip(player) then KnoxDrag.cancel() return true end
         if #KnoxDrag.extras == 0 and KnoxDrag.partFits(item, gun, player) then
             KnoxDrag.cancel()
             KnoxDrag.attachPart(player, gun, item)
@@ -409,7 +458,7 @@ function KnoxQuickSlot:onMouseUp(x, y)
     local p = self.press
     self.press = nil
     if p and not p.item then return true end   -- empty: the quick pick panel does the choosing
-    if p and hb and hb:isAllowedToActivateSlot() then
+    if p and hb and sameSlot(self, p) and p.item == self:liveItem() and hb:isAllowedToActivateSlot() then
         -- Track progress on the slot the item is actually leaving.
         local index = self.index
         local player, item = self.screen:player(), p.item
@@ -431,8 +480,9 @@ function KnoxQuickSlot:onRightMouseUp(x, y)
     if KnoxDrag.isActive() then return true end   -- (an item is held: the button may turn it, see KnoxDragLayer)
 
     local hb = self:hotbar()
-    if hb and self:item() then
-        if KnoxContextMenu then KnoxContextMenu.setTarget({self:item()}, self.screen.playerNum) end
+    local item = self:liveItem()
+    if not self.knoxReleased and hb and item and self:slot() then
+        if KnoxContextMenu then KnoxContextMenu.setTarget({item}, self.screen.playerNum) end
         hb:doMenu(self.index)
     end
     return true
@@ -440,7 +490,13 @@ end
 
 -- Screen ------------------------------------------------------------------------
 
-KnoxScreen = ISPanel:derive("KnoxScreen")
+KnoxScreen = KnoxScreen or ISPanel:derive("KnoxScreen")
+
+-- A DEV reload can keep the previous window and its list IDs (2026-12-30).
+local function searchLists(lists)
+    if not lists.search then lists.search = T.newList() end
+    if not lists.found then lists.found = T.newList() end
+end
 
 -- Re-record the screen and rebuild the quick row when DEV reloads it.
 function KnoxScreen.knoxHotReload()
@@ -448,14 +504,8 @@ function KnoxScreen.knoxHotReload()
     local screen = KnoxScreen.instance
     if not screen then return end
     screen.quickCount = nil
-    if screen.searchBox then
-        local x, y, w, h, topPad = screen:searchTextRect()
-        screen.searchBox:setX(x)
-        screen.searchBox:setY(y)
-        screen.searchBox:setWidth(w)
-        screen.searchBox:setHeight(h)
-        screen.searchBox.knoxSearchTopPad = topPad
-    end
+    if screen.lists then searchLists(screen.lists) end
+    if screen.searchBox then screen:syncSearchBox() end
     -- Drop the old news child from an inventory already open in DEV (2026-12-11).
     if screen.news then
         screen:removeChild(screen.news)
@@ -478,6 +528,7 @@ function KnoxScreen:new(playerNum)
     setmetatable(o, self)
     self.__index = self
     o.playerNum = playerNum
+    o.openedBy = getSpecificPlayer(playerNum)
     o.background = false
     o.quickSlots = {}
     o.quickMmbWas = isMouseButtonDown(2)
@@ -485,11 +536,12 @@ function KnoxScreen:new(playerNum)
     o.tab = "Equipment"
     -- the parts drawn from ready lists (T.listDraw; the inventory's FPS, stage 1) - the
     -- same lists for every opening (written anew for the new screen: Java keeps them)
-    if not KnoxScreen.readyLists then
+    if not rawget(KnoxScreen, "readyLists") then
         KnoxScreen.readyLists = {top = T.newList(), buttons = T.newList(), time = T.newList(), cols = T.newList(),
                                  invW = T.newList(), lootW = T.newList(), bot = T.newList(), hints = T.newList()}
     end
     o.lists = KnoxScreen.readyLists
+    searchLists(o.lists)
     return o
 end
 
@@ -553,12 +605,38 @@ function KnoxScreen:markAllDirty()
     if self.loot and self.loot.view then self.loot.view:markDirty() end
 end
 
-function KnoxScreen:rebuildQuickSlots()
-    for _, q in ipairs(self.quickSlots) do self:removeChild(q) end
+local function quickOrder(hb)
+    if hb and hb.availableSlot and KnoxHotbarOrder and T.on("hotbar") then return KnoxHotbarOrder.order(hb) end
+end
+
+local function releaseQuick(q)
+    if not q then return end
+    q.knoxReleased, q.press, q.knoxCandidates, q.knoxSettle = true, nil, nil, nil
+    if KnoxQuickSlot.moving and KnoxQuickSlot.moving.slot == q then KnoxQuickSlot.moving = nil end
+    local p = KnoxSlotPicker.instance
+    local req = KnoxSlotPicker.request
+    if (p and (p.owner == q or (q.knoxLoadRef and p.owner == q.knoxLoadRef)))
+            or (req and (req.owner == q or (q.knoxLoadRef and req.owner == q.knoxLoadRef))) then
+        KnoxSlotPicker.dismiss()
+    end
+    -- A removed slot may never be drawn again. Keep its Java ID, not its owner.
+    local L = q.readyList
+    if L and L.ui == q then L.ok, L.ui, L.k1 = false, nil, nil end
+    if T.releaseFrost then T.releaseFrost(q) end
+end
+
+function KnoxScreen:rebuildQuickSlots(hb, order)
+    for _, q in ipairs(self.quickSlots) do
+        releaseQuick(q)
+        self:removeChild(q)
+    end
     self.quickSlots = {}
-    local hb = getPlayerHotbar(self.playerNum)
-    local n = hb and #hb.availableSlot or 0
-    self.quickCount = n
+    if not hb then
+        hb = getPlayerHotbar(self.playerNum)
+        order = quickOrder(hb)
+    end
+    local n = hb and hb.availableSlot and #hb.availableSlot or 0
+    self.quickOwner, self.quickOrder, self.quickCount = hb, order, n
     self.quickStamp = KnoxHotbarOrder and KnoxHotbarOrder.stamp or 0
     local size = math.floor(T.cell * 1.17 + 0.5)
     local gap = math.max(4, math.floor(T.cell / 6))
@@ -566,10 +644,8 @@ function KnoxScreen:rebuildQuickSlots()
     local x = self.columns[1].x
     local y = self:getHeight() - self.botH + math.floor((self.botH - size) / 2)
     -- in the order the bar shows them (KnoxHotbarOrder, with Knox's bar)
-    local order = {}
-    for i = 1, n do order[i] = i end
-    if hb and n > 0 and KnoxHotbarOrder and T.on("hotbar") then order = KnoxHotbarOrder.order(hb) end
-    for pos, i in ipairs(order) do
+    for pos = 1, n do
+        local i = order and order[pos] or pos
         local q = KnoxQuickSlot:new(self, i)
         q.pos = pos
         q:initialise()
@@ -599,33 +675,45 @@ end
 -- character's bags always, the surroundings only once looked into. The game's
 -- text box does the typing; its plate, the magnifier and the clear cross are
 -- Knox's. Esc empties it first, then closes the screen.
-KnoxScreen.search = nil
 
 --- The field's plate on the top bar: {x, y, w, h}.
 function KnoxScreen:searchRect()
     local tabs = self:tabRects()
-    local x = tabs[#tabs].x + tabs[#tabs].w + T.pad * 2
-    local h = math.floor(T.cell * 0.62 + 0.5)
-    -- Center above the divider rather than including its three pixels (2026-12-11).
-    return {x, math.floor((self.topH - INVENTORY_PANEL_FRAME - h) / 2 + 0.5), T.cell * 5, h}
+    local c = self.tabsFor
+    if not c.search or c.topH ~= self.topH or c.pad ~= T.pad then
+        local x = tabs[#tabs].x + tabs[#tabs].w + T.pad * 2
+        local h = math.floor(T.cell * 0.62 + 0.5)
+        -- Center above the divider rather than including its three pixels (2026-12-11).
+        local y = math.floor((self.topH - INVENTORY_PANEL_FRAME - h) / 2 + 0.5)
+        c.search, c.cross = {x, y, T.cell * 5, h}, {x + T.cell * 5 - h, y, h, h}
+        c.topH, c.pad = self.topH, T.pad
+    end
+    return c.search
 end
 
 --- The "Found N" button right of the field (shown while something is searched;
 --- it opens KnoxFoundWindow), or nil. Its number is counted a few times a second.
 function KnoxScreen:foundRect()
-    if not KnoxGridView.query() then return nil end
+    local query = KnoxGridView.query()
+    if not query then return nil end
     local now = getTimestampMs()
-    if not self.foundCountMs or now - self.foundCountMs > 300 or self.foundQuery ~= KnoxGridView.query() then
+    if not self.foundCountMs or now - self.foundCountMs > 300 or self.foundQuery ~= query then
         self.foundCount = KnoxFoundWindow and KnoxFoundWindow.count(self) or 0
-        self.foundCountMs, self.foundQuery = now, KnoxGridView.query()
+        self.foundCountMs, self.foundQuery = now, query
     end
     local r = self:searchRect()
+    local c = self.foundFor
+    if c and c.field == r and c.count == self.foundCount and c.font == T.fontCaps then
+        return c.rect, c.text, c.num
+    end
     local text = T.upper(getText("IGUI_Knox_Found"))
     local num = tostring(self.foundCount or 0)
     -- [pad] caption [pad] plate [margin]: the plate keeps the button's margin
     -- above, below and to its right (T.barMargin)
     local w = T.pad + T.measure(T.fontCaps, text) + T.pad + T.countPlateW(num, r[4]) + T.barMargin(r[4])
-    return {r[1] + r[3] + T.pad, r[2], w, r[4]}, text, num
+    local rect = {r[1] + r[3] + T.pad, r[2], w, r[4]}
+    self.foundFor = {field = r, font = T.fontCaps, count = self.foundCount, rect = rect, text = text, num = num}
+    return rect, text, num
 end
 
 local function paintFoundButton(ui, plate, r, text, num, hot, open, framePx)
@@ -636,19 +724,29 @@ local function paintFoundButton(ui, plate, r, text, num, hot, open, framePx)
     T.countPlate(ui, plate, num, r[1] + r[3] - T.barMargin(r[4]), r[2], r[4], some)
 end
 
-function KnoxScreen:drawFoundButton()
+function KnoxScreen:drawFoundButton(mOver, mx, my)
     local r, text, num = self:foundRect()
     if not r then return end
-    local hot = self:isMouseOver() and T.inRect(self:getMouseX(), self:getMouseY(), r)
+    if mOver == nil then mOver, mx, my = self:isMouseOver(), self:getMouseX(), self:getMouseY() end
+    local hot = mOver and T.inRect(mx, my, r)
     local open = KnoxFoundWindow and KnoxFoundWindow.instance ~= nil
-    self.foundPlate = self.foundPlate or {}
-    paintFoundButton(self, self.foundPlate, r, text, num, hot, open, INVENTORY_PANEL_FRAME)
+    local plate = self.foundPlate or {}
+    self.foundPlate = plate
+    -- A new value must reach T.rollNumber before a previous picture can be
+    -- reused. Let it draw every step of its 180 ms roll (audit, 2026-12-30).
+    local still = plate.text == num and (num == "0" or not plate.old or getTimestampMs() - plate.rollMs >= 180)
+    local L = self.lists.found
+    if not still or not T.listDraw(self, L, r, hot, open) then
+        paintFoundButton(self, plate, r, text, num, hot, open, INVENTORY_PANEL_FRAME)
+        if still then T.listEnd(L) end
+    end
+    return r
 end
 
 --- The clear cross at the field's right end.
 function KnoxScreen:searchClearRect()
-    local r = self:searchRect()
-    return {r[1] + r[3] - r[4], r[2], r[4], r[4]}
+    self:searchRect()
+    return self.tabsFor.cross
 end
 
 function KnoxScreen:searchTextRect()
@@ -659,12 +757,34 @@ function KnoxScreen:searchTextRect()
     return r[1] + r[4], r[2] + topPad, r[3] - r[4] * 2, r[4] - topPad, topPad
 end
 
-function KnoxScreen:buildSearch()
-    local x, y, w, h, topPad = self:searchTextRect()
-    local box = ISTextEntryBox:new("", x, y, w, h)
+local function searchFont()
     -- Knox's own body font (the Java part lends it to the game's text box as a
     -- UIFont), else a game font of the same height
-    local font = T.javaFonts and knoxFieldFont and type(T.fontText) == "table" and knoxFieldFont("body", T.fontText.size) or nil
+    return T.javaFonts and knoxFieldFont and type(T.fontText) == "table" and knoxFieldFont("body", T.fontText.size) or nil
+end
+
+-- Keep the real entry aligned with its plate after a language / font reload.
+function KnoxScreen:syncSearchBox()
+    local box = self.searchBox
+    local x, y, w, h, topPad = self:searchTextRect()
+    box:setX(x)
+    box:setY(y)
+    box:setWidth(w)
+    box:setHeight(h)
+    box.knoxSearchTopPad = topPad
+    local font = searchFont() or T.gameFont(T.fontText)
+    if box.font ~= font then box:setFont(font) end
+    local c, d = T.color.bright, T.color.dim
+    box:setTextRGBA(c.r, c.g, c.b, 1)
+    box:setPlaceholderText(getText("IGUI_Knox_SearchItems"))
+    box:setPlaceholderTextRGBA(d.r, d.g, d.b, 1)
+    self.searchLayout = self.tabsFor
+end
+
+function KnoxScreen:buildSearch()
+    local x, y, w, h = self:searchTextRect()
+    local box = ISTextEntryBox:new("", x, y, w, h)
+    local font = searchFont()
     box.font = font or T.gameFont(T.fontText)
     box:initialise()
     box:instantiate()
@@ -674,14 +794,10 @@ function KnoxScreen:buildSearch()
         box:setClearButton(false)                  -- (the cross is Knox's)
     end)
     box.prerender = function() end   -- (its plate is drawn by the screen)
-    local c, d = T.color.bright, T.color.dim
-    box:setTextRGBA(c.r, c.g, c.b, 1)
-    box:setPlaceholderText(getText("IGUI_Knox_SearchItems"))
-    box:setPlaceholderTextRGBA(d.r, d.g, d.b, 1)
-    box.knoxSearchTopPad = topPad
+    self.searchBox = box
+    self:syncSearchBox()
     if knoxDrawSearchCaret then knoxDrawSearchCaret(box.javaObject) end
     self:addChild(box)
-    self.searchBox = box
     KnoxScreen.search = nil
 end
 
@@ -696,7 +812,9 @@ function KnoxScreen:clearSearch()
     local box = self.searchBox
     if not box then return end
     box:setText("")
-    if box:isFocused() then box:unfocus() end
+    -- B42 keeps even a never-focused new textbox in Core (author, 30 Dec 2026).
+    if self.closed or box:isFocused() then box:unfocus() end
+    self.searchRaw, self.searchQuery, self.foundQuery = nil, nil, nil
     KnoxScreen.search = nil
 end
 
@@ -707,33 +825,45 @@ local function drawLens(ui, x, y, s, c)
     if KnoxScreen.lensTex == nil then KnoxScreen.lensTex = getTexture("media/ui/knox_lens.png") or false end
     if KnoxScreen.lensTex then ui:drawTextureScaledAspect(KnoxScreen.lensTex, x, y, s, s, 1, c.r, c.g, c.b) end
 end
-function KnoxScreen:drawSearch()
+function KnoxScreen:drawSearch(mOver, mx, my)
     local box = self.searchBox
     if not box or not box:getIsVisible() then return end   -- (the grids' tab only)
-    -- what is searched for: the text, trimmed, in lower case
-    local text = box:getText() or ""
-    text = string.gsub(text, "^%s+", "")
-    text = string.gsub(text, "%s+$", "")
-    KnoxScreen.search = text ~= "" and T.lower(text) or nil
+    local raw = box:getText() or ""
+    if raw ~= self.searchRaw then
+        local text = string.gsub(raw, "^%s+", "")
+        -- A trailing %s+$ tries every start in a long run of internal spaces.
+        -- Strip from the other end in one pass on pasted queries (2026-12-30).
+        if string.find(string.sub(text, -1), "%s") then
+            local reversed = string.gsub(string.reverse(text), "^%s+", "")
+            text = string.reverse(reversed)
+        end
+        self.searchRaw, self.searchQuery = raw, text ~= "" and T.lower(text) or nil
+        if not self.searchQuery then self.foundQuery = nil end
+    end
+    KnoxScreen.search = self.searchQuery
     local r = self:searchRect()
+    if mOver == nil then mOver, mx, my = self:isMouseOver(), self:getMouseX(), self:getMouseY() end
+    local hot = mOver and T.inRect(mx, my, r)
     local focused = box:isFocused()
     -- a click anywhere else ends the typing (the text stays)
-    if focused and isMouseButtonDown(0) and not (self:isMouseOver() and T.inRect(self:getMouseX(), self:getMouseY(), r)) then
+    if focused and isMouseButtonDown(0) and not hot then
         box:unfocus()
         focused = false
     end
-    local hot = self:isMouseOver() and T.inRect(self:getMouseX(), self:getMouseY(), r)
     local on = KnoxScreen.search ~= nil
+    local cr = self.tabsFor.cross
+    local xHot = hot and T.inRect(mx, my, cr)
+    -- Only Knox's plate and icons. The native entry draws the text and caret.
+    local L = self.lists.search
+    if T.listDraw(self, L, r, focused or on, hot, raw ~= "", xHot) then return r end
     T.rect(self, r[1], r[2], r[3], r[4], T.color.cell)
     local edge = (focused or on) and T.color.accent or (hot and T.color.text or T.color.tileEdge)
     T.tileFrame(self, r[1], r[2], r[3], r[4], edge, 1, INVENTORY_PANEL_FRAME)
     local lc = (focused or on) and T.color.accent or T.color.dim
     local ls = math.floor(r[4] * 0.56)
     drawLens(self, r[1] + math.floor((r[4] - ls) / 2), r[2] + math.floor((r[4] - ls) / 2), ls, lc)
-    if (box:getText() or "") ~= "" then
+    if raw ~= "" then
         -- the cross that empties it
-        local cr = self:searchClearRect()
-        local xHot = self:isMouseOver() and T.inRect(self:getMouseX(), self:getMouseY(), cr)
         local xc = xHot and T.color.accent or T.color.dim
         local p = math.floor(cr[3] * 0.32)
         for i = 0, cr[3] - p * 2 - 2 do
@@ -741,6 +871,8 @@ function KnoxScreen:drawSearch()
             self:drawRect(cr[1] + cr[3] - p - 2 - i, cr[2] + p + i, 2, 2, 1, xc.r, xc.g, xc.b)
         end
     end
+    T.listEnd(L)
+    return r
 end
 
 -- Settings demo, 2026-11-23: the same search field and Found button without
@@ -777,16 +909,19 @@ function KnoxScreen:settingsRect()
     return self:getWidth() - self.margin - side, math.floor((self.topH - side) / 2), side, side
 end
 --- Snake stays next to the gear with or without the DEV button (author, 2026-12-13).
-function KnoxScreen:snakeRect()
-    local x, y, w, h = self:settingsRect()
+function KnoxScreen:snakeRect(x, y, w, h)
+    if not x then x, y, w, h = self:settingsRect() end
     return x - T.pad - w, y, w, h
 end
 --- "DEV" button left of Snake: the test bench (game started with -debug, or DEV
 --- mode switched on with Insert - see KnoxTestBench; the bench is left out of
 --- the Workshop build, so there players never get the button).
-function KnoxScreen:devRect()
+function KnoxScreen:devRect(sx, cy, ch)
     if not (KnoxTestBench and KnoxTestBench.devOn()) then return nil end
-    local sx, cy, _, ch = self:snakeRect()
+    if not sx then
+        local x, y, _, h = self:snakeRect()
+        sx, cy, ch = x, y, h
+    end
     local text = "DEV"
     local w = T.buttonW(text)
     return sx - T.pad - w, cy, w, ch, text
@@ -797,7 +932,8 @@ end
 --- clock, the clicks: laid out once for the font, cell and margin there are)
 function KnoxScreen:tabRects()
     local c = self.tabsFor
-    if c and c.font == T.fontTab and c.cell == T.cell and c.margin == self.margin then return c.list end
+    if c and c.font == T.fontTab and c.cell == T.cell and c.margin == self.margin
+            and c.epoch == T.listEpoch then return c.list end
     local list, x = {}, math.floor(self.margin / 2)
     local padX = math.floor(T.cell * 0.37 + 0.5)
     for _, id in ipairs(KnoxScreen.TABS) do
@@ -806,7 +942,7 @@ function KnoxScreen:tabRects()
         table.insert(list, {x = x, w = w, id = id, label = label})
         x = x + w
     end
-    self.tabsFor = {font = T.fontTab, cell = T.cell, margin = self.margin, list = list}
+    self.tabsFor = {font = T.fontTab, cell = T.cell, margin = self.margin, list = list, epoch = T.listEpoch}
     return list
 end
 
@@ -864,11 +1000,14 @@ function KnoxScreen:setTab(id)
     end
     self.tab = id
     local main = id == "Equipment"
-    for _, child in ipairs({self.equipment, self.inventory, self.loot, self.searchBox}) do
-        if child then child:setVisible(main) end
-    end
+    -- Narrow screens have no loot child. The entry after that gap must hide too.
+    self.equipment:setVisible(main)
+    self.inventory:setVisible(main)
+    if self.loot then self.loot:setVisible(main) end
+    if self.searchBox then self.searchBox:setVisible(main) end
     if not main then
         self:clearSearch()
+        KnoxSlotPicker.dismiss()
         if KnoxFoundWindow and KnoxFoundWindow.instance then KnoxFoundWindow.instance:close() end
     end
     -- the health tab (KnoxHealthPanel) takes the columns' place, made the first time
@@ -890,11 +1029,6 @@ function KnoxScreen:setTab(id)
     end
 end
 
-local function over(ui, x, y, w, h)
-    return ui:isMouseOver() and T.inRect(ui:getMouseX(), ui:getMouseY(), {x, y, w, h})
-end
-
--- (the same with the mouse asked once a frame, no table: the ready lists' keys)
 local function overAt(on, mx, my, x, y, w, h)
     return on and mx >= x and my >= y and mx < x + w and my < y + h
 end
@@ -917,8 +1051,12 @@ function KnoxScreen:hideDashboard()
     -- (Knox's own dashboard, in place of the game's: KnoxDashboard)
     local kd = KnoxDashboard and KnoxDashboard.instance
     if kd and kd:getIsVisible() then
-        kd:setVisible(false)
-        self.knoxDashHidden = kd
+        if kd.goneAt and kd.finishHide then
+            kd:finishHide()
+        else
+            kd:setVisible(false)
+            self.knoxDashHidden = kd
+        end
     end
 end
 
@@ -954,6 +1092,7 @@ local function eased(screen, key, target)
         s = {v = target, ms = now}
         screen.bars[key] = s
     end
+    if s.v == target then s.ms = now return target end
     local dt = math.min(100, now - s.ms)
     s.ms = now
     s.v = s.v + (target - s.v) * T.anim(math.min(1, dt / 90), "anim.bars")
@@ -1024,13 +1163,21 @@ function KnoxScreen:updateSelectionBand()
 end
 
 function KnoxScreen:prerender()
-    if self.settingsBackdropAlpha then knoxUiPartAlpha(self.settingsBackdropAlpha) end
+    local player = self:player()
+    if self.closed then return end
+    if not player or (self.openedBy and player ~= self.openedBy) or not T.on("inventory") then
+        self:close()
+        return
+    end
+    if self.settingsBackdropAlpha and knoxUiPartAlpha then knoxUiPartAlpha(self.settingsBackdropAlpha) end
     self.knoxDrawn = true   -- (the hotbar gives way from now on: KnoxHotbar render)
     self:hideDashboard()
     local hb = getPlayerHotbar(self.playerNum)
-    if (hb and #hb.availableSlot or 0) ~= self.quickCount
+    local order = quickOrder(hb)
+    if (hb and hb.availableSlot and #hb.availableSlot or 0) ~= self.quickCount
+            or hb ~= self.quickOwner or order ~= self.quickOrder
             or (KnoxHotbarOrder and KnoxHotbarOrder.stamp ~= self.quickStamp) then
-        self:rebuildQuickSlots()
+        self:rebuildQuickSlots(hb, order)
     end
     self.pendingNow = KnoxGrid.pendingList()   -- read by the quick slots while they draw
     -- Author, 2026-12-26: the quick row also works on tabs without the equipment panel.
@@ -1050,8 +1197,8 @@ function KnoxScreen:prerender()
         if item then KnoxInspectWindow.openFor(item, self.playerNum) end
     end
     self.quickMmbWas = mmb
-    KnoxGrid.updateUse(self:player())          -- items the current action works with
-    KnoxEquip.updateHints(self:player())       -- slots to light up
+    KnoxGrid.updateUse(player)          -- items the current action works with
+    KnoxEquip.updateHints(player)       -- slots to light up
     if KnoxLoad then KnoxLoad.sync() end     -- what fits the thing under the mouse, lit up
     KnoxSlotPicker.sync(self)                -- quick pick panel of an empty slot
     KnoxContainerWindow.updateAll()
@@ -1072,7 +1219,11 @@ function KnoxScreen:prerender()
     local mx, my = self:getMouseX(), self:getMouseY()
 
     -- top bar: tabs in capitals, the active one bright with a sand underline
+    local language = getCore():getOptionLanguageName()
+    if self.language and language ~= self.language then T.listEpoch = T.listEpoch + 1 end
+    self.language = language
     local tabs = self:tabRects()
+    if self.searchBox and self.searchLayout ~= self.tabsFor then self:syncSearchBox() end
     local hotTab = false
     for _, tr in ipairs(tabs) do
         if tr.id ~= self.tab and overAt(mOver, mx, my, tr.x, 0, tr.w, self.topH) and KnoxScreen.tabAvailable(tr.id) then
@@ -1096,15 +1247,15 @@ function KnoxScreen:prerender()
         end
         T.listEnd(L.top)
     end
-    self:drawSearch()
-    if self.searchBox and self.searchBox:getIsVisible() then self:drawFoundButton() end
+    local field = self:drawSearch(mOver, mx, my)
+    local sr = field and self:drawFoundButton(mOver, mx, my) or field or self:searchRect()
 
     local sx, sy, sw0, sh0 = self:settingsRect()
     local setHot = overAt(mOver, mx, my, sx, sy, sw0, sh0)
     local setOpen = KnoxSettings ~= nil and KnoxSettings.instance ~= nil
-    local gx, gy, gw, gh = self:snakeRect()
+    local gx, gy, gw, gh = self:snakeRect(sx, sy, sw0, sh0)
     local gameHot = not self.snake and overAt(mOver, mx, my, gx, gy, gw, gh)
-    local dx, dy, dw, dh, devText = self:devRect()
+    local dx, dy, dw, dh, devText = self:devRect(gx, gy, gh)
     local devOn = dx ~= nil and KnoxDevPanel.instance ~= nil
     local devHot = dx ~= nil and overAt(mOver, mx, my, dx, dy, dw, dh)
     local lit = (setHot and 1 or 0) + (setOpen and 2 or 0)
@@ -1133,8 +1284,7 @@ function KnoxScreen:prerender()
 
     -- the clock and the game's speed: at the right of the top bar, before the buttons
     -- (right of the search field, and of its Found button while it is there)
-    local sr = self:foundRect() or self:searchRect()
-    self:drawTime(sr[1] + sr[3] + T.pad * 2, (dx or gx) - T.pad * 2)
+    self:drawTime(sr[1] + sr[3] + T.pad * 2, (dx or gx) - T.pad * 2, mOver, mx, my)
     if self.tab == "Equipment" then
         local inv = self.columns[2]
         local loot = self.columns[3]
@@ -1154,7 +1304,6 @@ function KnoxScreen:prerender()
         -- "4.5 / 8 kg" and a thin bar under it (from a ready list while they stay;
         -- where the bar stood is kept for the change a drag would make, drawn live)
         do
-            local player = self:player()
             local wNow, wMax = player:getInventoryWeight(), player:getMaxWeight()
             local heavy = wNow > wMax
             local right = inv.x + KnoxInventoryPanel.headerX() + KnoxInventoryPanel.headerW()
@@ -1190,13 +1339,12 @@ function KnoxScreen:prerender()
             local chosen = self.loot and self.loot.selected
             local head = self.loot and self.loot.header
             if chosen and head and head.x then
-                local player = self:player()
                 local wNow = chosen:getCapacityWeight() or 0
                 local wMax = chosen:getType() ~= "floor" and (chosen:getEffectiveCapacity(player) or 0) or 0
                 local right = self.loot:getX() + head.x + head.w
                 local lfrac = wMax > 0 and eased(self, "loot", math.min(1, wNow / wMax)) or 0
                 local at = self.lootWeightAt
-                if not T.listDraw(self, L.lootW, chosen, wNow, wMax, lfrac, right * 10000 + titleY) then
+                if not T.listDraw(self, L.lootW, chosen, wNow, wMax, lfrac, right, titleY) then
                     local valH = T.fontH(T.fontText)
                     local wy = titleY + math.floor((fh - valH) / 2)
                     local kg = T.upper(getText("IGUI_Knox_Kg"))
@@ -1269,7 +1417,7 @@ function KnoxScreen:prerender()
     local quickRight = lastQ and (lastQ:getX() + lastQ:getWidth()) or -1
     -- (the Health tab has its own hints: its stamp in the key, or the bar kept the inventory's - 2026-11-10)
     local hintStamp = (self.tab == "Health" and self.health) and self.health:hintsStamp() or KnoxControls.stamp
-    if not T.listDraw(self, L.hints, coin[1] * 10000 + botY, coinKey, hintStamp, quickRight, W) then
+    if not T.listDraw(self, L.hints, coin[1], botY, coinKey, hintStamp, quickRight, W, self.tab) then
         self:drawCoin(coin, self.coinHot)
         -- the key hints: 24 px left of the coin
         self:drawHints(coin[1] - math.floor(24 * s + 0.5), botY + math.floor(self.botH / 2))
@@ -1339,7 +1487,7 @@ function KnoxScreen:render()
         knoxDrawSearchCaret(self.searchBox.javaObject)
     end
     self:drawCoinTip()
-    if self.settingsBackdropAlpha then knoxUiPartAlpha(1) end
+    if self.settingsBackdropAlpha and knoxUiPartAlpha then knoxUiPartAlpha(1) end
 end
 
 --- Key hints right-aligned at `right`, centred on `midY`: [R] повернуть ...
@@ -1348,7 +1496,8 @@ function KnoxScreen:drawHints(right, midY)
     -- mockup health_v3, 2026-11-10)
     local health = self.tab == "Health" and self.health or nil
     local stamp = health and health:hintsStamp() or KnoxControls.stamp
-    if not self.hints or self.hintsStamp ~= stamp then
+    if not self.hints or self.hintsStamp ~= stamp or self.hintsTab ~= self.tab or self.hintsEpoch ~= T.listEpoch then
+        self.hintsTab, self.hintsEpoch = self.tab, T.listEpoch
         self.hints = health and health:hints() or KnoxControls.hints()
         self.hintsStamp = stamp
     end
@@ -1427,8 +1576,7 @@ end
 --- surroundings) or take from it (its own things, held over the character's side).
 function KnoxScreen:lootWeightDelta(container, player)
     if not KnoxDrag.isActive() or not container then return nil end
-    local tiles = {{entity = KnoxDrag.entity}}
-    for _, ex in ipairs(KnoxDrag.extras) do table.insert(tiles, ex) end
+    local extras = KnoxDrag.extras
     local sign
     if self:lootUnderMouse() then
         sign = 1
@@ -1438,8 +1586,9 @@ function KnoxScreen:lootWeightDelta(container, player)
         return nil
     end
     local sum = 0
-    for _, tile in ipairs(tiles) do
-        for _, it in ipairs(tile.entity.items) do
+    for i = 0, #extras do
+        local e = i == 0 and KnoxDrag.entity or extras[i].entity
+        for _, it in ipairs(e.items) do
             local inside = it:getContainer() == container
             if (sign > 0 and not inside) or (sign < 0 and inside) then sum = sum + carriedWeight(it, nil, player) end
         end
@@ -1460,6 +1609,8 @@ function KnoxScreen:drawWeightDelta(key, delta, bx, by, barW, frac, wMax, wy)
         s = {v = 0, a = 0, ms = now}
         self.deltas[key] = s
     end
+    -- Keep the timestamp current even at rest: the next drag starts with one frame.
+    if not delta and s.a == 0 then s.ms = now return end
     local step = T.anim(math.min(1, math.min(100, now - s.ms) / 80), "anim.bars")
     s.ms = now
     s.a = s.a + ((delta and 1 or 0) - s.a) * step
@@ -1493,35 +1644,23 @@ end
 
 function KnoxScreen:dragWeightDelta(player)
     if not KnoxDrag.isActive() then return nil end
-    local tiles = {{entity = KnoxDrag.entity}}
-    for _, ex in ipairs(KnoxDrag.extras) do table.insert(tiles, ex) end
-    local inv = player:getInventory()
-    local function own(item)
-        local c = item:getContainer()
-        return c ~= nil and (c == inv or c:isInCharacterInventory(player))
-    end
-    -- (only over a container itself: the empty room around the grids changes nothing)
+    local extras = KnoxDrag.extras
     local target = self:ownContainerUnderMouse()
-    if target then
-        -- a worn bag lightens what goes into it
-        local sum = 0
-        for _, tile in ipairs(tiles) do
-            for _, it in ipairs(tile.entity.items) do
-                if not own(it) then sum = sum + carriedWeight(it, target, player) end
+    if not target and not self:lootUnderMouse() then return nil end
+    local inv, sum = player:getInventory(), 0
+    for i = 0, #extras do
+        local e = i == 0 and KnoxDrag.entity or extras[i].entity
+        for _, it in ipairs(e.items) do
+            local c = it:getContainer()
+            local own = c and (c == inv or c:isInCharacterInventory(player))
+            if target and not own then
+                sum = sum + carriedWeight(it, target, player)
+            elseif not target and own then
+                sum = sum - carriedWeight(it, c, player)
             end
         end
-        return sum
     end
-    if self:lootUnderMouse() then
-        local sum = 0
-        for _, tile in ipairs(tiles) do
-            for _, it in ipairs(tile.entity.items) do
-                if own(it) then sum = sum - carriedWeight(it, it:getContainer(), player) end
-            end
-        end
-        return sum
-    end
-    return nil
+    return sum
 end
 -- Time ------------------------------------------------------------------------------
 -- The clock (as the game shows it: only with a watch or a clock on the
@@ -1535,25 +1674,38 @@ local function speedControls()
     return UIManager.getSpeedControls and UIManager.getSpeedControls() or nil
 end
 
-local function clockText()
+local function clockText(screen)
     local clock = UIManager.getClock and UIManager.getClock() or nil
     if clock and not clock:isVisible() then return "--:--", nil end
     local gt = getGameTime()
     local h, m = gt:getHour(), gt:getMinutes()
+    local core = getCore()
+    local full = core:getOptionClock24Hour()
+    local d, mo, format
+    if not clock or clock:isDateVisible() then
+        d, mo, format = gt:getDay() + 1, gt:getMonth() + 1, core:getOptionClockFormat()
+    end
+    -- Read all live options every frame. Reformat only the fields that changed.
+    local st = screen.clockState or {}
+    if st.h == h and st.m == m and st.full == full and st.d == d and st.mo == mo and st.format == format then
+        return st.text, st.date
+    end
     local text
-    if getCore():getOptionClock24Hour() then
+    if full then
         text = string.format("%02d:%02d", h, m)
     else
         local h12 = h % 12
         if h12 == 0 then h12 = 12 end
         text = string.format("%d:%02d %s", h12, m, h < 12 and "AM" or "PM")
     end
-    local date = nil
-    if not clock or clock:isDateVisible() then
-        local d, mo = gt:getDay() + 1, gt:getMonth() + 1
-        if getCore():getOptionClockFormat() == 1 then date = string.format("%02d/%02d", mo, d)
+    local date
+    if d then
+        if format == 1 then date = string.format("%02d/%02d", mo, d)
         else date = string.format("%02d/%02d", d, mo) end
     end
+    st.h, st.m, st.full, st.d, st.mo, st.format = h, m, full, d, mo, format
+    st.text, st.date = text, date
+    screen.clockState = st
     return text, date
 end
 
@@ -1584,12 +1736,12 @@ local speedOpts = {framePx = INVENTORY_PANEL_FRAME}
 local SPEED_LIT = {r = 0.08, g = 0.08, b = 0.08}
 
 --- Lay the clock and the four speed buttons out in the top bar between x0 and x1; draw them.
-function KnoxScreen:drawTime(x0, x1)
+function KnoxScreen:drawTime(x0, x1, mOver, mx, my)
     self.speedRects = nil
     local sc = speedControls()
     local s = math.floor(T.cell * 0.62 + 0.5)
     local gap = 4
-    local text, date = clockText()
+    local text, date = clockText(self)
     local tf, df = T.fontTab, T.fontTile
     local textW = T.measure(tf, text)
     local dateW = date and (T.measure(df, date) + T.pad) or 0
@@ -1606,23 +1758,23 @@ function KnoxScreen:drawTime(x0, x1)
         self.clockText = text
     end
     local roll = self.clockOld and T.anim((now - (self.clockMs or 0)) / 180, "anim.roll") or 1
-    -- (from a ready list between two rolls: the key is the time shown, where, the speed
-    -- lit and the button under the mouse - by the buttons of the last drawing, the
-    -- same while the rest of the key is)
+    -- Buttons are right-aligned, independent of digit widths. Hit-test their
+    -- current positions before drawing, even on the first frame after a resize.
     local L = self.lists.time
-    if roll >= 1 then
-        local lit = buttons > 0 and math.min(3, sc:getCurrentGameSpeed()) or -1
-        local hotI = 0
-        if buttons > 0 and self.speedBuf then
-            local mx, my = self:getMouseX(), self:getMouseY()
-            for i, r in ipairs(self.speedBuf) do
-                if T.inRect(mx, my, r) then hotI = i end
-            end
+    local speed = buttons > 0 and math.min(3, sc:getCurrentGameSpeed()) or -1
+    local y = math.floor((self.topH - INVENTORY_PANEL_FRAME - s) / 2 + 0.5)
+    local hotI = 0
+    if buttons > 0 then
+        if mOver == nil then mOver, mx, my = self:isMouseOver(), self:getMouseX(), self:getMouseY() end
+        if mOver and my >= y and my < y + s then
+            local left = x1 - buttons * (s + gap) + gap
+            local i = math.floor((mx - left) / (s + gap))
+            if i >= 0 and i < buttons and mx < left + i * (s + gap) + s then hotI = i + 1 end
         end
-        if T.listDraw(self, L, text, date or false, x0 * 10000 + x1, lit * 100 + hotI, self.topH) then
-            if buttons > 0 then self.speedRects = self.speedBuf end
-            return
-        end
+    end
+    if roll >= 1 and T.listDraw(self, L, text, date or false, x0, x1, speed, hotI, self.topH, buttons) then
+        if buttons > 0 then self.speedRects = self.speedBuf end
+        return
     end
     local cy = math.floor((self.topH - T.fontH(tf)) / 2)
     local cc = known and T.color.bright or T.color.dim
@@ -1652,17 +1804,13 @@ function KnoxScreen:drawTime(x0, x1)
         return
     end
     x = x + T.pad * 2
-    local now = sc:getCurrentGameSpeed()
-    if now > 3 then now = 3 end
-    local y = math.floor((self.topH - INVENTORY_PANEL_FRAME - s) / 2 + 0.5)
-    local mx, my = self:getMouseX(), self:getMouseY()
     self.speedBuf = self.speedBuf or {}
     for i, sp in ipairs(SPEEDS) do
         local r = self.speedBuf[i] or {}
         self.speedBuf[i] = r
         r[1], r[2], r[3], r[4], r[5] = x, y, s, s, sp
-        local hot = T.inRect(mx, my, r)
-        local lit = now == sp
+        local hot = i == hotI
+        local lit = speed == sp
         speedOpts.hover = hot
         T.button(self, r, "", speedOpts)
         if lit then T.rect(self, r[1], r[2], r[3], r[4], T.color.accent) end
@@ -1683,7 +1831,7 @@ function KnoxScreen:onMouseDown(x, y)
     for _, r in ipairs(self.speedRects or {}) do
         if T.inRect(x, y, r) then
             local sc = speedControls()
-            if sc then
+            if sc and not isClient() then
                 -- the game's own buttons, by their names: they set the time multiplier
                 -- and the sound with the speed ("Pause" pressed twice would unpause)
                 local names = {[1] = "Play", [2] = "Fast Forward x 1", [3] = "Fast Forward x 2"}
@@ -1699,19 +1847,20 @@ function KnoxScreen:onMouseDown(x, y)
         end
     end
     -- the Found button: the window of all that is found
-    local fr = self.searchBox and self.searchBox:getIsVisible() and self:foundRect()
+    local field = self.searchBox and self.searchBox:getIsVisible()
+    local fr = field and self:foundRect()
     if fr and T.inRect(x, y, fr) then
         KnoxFoundWindow.toggle(self)
         getSoundManager():playUISound("UIActivateButton")
         return true
     end
     -- the search field's cross; the field itself takes its clicks (the game's text box)
-    if self.searchBox and (self.searchBox:getText() or "") ~= "" and T.inRect(x, y, self:searchClearRect()) then
+    if field and (self.searchBox:getText() or "") ~= "" and T.inRect(x, y, self:searchClearRect()) then
         self:clearSearch()
         getSoundManager():playUISound("UIActivateButton")
         return true
     end
-    if T.inRect(x, y, self:searchRect()) and self.searchBox then
+    if field and T.inRect(x, y, self:searchRect()) then
         self.searchBox:focus()
         return true
     end
@@ -1755,7 +1904,7 @@ function KnoxScreen:onMouseUp(x, y)
     end
     if self.settingsPressed then
         self.settingsPressed = nil
-        if KnoxSettings then KnoxSettings.open() end
+        if KnoxSettings and overAt(true, x, y, self:settingsRect()) then KnoxSettings.open() end
     end
     return true
 end
@@ -1876,36 +2025,46 @@ local function carried(player)
     return out
 end
 
--- What the character carried when the screen was last closed (item ids): the
--- things that have come since light up for a few seconds when it opens again.
-KnoxScreen.known = KnoxScreen.known or nil
-
 function KnoxScreen:close()
+    if self.closed then return end
+    self.closed = true
     if self.snake then self.snake:close() end
     -- the car's dashboard and the game's hotbar, hidden while the screen is open,
     -- come back first: anything below failing left them gone for the rest of the
     -- game (Aygrol1, 2026-10-20: "my hotbar and car dash are gone")
     self:restoreHidden()
-    KnoxScreen.search = nil   -- (a search is for this look into the bags; the next opens clean)
+    if T.releaseAvatars then T.releaseAvatars(self) end
+    self:clearSearch()
+    for _, q in ipairs(self.quickSlots) do releaseQuick(q) end
+    if self.equipment then releaseQuick(self.equipment.backSlot) end
+    if T.releaseFrost then T.releaseFrost(self) end
     if KnoxFoundWindow then KnoxFoundWindow.instance = nil end   -- (it goes with the screen)
     -- (no character any more - gone with the game: nothing to remember, the rest still closes)
     local player = self:player()
-    if player then
+    local same = player and not player:isDead() and (not self.openedBy or self.openedBy == player)
+    if same then
         local known = {}
         for _, it in ipairs(carried(player)) do known[it:getID()] = true end
         KnoxScreen.known = known
+    else
+        KnoxScreen.known, KnoxGridView.fresh = nil, {}
     end
+    self.openedBy = nil
     -- an item still held with the mouse goes on being dragged as the game's own
     -- drag, so it can be dropped into another window (a TV's cassette slot...)
-    if KnoxDrag.isActive() and isMouseButtonDown(0) then KnoxDrag.handOff() end
+    if same and KnoxDrag.isActive() and isMouseButtonDown(0) then KnoxDrag.handOff() end
     KnoxDrag.cancel()
     KnoxSelect.clear()
+    if KnoxActions and KnoxActions.releaseViews then KnoxActions.releaseViews() end
     KnoxTooltip.reset()
     if KnoxSplitDialog.instance then KnoxSplitDialog.instance:close() end
     KnoxContainerWindow.closeAll()
+    if KnoxSearch and KnoxSearch.leave then KnoxSearch.leave() end
+    if KnoxLootPanel and KnoxLootPanel.forgetAddresses then KnoxLootPanel.forgetAddresses() end
+    if KnoxGridView.releasePartIcons then KnoxGridView.releasePartIcons() end
     if KnoxDevPanel.instance then KnoxDevPanel.instance:close() end
     KnoxInspectWindow.closeAll()
-    KnoxSlotPicker.close()
+    KnoxSlotPicker.reset()
     if KnoxSettings and KnoxSettings.instance then KnoxSettings.instance:close() end
     -- a right-click menu opened in the screen goes with it (it stayed over the
     -- world, and with Viewpoint the mouse went back to the view under it)
@@ -1919,14 +2078,16 @@ function KnoxScreen:close()
     KnoxGrid.liveGrids = {}
     T.releaseLists()
     KnoxScreen.closedAt = getTimestampMs()
-    knoxSetScreenOpen(false)
-    if self.bagCloseSound and KnoxUISound and KnoxUISound.closeInventory then
+    if knoxSetScreenOpen then knoxSetScreenOpen(false) end
+    if same and self.bagCloseSound and KnoxUISound and KnoxUISound.closeInventory then
         pcall(KnoxUISound.closeInventory, player, self)
     end
 end
 
 --- Open the screen (if closed) on a given surroundings container.
 function KnoxScreen.openWith(playerNum, container)
+    playerNum = playerNum or 0
+    if KnoxScreen.instance and KnoxScreen.instance.playerNum ~= playerNum then return end
     if not KnoxScreen.instance then KnoxScreen.toggle(playerNum) end
     local s = KnoxScreen.instance
     if s and s.loot and container then
@@ -1938,9 +2099,13 @@ end
 function KnoxScreen.toggle(playerNum)
     playerNum = playerNum or 0
     if KnoxScreen.instance then
-        KnoxScreen.instance:close()
+        if KnoxScreen.instance.playerNum == playerNum then KnoxScreen.instance:close() end
         return
     end
+    -- Direct callers follow KnoxMain too. Keep vanilla inventory without the
+    -- Java part and never focus or close player one's screen for another player.
+    if playerNum ~= 0 or not T.on("inventory") or not knoxSetScreenOpen
+            or (Knox and Knox.forPlayer and not Knox.forPlayer(playerNum)) then return end
     local player = getSpecificPlayer(playerNum)
     if not player or player:isDead() then return end
     T.refresh()
@@ -1973,11 +2138,13 @@ function KnoxScreen.toggle(playerNum)
         local hb = getPlayerHotbar(playerNum)
         if hb and hb.knoxPassDragToInventory then hb:knoxPassDragToInventory() end
     end
-    if KnoxScreen.known then
+    -- Things that arrived since the last close light up briefly on opening.
+    local known = rawget(KnoxScreen, "known")
+    if known then
         local fresh = {}
         local still = {}
         for _, it in ipairs(carried(player)) do
-            if not KnoxScreen.known[it:getID()] then table.insert(fresh, it) end
+            if not known[it:getID()] then table.insert(fresh, it) end
             if KnoxGridView.fresh[it] then still[it] = true end
         end
         -- (a mark of a thing no longer carried - eaten, dropped - goes: the table

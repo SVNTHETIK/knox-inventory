@@ -17,6 +17,7 @@ require "ISUI/ISInventoryPaneContextMenu"
 require "Knox/KnoxTheme"
 require "Knox/KnoxWindowDrag"
 require "Knox/KnoxThread"
+require "Knox/KnoxAlarm"
 
 KnoxAlarmWindow = ISPanel:derive("KnoxAlarmWindow")
 local A = KnoxAlarmWindow
@@ -45,12 +46,15 @@ function KnoxAlarmWindow:new(player, alarm)
     o.player = player
     o.playerNum = player:getPlayerNum()
     o.alarm = alarm
-    o.source = alarm:getContainer()
+    o.source, o.world = alarm:getContainer(), alarm:getWorldItem()
+    if isClient() and not o.world and o.source ~= player:getInventory() then
+        o.remote = KnoxAlarm.capture(player, alarm)
+    end
     o.wrist = instanceof(alarm, "AlarmClockClothing")
     o.hour = math.max(0, math.min(23, alarm:getHour() or 0))
     o.minute = math.floor(math.max(0, math.min(59, alarm:getMinute() or 0)) / MIN_STEP) * MIN_STEP
     o.on = alarm:isAlarmSet() == true
-    o.px, o.py = player:getX(), player:getY()
+    o.px, o.py, o.pz = player:getX(), player:getY(), math.floor(player:getZ())
     o.background = false
     o.moveWithMouse = false
     return o
@@ -60,7 +64,6 @@ function KnoxAlarmWindow:createChildren()
     local c, pad = T.cell, T.pad
     local L = {}
     L.headerH = T.sectionH + 4
-    L.btnH = math.floor(c * 0.62 + 0.5)
     -- (the biggest of Knox's fonts is 40 px)
     L.digits = T.javaFonts and T.makeFont("head", math.min(40, c * 1.25)) or T.fontHeader
     L.small = T.fontTile
@@ -99,16 +102,20 @@ function KnoxAlarmWindow:createChildren()
     local x0 = L.lcdX + math.floor((L.lcdW - dw) / 2)
     L.digitY = L.lcdY + math.floor((L.lcdH - dh) / 2)
     L.cells = {x0, x0 + cellW, x0 + cellW * 2 + colonW, x0 + cellW * 3 + colonW}
+    L.glyphs = {}
     L.colonX = x0 + cellW * 2
     L.hours = {x0, L.digitY, cellW * 2, dh}
     L.mins = {x0 + cellW * 2 + colonW, L.digitY, cellW * 2, dh}
     self.L = L
+    self.controls = nil
     self:setWidth(L.w)
     self:setHeight(L.h)
 end
 
 function KnoxAlarmWindow:rects()
-    local L, pad = self.L, T.pad
+    -- Audit, 2026-12-30. Share fixed hit boxes between drawing and input.
+    if self.controls and self.rectEpoch == T.listEpoch then return self.controls end
+    local L = self.L
     local R = {}
     R.x = {KnoxThread.closeRect(L.w, L.headerH)}
     -- the arrows: drawn small, taken by the mouse over the whole group's width
@@ -119,33 +126,38 @@ function KnoxAlarmWindow:rects()
     end
     R.hUp, R.hDown = arrows(L.hours)
     R.mUp, R.mDown = arrows(L.mins)
+    R.arrows = {R.hUp, R.hDown, R.mUp, R.mDown}
+    for _, r in ipairs(R.arrows) do r.hit = {r[1], r[2] - 4, r[3], r[4] + 8} end
     -- the alarm's button: out of the case's left side, or out of its top
     if self.wrist then
         R.key = {L.caseX - L.keyOut, L.caseY + math.floor(L.caseH * 0.25), L.keyOut, L.keyLong}
     else
         R.key = {L.caseX + math.floor((L.caseW - L.keyLong * 2) / 2), L.caseY - L.keyOut, L.keyLong * 2, L.keyOut}
     end
+    local k = R.key
+    R.keyHit = {k[1] - 4, k[2] - 4, k[3] + 8, k[4] + 8}
     -- "AL" on the display does the same
     R.al = {L.lcdX, L.lcdY + L.lcdH - T.fontH(L.small) - 6, T.measure(L.small, "AL") + 10, T.fontH(L.small) + 6}
+    self.controls, self.rectEpoch = R, T.listEpoch
     return R
 end
 
 -- Author, 2026-12-26: set the alarm in place. Check access on opening and
 -- saving, including clocks in bags inside a nearby container.
 local function accessible(player, alarm)
-    if alarm:getWorldItem() then return true end
+    if alarm:getWorldItem() then return KnoxAlarm.onGround(player, alarm) ~= nil end
     local c = alarm:getContainer()
     if not c or not c:contains(alarm) then return false end
     if c == player:getInventory() or c:isInCharacterInventory(player) then return true end
     local root = c:getOutermostContainer() or c
     local parent = root:getParent()
-    if instanceof(parent, "IsoThumpable") and parent:isLockedToCharacter(player) then return false end
+    if parent and instanceof(parent, "IsoThumpable") and parent:isLockedToCharacter(player) then return false end
     if KnoxScreen and KnoxScreen.instance and KnoxActions then
         return KnoxActions.isReachable(c, player)
     end
     local page = getPlayerLoot(player:getPlayerNum())
     for _, b in ipairs(page and page.backpacks or {}) do
-        if b.inventory == root then return true end
+        if b.inventory == root or b.inventory == c then return true end
     end
     return false
 end
@@ -153,11 +165,13 @@ end
 --- Closes as the game's dialog: the thing gone, or the character walked off.
 function KnoxAlarmWindow:validate()
     local a = self.alarm
-    if not a or a:getContainer() ~= self.source or (not self.source and not a:getWorldItem()) or self.player:isDead() then
+    if not a or a:getContainer() ~= self.source or a:getWorldItem() ~= self.world
+            or (not self.source and not self.world) or not T.windowPlayer(self.player, self.playerNum) then
         self:close()
         return false
     end
-    if math.abs(self.player:getX() - self.px) > 0.1 or math.abs(self.player:getY() - self.py) > 0.1 then
+    if math.abs(self.player:getX() - self.px) > 0.1 or math.abs(self.player:getY() - self.py) > 0.1
+            or (self.pz and math.floor(self.player:getZ()) ~= self.pz) then
         self:close()
         return false
     end
@@ -228,7 +242,7 @@ function KnoxAlarmWindow:prerender()
     -- amber) while on; lighter under the mouse
     do
         local k = R.key
-        local hot = over and inRect(mx, my, {k[1] - 4, k[2] - 4, k[3] + 8, k[4] + 8})
+        local hot = over and inRect(mx, my, R.keyHit)
         local x, y, kw, kh = k[1], k[2], k[3], k[4]
         if self.on then
             -- (in: half as far out)
@@ -248,14 +262,18 @@ function KnoxAlarmWindow:prerender()
     T.rect(self, L.lcdX, L.lcdY, L.lcdW, L.lcdH, LCD)
     T.border(self, L.lcdX, L.lcdY, L.lcdW, L.lcdH, LCD_EDGE)
     local f = L.digits
-    local digits = string.format("%02d%02d", self.hour, self.minute)
+    if L.digitHour ~= self.hour or L.digitMinute ~= self.minute then
+        local digits = string.format("%02d%02d", self.hour, self.minute)
+        for i = 1, 4 do L.glyphs[i] = string.sub(digits, i, i) end
+        L.digitHour, L.digitMinute = self.hour, self.minute
+    end
     local lit = self.on and 1 or 0.55
     local dh = L.hours[4]
     -- each digit centred in its cell by its own pixels, an unlit 8 under it
     for i = 1, 4 do
         local x = L.cells[i]
         T.inkCentre(self, "8", x, L.digitY, L.cellW, dh, AMBER.r, AMBER.g, AMBER.b, 0.07, f)
-        T.inkCentre(self, string.sub(digits, i, i), x, L.digitY, L.cellW, dh, AMBER.r, AMBER.g, AMBER.b, lit, f)
+        T.inkCentre(self, L.glyphs[i], x, L.digitY, L.cellW, dh, AMBER.r, AMBER.g, AMBER.b, lit, f)
     end
     -- the colon in the middle of its own cell; it blinks once a second
     local blink = math.floor(getTimestampMs() / 500) % 2 == 0
@@ -263,10 +281,9 @@ function KnoxAlarmWindow:prerender()
     -- "AL" in the corner while the alarm is on (a click on it switches it too)
     local alHot = over and inRect(mx, my, R.al)
     T.text(self, "AL", R.al[1] + 5, R.al[2] + 3, AMBER, L.small, self.on and 1 or (alHot and 0.35 or 0.12))
-    for _, k in ipairs({{R.hUp, 1}, {R.hDown, -1}, {R.mUp, 1}, {R.mDown, -1}}) do
-        local r = k[1]
-        local hot = over and inRect(mx, my, {r[1], r[2] - 4, r[3], r[4] + 8})
-        tri(self, r, k[2], hot)
+    for i = 1, 4 do
+        local r = R.arrows[i]
+        tri(self, r, i % 2 == 1 and 1 or -1, over and inRect(mx, my, r.hit))
     end
 end
 
@@ -286,18 +303,16 @@ function KnoxAlarmWindow:onMouseDown(x, y)
     self:bringToTop()
     local R = self:rects()
     if inRect(x, y, R.x) then self:apply() return true end   -- (closing sets it)
-    local k = R.key
-    if inRect(x, y, {k[1] - 4, k[2] - 4, k[3] + 8, k[4] + 8}) or inRect(x, y, R.al) then
+    if inRect(x, y, R.keyHit) or inRect(x, y, R.al) then
         self.on = not self.on
         getSoundManager():playUISound("UIActivateButton")
         return true
     end
     -- (the arrows taken a little above and below what is drawn: they are small)
-    local function hit(r) return inRect(x, y, {r[1], r[2] - 4, r[3], r[4] + 8}) end
-    if hit(R.hUp) then self:step("h", 1) return true end
-    if hit(R.hDown) then self:step("h", -1) return true end
-    if hit(R.mUp) then self:step("m", 1) return true end
-    if hit(R.mDown) then self:step("m", -1) return true end
+    if inRect(x, y, R.hUp.hit) then self:step("h", 1) return true end
+    if inRect(x, y, R.hDown.hit) then self:step("h", -1) return true end
+    if inRect(x, y, R.mUp.hit) then self:step("m", 1) return true end
+    if inRect(x, y, R.mDown.hit) then self:step("m", -1) return true end
     KnoxWindowDrag.begin(self, x, y, self.L.headerH)
     return true
 end
@@ -330,10 +345,21 @@ function KnoxAlarmWindow:apply()
     if self.foldMs or not self:validate() then return end
     local a = self.alarm
     if not accessible(self.player, a) then self:close() return end
-    a:setAlarmSet(self.on)
-    a:setHour(self.hour)
-    a:setMinute(self.minute)
-    a:syncAlarmClock()
+    if isClient() and not a:getWorldItem() and self.source ~= self.player:getInventory() then
+        local act = self.remote
+        if not act then self:close() return end
+        local r = act.request
+        r.on, r.hour, r.minute = self.on, self.hour, self.minute
+        if not act:isValid() then self:close() return end
+        if r.on ~= r.oldOn or r.hour ~= r.oldHour or r.minute ~= r.oldMinute then
+            ISTimedActionQueue.add(act)
+        end
+    else
+        a:setAlarmSet(self.on)
+        a:setHour(self.hour)
+        a:setMinute(self.minute)
+        a:syncAlarmClock()
+    end
     getSoundManager():playUISound("UIActivateButton")
     self:close()
 end

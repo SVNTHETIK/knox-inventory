@@ -307,11 +307,9 @@ local function iconOf(name)
     return "icon_plug"
 end
 
-local function parseItems(list)
+local function parseItems(text)
     local out = {}
-    if not list then return out end
-    for i = 0, list:size() - 1 do
-        local line = tostring(list:get(i) or "")
+    for line in string.gmatch(text, "[^\n]+") do
         local name, use = string.match(line, "^(.-)%s*%(([%d%.,]+)[^%)]*%)%s*$")
         if not name then name, use = line, "0" end
         use = tonumber((string.gsub(use, ",", "."))) or 0
@@ -323,6 +321,14 @@ end
 
 -- The window ----------------------------------------------------------------------------------
 
+-- Author, 2026-12-30. An answer for another window, switch movement
+-- or petrol can must never stop the one now in use.
+local REPLY_MS = 2500
+local function nextRequest()
+    W.serial = ((W.serial or 0) % 2147483646) + 1
+    return W.serial
+end
+
 function W:new(player, gen)
     local o = ISPanel:new(0, 0, 700, 500)
     setmetatable(o, self)
@@ -330,6 +336,7 @@ function W:new(player, gen)
     o.player = player
     o.playerNum = player:getPlayerNum()
     o.gen = gen
+    o.request = nextRequest()
     o.background = false
     o.moveWithMouse = false
     o.s = 1
@@ -350,8 +357,8 @@ function W:new(player, gen)
     o.histT, o.histL, o.histN = {}, {}, 0
     for i = 1, HIST do o.histT[i], o.histL[i] = 0, 0 end
     o.lastMs = getTimestampMs()
-    o.itemsAt, o.items = 0, {}
-    o.insideAt, o.inside = 0, false
+    o.itemsAt, o.items, o.lines = 0, {}, {}
+    o.inside = false
     o.mins, o.minsAt = -1, 0
     o.dtext = {}   -- the texts that change, laid out when they do
     o.tipKey = nil
@@ -370,8 +377,27 @@ end
 --- The switch: ENGINE RUN is kept on the generator (the game has no such switch: a
 --- running one is at RUN whatever was kept).
 function W:switchOn()
-    if self.gen:isActivated() then return true end
-    return self.gen:getModData().knoxSwitch == true
+    local on = self.gen:isActivated() or self.gen:getModData().knoxSwitch == true
+    if self.switchWanted ~= nil then
+        if (self.switchRequest or on ~= self.switchWanted) and getTimestampMs() < self.switchUntil then
+            return self.switchWanted
+        end
+        self.switchWanted, self.switchRequest = nil, nil
+    end
+    return on
+end
+
+-- A result and the generator's own sync can arrive in either order.
+-- A second press reverses the requested state, not the last replica.
+function W:connected()
+    local plug = self.gen:isConnected()
+    if self.plugWanted ~= nil then
+        if (self.plugRequest or plug ~= self.plugWanted) and getTimestampMs() < self.plugUntil then
+            return self.plugWanted
+        end
+        self.plugWanted, self.plugRequest = nil, nil
+    end
+    return plug
 end
 
 --- Sizes from the screen's, as the dashboard's: a unit is SCALE px at 1080p (Knox's cell 48).
@@ -503,21 +529,12 @@ function W:pollItems(now)
     if now < self.itemsAt then return end
     self.itemsAt = now + 1000
     local gen = self.gen
-    local md = gen:getModData()
-    if gen:isActivated() then
-        local list = gen:getItemsPowered()
-        local items = parseItems(list)
-        local keep = {}
-        for i, it in ipairs(items) do keep[i] = tostring(list:get(i - 1)) end
-        local joined = table.concat(keep, "\n")
-        if md.knoxPowered ~= joined then md.knoxPowered = joined end
-        local use = gen:getTotalPowerUsing() or 0
-        if use > 0 then md.knoxLoad = use end
-        self.items = items
-    else
-        local list = {}
-        for line in string.gmatch(md.knoxPowered or "", "[^\n]+") do table.insert(list, line) end
-        self.items = parseItems({size = function() return #list end, get = function(_, i) return list[i + 1] end})
+    if gen:isActivated() then KnoxGenerator.capture(gen, self.lines) end
+    local powered = gen:getModData().knoxPowered
+    if type(powered) ~= "string" then powered = "" end
+    if self.powered ~= powered then
+        self.powered = powered
+        self.items = parseItems(powered)
     end
     local sq = gen:getSquare()
     self.inside = sq ~= nil and not sq:isOutside() and sq:getBuilding() ~= nil
@@ -525,12 +542,11 @@ end
 
 -- Doing things (at once, while the character works the generator: KnoxGenerator.act) -----------
 
-local function petrolCans(player)
-    local found = player:getInventory():getAllEvalRecurse(function(item)
-        local fc = item:getFluidContainer()
-        return fc ~= nil and fc:contains(Fluid.Petrol)
-    end)
-    return found
+local function usableCan(item)
+    local fc = item:getFluidContainer()
+    return fc ~= nil and fc:contains(Fluid.Petrol) and not item:isHidden() and not item:getIsCraftingConsumed()
+        and not (KnoxSearch and KnoxSearch.unseen(item))
+        and not (KnoxGrid and KnoxGrid.pending and KnoxGrid.pending[item])
 end
 
 --- The endless action at this generator (KnoxGeneratorUse), if it is the one running.
@@ -544,20 +560,25 @@ end
 
 --- A command to the generator: its outcome at once alone; with others nil, and the
 --- server's answer comes to onResult.
-function W:send(cmd, args)
-    local res = KnoxGenerator.act(self.player, self.gen, cmd, args)
+function W:send(cmd, args, request)
+    local res
+    if self.demo then
+        res = KnoxGenerator.apply(self.player, self.gen, cmd, args)
+    else
+        if self.foldMs or not T.windowPlayer(self.player, self.playerNum) then return end
+        if cmd ~= "fuel" and isClient() then self.commandOrder = self.commandOrder or {} end
+        res = KnoxGenerator.act(self.player, self.gen, cmd, args, request or self.request, self.commandOrder)
+    end
     if res then self:onResult(cmd, res) end
     return res
 end
 
 function W:toggleSwitch()
-    local gen = self.gen
     local on = not self:switchOn()
-    gen:getModData().knoxSwitch = on
-    if isClient() then gen:transmitModData() end
     self.knob.from, self.knob.to, self.knob.t0 = on and -40 or 40, on and 40 or -40, getTimestampMs()
     self.player:playSound("ToggleStove")   -- (a rotary switch's click: the game's stove knob)
-    if not on and gen:isActivated() then self:send("stop") end
+    self.switchWanted, self.switchRequest, self.switchUntil = on, nextRequest(), getTimestampMs() + REPLY_MS
+    self:send("switch", {on = on}, self.switchRequest)
 end
 
 --- A jerk of the cord at `sp` units a ms.
@@ -565,7 +586,7 @@ function W:jerk(sp)
     local gen = self.gen
     -- (too slow, at OFF, dry, broken or not connected: the engine only turns over)
     if gen:isActivated() or sp < FAST or not self:switchOn() or gen:getFuel() <= 0 or gen:getCondition() <= 0
-        or not gen:isConnected() then return end
+        or not self:connected() then return end
     self:send("start")
 end
 
@@ -574,13 +595,21 @@ function W:onResult(cmd, res)
     if cmd == "start" then
         if not res.ok and res.why == "fail" then
             -- (with others the server doesn't sound it: the game plays it here)
-            if isClient() then self.gen:failToStart() end
+            if not self.demo and isClient() then self.gen:failToStart() end
             -- a jolt, as a stalled engine gives
             self.N.w, self.F.w = self.N.w + 4, self.F.w + 1
         end
+    elseif cmd == "switch" then
+        self.switchRequest = nil
+        if not res.ok or self.demo or not isClient() then self.switchWanted = nil end
+    elseif cmd == "plug" then
+        self.plugRequest = nil
+        if not res.ok or self.demo or not isClient() then self.plugWanted = nil end
     elseif cmd == "fuel" then
         if not res.ok or res.full or (tonumber(res.left) or 1) <= 0 then
             self:stopPour()
+        elseif self.pour and self.pour.untilMs then
+            self.pour.untilMs = getTimestampMs() + REPLY_MS
         end
     end
 end
@@ -588,10 +617,11 @@ end
 function W:toggleHouse()
     local gen = self.gen
     if gen:isActivated() then return end
-    local plug = not gen:isConnected()
+    local plug = not self:connected()
     if plug and not KnoxGenerator.canPlug(self.player) then return end
     self.player:playSound("LightSwitch")   -- (the lever's click)
-    self:send("plug", {plug = plug})
+    self.plugWanted, self.plugRequest, self.plugUntil = plug, nextRequest(), getTimestampMs() + REPLY_MS
+    self:send("plug", {plug = plug}, self.plugRequest)
 end
 
 --- Pour a can into the tank, a portion every 250 ms while the window is open: the one
@@ -604,12 +634,11 @@ function W:refuel(item)
     local gen = self.gen
     if gen:getFuel() >= gen:getMaxFuel() - 0.001 then return end
     if item then
-        local fc = item:getFluidContainer()
-        if not fc or not fc:contains(Fluid.Petrol) then return end
+        if not usableCan(item) then return end
         -- (the can must be on the character: in the hands, the pockets, a bag worn)
         if not self.player:getInventory():containsRecursive(item) then return end
     else
-        local cans = petrolCans(self.player)
+        local cans = self.player:getInventory():getAllEvalRecurse(usableCan)
         local most = 0
         for i = 0, cans:size() - 1 do
             local it = cans:get(i)
@@ -618,8 +647,8 @@ function W:refuel(item)
         end
         if not item then return end
     end
-    self.pour = {id = item:getID(), next = 0}
-    self.pourArgs = {id = item:getID(), amount = KnoxGenerator.POUR}
+    self.pour = {id = item:getID(), next = 0, request = nextRequest()}
+    self.pourArgs = {id = self.pour.id}
     self.pourSound = self.player:playSound("GeneratorAddFuel")
     local act = self:useAction()
     if act then act:pouring(item) end
@@ -628,13 +657,17 @@ end
 function W:stepPour(now)
     local p = self.pour
     if not p or now < p.next then return end
+    if not self.demo and isClient() then
+        if not p.untilMs then p.untilMs = now + REPLY_MS
+        elseif now >= p.untilMs then self:stopPour() return end
+    end
     p.next = now + 250
-    self:send("fuel", self.pourArgs)
+    self:send("fuel", self.pourArgs, p.request)
 end
 
 function W:stopPour()
     if not self.pour then return end
-    self.pour = nil
+    self.pour, self.pourArgs = nil, nil
     local act = self:useAction()
     if act then act:pouring(nil) end
     if self.pourSound then self.player:stopOrTriggerSound(self.pourSound) end
@@ -684,14 +717,12 @@ function W:stepMotion(now, dt)
     -- the switch follows the engine started or stopped elsewhere (the game's menu): a
     -- running one is at RUN; stopped with fuel left - turned to OFF; run dry - left at RUN
     local kn = self.knob
-    local md = gen:getModData()
-    if running and md.knoxSwitch ~= true then md.knoxSwitch = true end
-    if running ~= self.wasRunning and self.wasRunning ~= nil then
+    if running ~= self.wasRunning then
+        local md = gen:getModData()
         local want = running or gen:getFuel() <= 0
-        if (md.knoxSwitch == true) ~= want then
-            md.knoxSwitch = want
-            if isClient() then gen:transmitModData() end
-            kn.from, kn.to, kn.t0 = kn.a, want and 40 or -40, now
+        if (running or self.wasRunning ~= nil) and (md.knoxSwitch == true) ~= want then
+            if self.demo or not isClient() then md.knoxSwitch = want end
+            if not running then kn.from, kn.to, kn.t0 = kn.a, want and 40 or -40, now end
         end
     end
     self.wasRunning = running
@@ -705,7 +736,7 @@ function W:stepMotion(now, dt)
         kn.a = self:switchOn() and 40 or -40
     end
     -- the lever follows the generator's own state
-    local conn = gen:isConnected()
+    local conn = self:connected()
     local LV = self.LV
     if conn ~= self.house then
         self.house = conn
@@ -820,7 +851,9 @@ function W:prerender()
     self:layout()
     if T.unfold(self) then return end   -- opening or closing: only its plate
     local gen, chr = self.gen, self.player
-    if not gen or gen:getObjectIndex() == -1 or not gen:getSquare() or chr:isDead()
+    if not T.windowPlayer(chr, self.playerNum) then self:close() return end
+    local sq, here = gen and gen:getSquare(), chr:getCurrentSquare()
+    if not gen or gen:getObjectIndex() == -1 or not sq or not here or here:getZ() ~= sq:getZ()
         or chr:DistTo(gen:getX(), gen:getY()) > WALK_DIST then
         self:close()
         return
@@ -1241,6 +1274,7 @@ function W:onHandle(x, y)
 end
 
 function W:onMouseDown(x, y)
+    if not self.demo and not T.windowPlayer(self.player, self.playerNum) then return true end
     if self.foldMs or self:toHost("onMouseDown", x, y) then return true end
     local s = self.s
     if not self.demo then
@@ -1270,6 +1304,7 @@ function W:onMouseUp(x, y)
     if self:toHost("onMouseUp", x, y) then return true end
     -- a can dropped on its place from a Knox grid
     if KnoxDrag and KnoxDrag.isActive() and self:overUnits(x, y, CAN) then
+        if not T.windowPlayer(self.player, self.playerNum) or not KnoxDrag.canEquip(self.player) then KnoxDrag.cancel() return true end
         local item = KnoxDrag.entity.item
         KnoxDrag.cancel()
         self:refuel(item)
@@ -1314,7 +1349,7 @@ end
 --- Open in place of the game's window.
 function W.open(player, gen)
     if W.instance then
-        if W.instance.gen == gen then W.instance:bringToTop() return W.instance end
+        if W.instance.player == player and W.instance.gen == gen then W.instance:bringToTop() return W.instance end
         W.instance:close()
     end
     T.ensure()
@@ -1344,7 +1379,8 @@ local function hook()
         local p = self.character
         if not (Knox and Knox.forPlayer and p and Knox.forPlayer(p:getPlayerNum(), "generator")) then return perform(self) end
         ISBaseTimedAction.perform(self)
-        local already = W.instance ~= nil and W.instance.gen == self.object
+        if not T.windowPlayer(p, p:getPlayerNum()) then return end
+        local already = W.instance ~= nil and W.instance.player == p and W.instance.gen == self.object
         W.open(p, self.object)
         -- at the generator while the window is open (its controls work at once; open
         -- already, the action is there too)
@@ -1384,7 +1420,7 @@ local function leftClick(object, x, y)
     local p = getSpecificPlayer(0)
     if not p or p:getVehicle() or not (Knox and Knox.forPlayer and Knox.forPlayer(0, "generator")) then return end
     if KnoxDrag and KnoxDrag.isActive() then return end
-    if W.instance and W.instance.gen == object then W.instance:bringToTop() return end
+    if W.instance and W.instance.player == p and W.instance.gen == object then W.instance:bringToTop() return end
     if object:getSquare() and luautils.walkAdj(p, object:getSquare()) then
         ISTimedActionQueue.add(ISGeneratorInfoAction:new(p, object))
     end

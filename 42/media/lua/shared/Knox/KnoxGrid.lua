@@ -10,12 +10,13 @@
 
 require "Knox/KnoxFootprint"
 require "Knox/KnoxNet"
+if not KnoxSort then require "Knox/KnoxSort" end
 
 KnoxGrid = KnoxGrid or {}
 
 -- (in a game with others the places and stacks also go to the server: KnoxNet)
-local function told(item, key, auto)
-    if KnoxNet and KnoxNet.itemChanged then KnoxNet.itemChanged(item, key, auto) end
+local function told(item, key, auto, batch)
+    if KnoxNet and KnoxNet.itemChanged then KnoxNet.itemChanged(item, key, auto, batch) end
 end
 
 KnoxGrid.MAX_H = 15          -- rows of a bag's grid and of the floor's at most
@@ -121,7 +122,7 @@ function KnoxGrid.pocketCells(player)
 end
 
 --- Stable id of a container, used to tell whether a saved place belongs to it.
-function KnoxGrid.containerKey(container, player)
+function KnoxGrid.containerKey(container, player, remote)
     if player and container == player:getInventory() then return "p" end
     local item = container:getContainingItem()
     if item then return "i" .. tostring(item:getID()) end
@@ -130,10 +131,21 @@ function KnoxGrid.containerKey(container, player)
     -- a vehicle's trunk, glove box, seats: by the vehicle, which moves
     -- (by its square the places were lost after every drive)
     if parent and instanceof(parent, "BaseVehicle") and parent.getSqlId then
-        -- (in a game with others the client is not told the car's sqlId - all cars
-        -- had one key there: its mechanical id, which comes with the car and is kept)
-        if KnoxNet and KnoxNet.mp() and parent.getMechanicalID then
-            return "m" .. tostring(parent:getMechanicalID()) .. "," .. t
+        -- Author, 2026-12-30. B42 regenerates the mechanics id per client.
+        -- The ignition lock number survives loading on both clients and
+        -- the server. Two seats can have the same container type.
+        if remote or (KnoxNet and KnoxNet.mp()) then
+            local lock = parent.getKeyId and parent:getKeyId()
+            -- A mod may remove the lock. Use the network id for this
+            -- session rather than the client-local mechanics number.
+            if not lock or lock < 0 then
+                local id = parent.getId and parent:getId()
+                lock = id and id >= 0 and ("n" .. tostring(id)) or nil
+            end
+            if lock then
+                local part = container.getVehiclePart and container:getVehiclePart()
+                return "mk" .. tostring(lock) .. "," .. (part and part.getId and part:getId() or t)
+            end
         end
         return "v" .. tostring(parent:getSqlId()) .. "," .. t
     end
@@ -298,7 +310,10 @@ function KnoxGrid.isAlike(item)
     if instanceof(item, "Food") then return KnoxGrid.isPlainFood(item) end
     if instanceof(item, "Clothing") then
         local ok, clean = pcall(function()
-            return (item:getDirtyness() or 0) <= 0 and (item:getBloodlevel() or 0) <= 0 and (item:getWetness() or 0) <= 0
+            -- B42.23 renamed the getter. A missing method silently excluded
+            -- even clean clothing from editor stacks (audit, 2026-12-30).
+            local dirt = item.getDirtiness or item.getDirtyness
+            return (dirt(item) or 0) <= 0 and (item:getBloodlevel() or 0) <= 0 and (item:getWetness() or 0) <= 0
                 and (item:getHolesNumber() or 0) == 0
         end)
         return ok and clean == true
@@ -463,8 +478,14 @@ function KnoxGrid.weightedBag(container, w, h)
     return footprintOf(cells, aspect, w, h)
 end
 
-local grown = {}       -- item ID -> {sig, w, h, bw, bh, waits}
+local grown = {}       -- item ID -> size, inputs and number of frames waited
 local grownN = 0
+-- A replacement can have the same weight and leave the count intact.
+-- B42's OnContainerUpdate carries no reliable container (audit, 2026-12-30).
+local bagChanges = 0
+function KnoxGrid.bagsChanged()
+    bagChanges = bagChanges + 1
+end
 
 -- The bags' own grids up on the screen (KnoxGridView sets them: container -> its view,
 -- its `layout` and `prerenderMs`): a bag's cells are taken from its grid's build, not
@@ -489,36 +510,32 @@ function KnoxGrid.bagFootprint(item, w, h)
     -- a key ring, a wallet, a first aid kit: small organizers keep their size
     -- (they are already as big outside as they hold - KnoxFootprint.byRules; the
     -- author, 2026-10-19: a key ring with keys grew to 1x4)
-    if (inv:getCapacity() or 0) <= KnoxFootprint.NEST_CAPACITY then return w, h end
+    local cap = inv:getCapacity() or 0
+    if cap <= KnoxFootprint.NEST_CAPACITY then return w, h end
     -- (a toolbox, a first aid kit, a case: hard, they don't swell - the author 2026-11-14)
     if KnoxFootprint.isRigid(item:getFullType()) then return w, h end
     local id = item:getID()
-    -- (w x h too: the sizes may change while the game runs - the server's, KnoxNet)
-    local sig = count .. "|" .. tostring(inv:getCapacityWeight()) .. "|" .. tostring(KnoxFootprint.gridScale()) .. "|" .. w .. "x" .. h
-    -- (no limit: by its weight, not its cells - no grid to wait for)
+    local kg, scale, rules = inv:getCapacityWeight(), KnoxFootprint.gridScale(), KnoxFootprint.rulesEpoch
     local free = KnoxGrid.free()
-    if free then sig = "f|" .. sig end
     local c = grown[id]
-    if c and c.sig == sig then return c.w, c.h end
-    if free then
-        local gw, gh = KnoxGrid.weightedBag(inv, w, h)
-        if grownN > 4000 then grown, grownN = {}, 0 end
-        if not c then grownN = grownN + 1 end
-        grown[id] = {sig = sig, w = gw, h = gh, bw = w, bh = h}
-        return gw, gh
-    end
+    local same = c and c.bw == w and c.bh == h and c.cap == cap and c.scale == scale
+        and c.free == free and c.rules == rules
+    if same and c.count == count and c.kg == kg and (free or c.changes == bagChanges) then return c.w, c.h end
     -- (the detailed counter: how often a bag is counted anew and what it costs - the
     -- grids' long builds with 500 bullets moved, 2026-10-29)
     local Pf = KnoxPerf
     local pt = Pf and Pf.detail and Pf.now()
-    local used
+    local used, gw, gh
     local v = KnoxGrid.liveGrids[inv]
     local L = v and v.layout
-    if L and L.itemCount == count and L.frame ~= nil and L.frame >= KnoxGrid.frame - 1 then
+    if free then
+        gw, gh = KnoxGrid.weightedBag(inv, w, h)
+    elseif L and L.itemCount == count and L.rulesEpoch == rules and L.bagChanges == bagChanges
+        and L.frame ~= nil and L.frame >= KnoxGrid.frame - 1 then
         -- its own grid has just been built with these things in it: its count
         used = KnoxGrid.cellsOf(L)
         if pt then pt = Pf.part("part: bag growth, from its grid", pt, count) end
-    elseif waitIn and waitIn.frame == KnoxGrid.frame and c and c.bw == w and c.bh == h and (c.waits or 0) < WAITS
+    elseif waitIn and waitIn.frame == KnoxGrid.frame and same and (c.waits or 0) < WAITS
         and v and v.prerenderMs and getTimestampMs() - v.prerenderMs <= 250 then
         -- its grid is up and builds anew in a moment: the tile as it was, this once, and
         -- the grid being built looks again the next frame (KnoxGridView.prerender)
@@ -530,10 +547,12 @@ function KnoxGrid.bagFootprint(item, w, h)
         used = KnoxGrid.usedCells(inv)
         if pt then pt = Pf.part("part: bag growth, counted anew", pt, count) end
     end
-    local gw, gh = KnoxGrid.steppedBag(inv, w, h, used, KnoxGrid.totalCells(inv, nil))
-    if grownN > 4000 then grown, grownN = {}, 0 end
-    if not c then grownN = grownN + 1 end
-    grown[id] = {sig = sig, w = gw, h = gh, bw = w, bh = h}
+    if not free then gw, gh = KnoxGrid.steppedBag(inv, w, h, used, KnoxGrid.totalCells(inv, nil)) end
+    if grownN > 4000 then grown, grownN, c = {}, 0, nil end
+    if not c then c = {} grown[id] = c grownN = grownN + 1 end
+    c.w, c.h, c.bw, c.bh, c.waits = gw, gh, w, h, 0
+    c.cap, c.count, c.kg, c.scale, c.free = cap, count, kg, scale, free
+    c.rules, c.changes = rules, bagChanges
     return gw, gh
 end
 KnoxFootprint.bagGrowth = KnoxGrid.bagFootprint
@@ -543,7 +562,7 @@ local nestCache = {}
 --- Why `item` can't go into container `dest` because of bags in bags, or nil:
 --- a bag lying in a grid grows with what is put into it - refused when it would
 --- no longer fit there (at its place or any other free one).
-function KnoxGrid.nestRefusal(item, dest, player)
+function KnoxGrid.nestRefusal(item, dest, player, fresh)
     if KnoxGrid.free() then return nil end   -- (no limit: the grid around it grows with it)
     local holder = dest:getContainingItem()
     if not holder then return nil end                       -- pockets, a shelf, a trunk, the floor
@@ -552,7 +571,9 @@ function KnoxGrid.nestRefusal(item, dest, player)
     if player and KnoxGrid.isEquippedNow(holder, player) then return nil end   -- worn, in a hand: in no grid
     local now = getTimestampMs()
     local c = nestCache
-    if c.item == item and c.dest == dest and now - c.ms < 300 then return c.why end
+    if not fresh and c.item == item and c.dest == dest and c.outer == outer and c.player == player
+        and c.rules == KnoxFootprint.rulesEpoch and c.changes == bagChanges and c.pending == KnoxGrid.pendingEpoch
+        and now - c.ms < 300 then return c.why end
     local inv = holder:getInventory()
     if not inv or (inv:getCapacity() or 0) <= KnoxFootprint.NEST_CAPACITY then return nil end   -- an organizer doesn't grow
     if KnoxFootprint.isRigid(holder:getFullType()) then return nil end   -- (nor a hard box)
@@ -578,7 +599,7 @@ function KnoxGrid.nestRefusal(item, dest, player)
             ok = L:fits(own.x, own.y, dw, dh, own)
             if not ok then
                 -- (somewhere else in that grid, with its own cells free)
-                for _, r in ipairs({0, 1}) do
+                for r = 0, 1 do
                     local ww, hh = KnoxGrid.dims(grownE, r)
                     for y = 0, (L.baseRows or L.rows) - hh do
                         for x = 0, L.cols - ww do
@@ -593,7 +614,8 @@ function KnoxGrid.nestRefusal(item, dest, player)
         if not ok then why = "IGUI_Knox_BagGrowsNoRoom" end
     end
     if pt then Pf.part("part: bag in a bag, checked", pt, inv:getItems():size()) end
-    nestCache = {item = item, dest = dest, ms = now, why = why}
+    c.item, c.dest, c.outer, c.player, c.ms, c.why = item, dest, outer, player, now, why
+    c.rules, c.changes, c.pending = KnoxFootprint.rulesEpoch, bagChanges, KnoxGrid.pendingEpoch
     return why
 end
 
@@ -648,6 +670,9 @@ local function dropWanted(item, t)
     end
     local md = item:getModData()
     if type(md.knoxP) == "table" and md.knoxP.k == t.key then
+        if not actual and not t.nested and KnoxNet and KnoxNet.receivedMove then
+            KnoxNet.receivedMove(item, md, t)
+        end
         md.knoxP = nil
         if not t.nested then told(item, "knoxP") end
         -- Only restore this item's original stack if the transfer did
@@ -873,8 +898,19 @@ local listN = 0
 -- brought up to date: made anew every frame, 260 bullets on their way cost 0.45-0.6 ms
 -- a frame, up to 4.5 ms - the author's detailed bench 2026-10-29)
 KnoxGrid.frame = 0   -- frames drawn
-function KnoxGrid.onFrame() KnoxGrid.frame = KnoxGrid.frame + 1 end
-if Events and Events.OnPreUIDraw then Events.OnPreUIDraw.Add(KnoxGrid.onFrame) end
+function KnoxGrid.onFrame()
+    KnoxGrid.frame = KnoxGrid.frame + 1
+    -- While a tooltip or quick pick needs a frame outside the screen.
+    -- Do not remove callbacks while B42 is walking its event list.
+    local slots = KnoxGrid.slotFrame
+    if slots then slots() end
+end
+if Events and Events.OnPreUIDraw then
+    Events.OnPreUIDraw.Add(KnoxGrid.onFrame)
+    -- Normally KnoxMain registers this after the shared files. A DEV reload
+    -- of this file alone has a new callback (author's audit, 2026-12-30).
+    if KnoxTheme and KnoxTheme.offInGame then KnoxTheme.offInGame(Events.OnPreUIDraw, KnoxGrid.onFrame, "game") end
+end
 
 local function lastHolds()
     if not last.list or last.epoch ~= KnoxGrid.pendingEpoch or last.pending ~= KnoxGrid.pending then
@@ -962,7 +998,7 @@ function KnoxGrid.pendingList()
         for _, item in ipairs(done) do finish(item) end
     end
     if pt and done then Pf.part("part: moves list, ended", pt, #done) end
-    list.slots = slots
+    list.slots, list.epoch = slots, KnoxGrid.pendingEpoch
     last.frame, last.epoch, last.pending, last.queues, last.list = KnoxGrid.frame, KnoxGrid.pendingEpoch, KnoxGrid.pending, queues, list
     last.recs = recs
     return list
@@ -998,9 +1034,16 @@ local turnsGiven = 0   -- numbers handed out in the current run of moves
 
 --- Turn of a move (fixed once given), or nil when it is the only one.
 function KnoxGrid.orderOf(rec)
+    -- A turn never changes. Check the clock only while a pending move
+    -- has not made it into the game's queue yet (audit, 2026-12-30).
+    if orderCache.complete and orderCache.epoch == KnoxGrid.pendingEpoch and rec.turn then
+        if turnsGiven < 2 then return nil end
+        return rec.turn
+    end
     local now = getTimestampMs()
     if orderCache.ms ~= now or orderCache.epoch ~= KnoxGrid.pendingEpoch then
         orderCache.ms, orderCache.epoch = now, KnoxGrid.pendingEpoch
+        orderCache.complete = true
         local fresh, seen, top = {}, {}, 0
         for _, r in pairs(KnoxGrid.pending) do
             if not seen[r] then
@@ -1010,13 +1053,14 @@ function KnoxGrid.orderOf(rec)
                 else
                     local q = queueOf(r.player)
                     local key = q and queueKey(r, q)
-                    if key then table.insert(fresh, {rec = r, key = key}) end
+                    if key then table.insert(fresh, {rec = r, key = key})
+                    else orderCache.complete = false end
                 end
             end
         end
         -- A redraw need never see the empty queue between two groups.
         if top == 0 then turnsGiven = 0 end
-        table.sort(fresh, function(a, b) return a.key < b.key end)
+        KnoxSort(fresh, function(a, b) return a.key < b.key end)
         for i, x in ipairs(fresh) do
             x.rec.turn = top + i
             turnsGiven = turnsGiven + 1
@@ -1134,10 +1178,42 @@ KnoxGrid.useDelta = useDeltaOf
 
 -- (this runs every frame with the screen or a panel of rounds open: with no action, or rounds going
 -- in - nearly all of them - no new table: QA, 2026-11-04)
-local useNone = {}
+local useNone, useInputs = {}, {}
 local useRounds, useRoundsItem = {}, nil
 
+local function takeForUse(v, d)
+    if instanceof(v, "InventoryItem") then
+        if not KnoxGrid.pending[v] then useInputs[v] = d end
+    elseif instanceof(v, "ArrayList") then
+        -- A recipe's inputs (tearing a sheet, sawing a log).
+        for i = 0, math.min(v:size(), 60) - 1 do
+            local it = v:get(i)
+            if type(it) == "userdata" and instanceof(it, "InventoryItem") and not KnoxGrid.pending[it] then useInputs[it] = d end
+        end
+    end
+end
+
+-- Discard only preview state on close. Transfers keep their reservations
+-- until the character's own queue finishes (audit, 2026-12-30).
+function KnoxGrid.releaseHover()
+    nestCache, waitIn = {}, nil
+    if useRoundsItem then useRounds[useRoundsItem] = nil end
+    table.wipe(useInputs)
+    useAction, useRoundsItem, KnoxGrid.useNow = nil, nil, useNone
+end
+
+function KnoxGrid.releasePlayer(player)
+    for item, rec in pairs(KnoxGrid.pending) do
+        if rec.player == player then finish(item) end
+    end
+    -- A queue index can also have been built for a rejected move.
+    qi = {stamp = 0, ms = -1, n = -1}
+    last = {frame = -1}
+    grown, grownN = {}, 0
+end
+
 function KnoxGrid.updateUse(player)
+    if KnoxGrid.useNow == useInputs then table.wipe(useInputs) end
     local map = useNone
     local q = queueOf(player)
     local a = q and q[1]
@@ -1162,20 +1238,7 @@ function KnoxGrid.updateUse(player)
             KnoxGrid.useNow = useRounds
             return
         end
-        map = {}
-        local function take(v)
-            if type(v) ~= "userdata" then return end
-            if instanceof(v, "InventoryItem") then
-                if not KnoxGrid.pending[v] then map[v] = d end
-            elseif instanceof(v, "ArrayList") then
-                -- a recipe's action keeps what it works on in lists (tearing a
-                -- sheet, sawing a log: ISHandcraftAction.items)
-                for i = 0, math.min(v:size(), 60) - 1 do
-                    local it = v:get(i)
-                    if type(it) == "userdata" and instanceof(it, "InventoryItem") and not KnoxGrid.pending[it] then map[it] = d end
-                end
-            end
-        end
+        map = useInputs
         for _, v in pairs(a) do
             if type(v) == "table" then
                 -- (one level down: a recipe's inputs picked by hand are a table of lists)
@@ -1184,13 +1247,17 @@ function KnoxGrid.updateUse(player)
                     for _, vv in pairs(v) do
                         n = n + 1
                         if n > 40 then break end
-                        take(vv)
+                        if type(vv) == "userdata" then takeForUse(vv, d) end
                     end
                 end
-            else
-                take(v)
+            elseif type(v) == "userdata" then
+                takeForUse(v, d)
             end
         end
+    end
+    if useRoundsItem then
+        useRounds[useRoundsItem] = nil
+        useRoundsItem = nil
     end
     KnoxGrid.useNow = map
 end
@@ -1275,7 +1342,21 @@ local function readPlace(item, key)
     local p = md.knoxP
     if p and KnoxGrid.validPlace(p) and p.k == key then return p, true end
     p = md.knox
-    if p and KnoxGrid.validPlace(p) and p.k == key then return p, false end
+    if p and KnoxGrid.validPlace(p) then
+        if p.k == key then
+            local hp = md.knoxH
+            if type(hp) == "table" and hp.k == key then return p, true, true end
+            return p, false
+        end
+        -- Keep a legacy place on the vehicle item itself, then confirm
+        -- it once under the shared key. Never reuse an old search mark,
+        -- another compartment's position or a new-style key from a different car.
+        if string.sub(key, 1, 2) == "mk" then
+            local old = string.match(p.k, "^m%d+,(.+)$")
+            local c = old and item:getContainer()
+            if c and c:getType() == old then return p, true end
+        end
+    end
     -- (the place it was taken from by the game - KnoxHome - and the game has put it back
     -- itself: after eating or drinking part of it the game returns it to its bag by a move of
     -- its own; the author's bench 2026-11-08: "it lands in a random cell")
@@ -1297,7 +1378,7 @@ end
 local function writeItemPlace(item, md, key, x, y, r, auto)
     md.knox = {k = key, x = x, y = y, r = r}
     told(item, "knox", auto)
-    if not auto then homeForgotten(item, md) end
+    if not auto or (type(md.knoxH) == "table" and md.knoxH.k == key) then homeForgotten(item, md) end
     -- A wanted place in another container stays: the item may be on its way
     -- there (taken off into the pockets first, then moved to a bag) - unless the
     -- player has just put it here himself.
@@ -1315,16 +1396,20 @@ function KnoxGrid.writePlace(entity, key, x, y, r, auto)
 end
 
 function KnoxGrid.writePending(entity, key, x, y, r, nested)
+    -- Audit 2026-12-30. Send all cells and cleared homes before the first
+    -- action, not one native command for every round in a stack.
+    local batch = not nested and KnoxNet and KnoxNet.flush and KnoxNet.mp()
     for i = 1, #entity.items do
         local md = entity.items[i]:getModData()
         md.knoxP = {k = key, x = x, y = y, r = r}
         if nested then
             KnoxNet.stackWithMove(entity.items[i])
         else
-            told(entity.items[i], "knoxP")
+            told(entity.items[i], "knoxP", nil, batch)
             homeForgotten(entity.items[i], md)
         end
     end
+    if batch then KnoxNet.flush() end
 end
 
 --- Footprint of an entity with rotation applied.
@@ -1434,7 +1519,7 @@ function Layout:findFree(entity, ignore, anyRow)
         -- a bag with compartments: the biggest first (the main room), each upright
         -- before turned, then the next
         for _, p in ipairs(self.shape.order) do
-            for _, r in ipairs({0, 1}) do
+            for r = 0, 1 do
                 local w, h = KnoxGrid.dims(entity, r)
                 if (r == 0 or w ~= h) and w <= p.w and h <= p.h then
                     for y = p.ly, p.ly + p.h - h do
@@ -1447,7 +1532,7 @@ function Layout:findFree(entity, ignore, anyRow)
         end
         if not anyRow then return nil end
     end
-    for _, r in ipairs({0, 1}) do
+    for r = 0, 1 do
         local w, h = KnoxGrid.dims(entity, r)
         if r == 0 or w ~= h then
             local rows = anyRow and math.max(self.rows, self:scanRows(h)) or self:scanRows(h)
@@ -1470,23 +1555,30 @@ function Layout:findFree(entity, ignore, anyRow)
     return nil
 end
 
---- A free spot picked at random in the grid proper, either way up (nil: none).
+-- Store cell numbers, not a new table for each possible spot. Preserve
+-- the order of both rotations and the game's single draw (2026-12-30).
+local spots = {}
 function Layout:findRandom(entity)
     local rows = self.free and self.minRows or (self.baseRows or self.rows)
-    local spots = {}
-    for _, r in ipairs({0, 1}) do
+    local n, cols = 0, self.cols
+    for r = 0, 1 do
         local w, h = KnoxGrid.dims(entity, r)
         if r == 0 or w ~= h then
             for y = 0, rows - h do
-                for x = 0, self.cols - w do
-                    if self:fits(x, y, w, h) then table.insert(spots, {x, y, r}) end
+                local offset = (r * rows + y) * cols
+                for x = 0, cols - w do
+                    if self:fits(x, y, w, h) then
+                        n = n + 1
+                        spots[n] = offset + x
+                    end
                 end
             end
         end
     end
-    if #spots == 0 then return nil end
-    local s = spots[ZombRand(#spots) + 1]
-    return s[1], s[2], s[3]
+    if n == 0 then return nil end
+    local cell = spots[ZombRand(n) + 1]
+    local row = math.floor(cell / cols)
+    return cell % cols, row % rows, row >= rows and 1 or 0
 end
 
 --- The free place for a tile nearest to x0,y0 (its home taken: KnoxHome, the author
@@ -1627,15 +1719,55 @@ local function equippedHere(item, container, player, onPlayer, hand1, hand2)
     return onPlayer and equippedOn(item, player, hand1, hand2)
 end
 
+-- Leave custom stacking rules and modded footprints on the original
+-- path. Java only groups known plain items with no move in progress.
+local baseStackable, baseStackKey, baseLimit = KnoxGrid.isStackable, KnoxGrid.stackKey, KnoxGrid.stackLimit
+local baseSize, baseStack = KnoxFootprint and KnoxFootprint.get, KnoxFootprint and KnoxFootprint.stack
+
+local baseSlot, baseCheck = KnoxGrid.hotbarSlot, instanceof
+local baseSmoke, baseRaw = KnoxFootprint and KnoxFootprint.isSmoke, KnoxFootprint and KnoxFootprint.resolveRaw
+
+local function standard(fn, base)
+    if fn == base then return true end
+    local rules = KnoxPerf and KnoxPerf.rules
+    return base and rules and rules[fn] == base
+end
+
+function KnoxGrid.standardRules()
+    return standard(KnoxGrid.isStackable, baseStackable) and standard(KnoxGrid.stackKey, baseStackKey)
+        and standard(KnoxGrid.stackLimit, baseLimit) and standard(KnoxFootprint.get, baseSize)
+        and KnoxFootprint.stack == baseStack
+        and KnoxGrid.hotbarSlot == baseSlot and instanceof == baseCheck
+        and KnoxFootprint.isSmoke == baseSmoke and KnoxFootprint.resolveRaw == baseRaw
+end
+
+local collectOptions = {allowMixed = true}
+
 --- Group the container's visible items into entities (tiles). Items on the
 --- body or in a move are left out: a move shows as its faded copy instead.
 --- Also counts the cells it all takes, as KnoxGrid.usedCells does (KnoxGrid.cellsOf):
 --- the tiles' cells and stacks here, what is left out kept to be counted when asked.
-local function collectEntities(container, player, moving)
+local function collectEntities(container, player, moving, pockets)
     local entities = {}
-    local stacks = {}
     local tally, loose, away, moved = {}, 0, nil, nil   -- stack key -> {n, area, limit, item}
     local items = container:getItems()
+    local mixed, placed = nil, 0
+    if knoxGridCollect and player and #moving == 0 and items:size() >= 64
+            and type(player) ~= "table" and type(container) ~= "table"
+            and KnoxGrid.standardRules() then
+        -- The input is still empty for a previous jar without mixed grids.
+        setmetatable(entities, collectOptions)
+        local ready = knoxGridCollect(container, player, KnoxFootprintData, KnoxFootprint.overrides, entities, tally)
+        setmetatable(entities, nil)
+        if ready then
+            if not entities.mixed then return entities, tally, 0 end
+            -- Java left each special type in order as the actual items.
+            -- Compact this same list as Lua groups them. Each input yields
+            -- at most one tile, so an unread entry cannot be overwritten.
+            mixed, entities.mixed = #entities, nil
+        end
+    end
+    local stacks = {}
     -- (the detailed counter: the look at "worn, in a hand" and at stacks, summed over
     -- the things - the grids' long builds, 2026-10-29)
     local Pf = KnoxPerf
@@ -1646,12 +1778,15 @@ local function collectEntities(container, player, moving)
     local onPlayer = player ~= nil and inPlayers(container, player)
     local hand1 = onPlayer and player:getPrimaryHandItem()
     local hand2 = onPlayer and player:getSecondaryHandItem()
-    for i = 0, items:size() - 1 do
-        local item = items:get(i)
+    for i = 0, (mixed or items:size()) - 1 do
+        local item = mixed and entities[i + 1] or items:get(i)
         -- (not what the game hides from its own inventory either: item:isHidden() -
         -- the fists of unarmed-combat mods, Hardship Brawler's, Bruce Lee's gloves,
         -- piled up in the pockets as tiles: AssassinKody's and Eleorn's reports, 2026-10-16)
-        if not item:isHidden() then
+        if mixed and type(item) == "table" then
+            placed = placed + 1
+            if placed ~= i + 1 then entities[placed] = item end
+        elseif not item:isHidden() then
             -- (on its way: by the list the build has just made, not asked again item
             -- by item - two looks at the clock each, 33 000 a 10 s with 500 bullets moved)
             local g = entryOf[item]
@@ -1683,14 +1818,18 @@ local function collectEntities(container, player, moving)
                 if pd then stackUs = stackUs + pd() - c0 end
                 if stack then
                     table.insert(stack.items, item)
-                    if md.knoxP and not stack.firstPending then stack.firstPending = #stack.items end
+                    if not stack.firstPending and (md.knoxP or md.knoxH
+                            or (pockets and type(md.knox) == "table" and md.knox.k ~= "p")) then
+                        stack.firstPending = #stack.items
+                    end
                     t.n = t.n + 1
                 else
                     if pd then c0 = pd() end
                     local w, h = KnoxFootprint.get(item, fullType)
                     if pd then sizeUs = sizeUs + pd() - c0 end
                     local e = {item = item, items = {item}, w = w, h = h}
-                    table.insert(entities, e)
+                    placed = placed + 1
+                    entities[placed] = e
                     if stackable then
                         stacks[ft] = e
                         if t then
@@ -1704,6 +1843,9 @@ local function collectEntities(container, player, moving)
                 end
             end
         end
+    end
+    if mixed then
+        for i = placed + 1, mixed do entities[i] = nil end
     end
     if pd then
         Pf.addPart("part: grid build 2a worn / in hand", wornUs)
@@ -1806,10 +1948,16 @@ function KnoxGrid.build(container, player, dry, mayWait)
     local pt = Pf and Pf.detail and Pf.now()
     local cols, rows, limit = KnoxGrid.getSize(container, player)
     local key = KnoxGrid.containerKey(container, player)
+    -- The first welcome can arrive before the last server size rules.
+    -- A preview under local sizes must not resave the server's cells.
+    local preview = KnoxNet and KnoxNet.gridLoading
+    preview = preview or (not dry and player and KnoxNet and (KnoxNet.ready or KnoxNet.lastLife) and KnoxNet.floorPreview
+        and key and KnoxNet.floorPreview(container, player, mayWait, key))
+    if preview then dry = true end
     local layout = setmetatable({
         container = container, key = key, cols = cols, rows = rows, baseRows = rows, limit = limit,
         shape = KnoxGrid.shapeOf(container, player), cells = {}, placed = {}, overflow = {},
-        frame = KnoxGrid.frame,
+        frame = KnoxGrid.frame, rulesEpoch = KnoxFootprint.rulesEpoch, bagChanges = bagChanges, transient = preview,
     }, Layout)
     -- (no limit; not a grid that says its own size - a news post's)
     if (KnoxGrid.free() and not KnoxGrid.fixedSize[container]) or KnoxGrid.freeSize[container] then
@@ -1849,7 +1997,7 @@ function KnoxGrid.build(container, player, dry, mayWait)
     if pt then pt = Pf.part("part: grid build 1 moves", pt, #moving) end
 
     local entities
-    entities, layout.tally, layout.loose, layout.away, layout.moved = collectEntities(container, player, moving)
+    entities, layout.tally, layout.loose, layout.away, layout.moved = collectEntities(container, player, moving, key == "p")
     if pt then pt = Pf.part("part: grid build 2 things", pt, container:getItems():size()) end
     local homeless = {}
     -- (the pockets: what the game has just taken out of a bag of the character into them -
@@ -1863,9 +2011,13 @@ function KnoxGrid.build(container, player, dry, mayWait)
     local homeBound = nil   -- {e, place}: back home by the game, its cells taken - placed near them below
     for _, e in ipairs(entities) do
         local place, pending, home
-        for _, it in ipairs(e.items) do
+        local first = e.firstPending
+        for i, it in ipairs(e.items) do
             place, pending, home = readPlace(it, key)
-            if place then break end
+            if place then
+                if i > 1 and key == "p" then first = 1 end
+                break
+            end
         end
         local r = place and (place.r == 1 and 1 or 0) or 0
         local w, h = KnoxGrid.dims(e, r)
@@ -1873,20 +2025,23 @@ function KnoxGrid.build(container, player, dry, mayWait)
             layout:occupy(e, place.x, place.y, r)
             if pending and not dry then
                 KnoxGrid.writePlace(e, key, place.x, place.y, r, true)
-            elseif e.firstPending and not dry then
+            elseif first and not dry then
                 -- An older member supplied the stack's position. Confirm the
                 -- arrivals too, without rewriting the other members or
                 -- consuming a request for another bag (audit, 2026-12-13).
-                for i = e.firstPending, #e.items do
+                for i = first, #e.items do
                     local it = e.items[i]
                     local md = it:getModData()
-                    if type(md.knoxP) == "table" and md.knoxP.k == key then
+                    -- A plain pickup from a bag on the ground may join an
+                    -- existing pocket stack. Without its own pocket cell it
+                    -- can jump when the first member is consumed (2026-12-30).
+                    local stale = key == "p" and not md.knoxP and type(md.knox) == "table" and md.knox.k ~= key
+                    if stale and noteHome and not md.knoxH then noteHome(it, player) end
+                    if stale or (type(md.knoxP) == "table" and md.knoxP.k == key)
+                            or (type(md.knoxH) == "table" and md.knoxH.k == key) then
                         writeItemPlace(it, md, key, place.x, place.y, r, true)
                     end
                 end
-            end
-            if home and not dry then
-                for _, it in ipairs(e.items) do homeForgotten(it, it:getModData()) end
             end
         elseif home then
             homeBound = homeBound or {}
@@ -1903,6 +2058,10 @@ function KnoxGrid.build(container, player, dry, mayWait)
             table.insert(homeless, e)
         end
     end
+
+    -- A first placement or a move can rewrite stack ids / places during this
+    -- build. Wait for a settled build before caching it (audit, 2026-12-30).
+    if mayWait and (#moving > 0 or #homeless > 0 or homeBound) then layout.transient = true end
 
     -- Places held for their things (KnoxHome; the author, 2026-11-07, mockup home_place):
     -- a thing the game took out of here to use - into a hand, to eat, to drink - keeps its
@@ -1943,7 +2102,6 @@ function KnoxGrid.build(container, player, dry, mayWait)
                 layout:occupy(hb.e, x, y, r)
                 if not dry then
                     KnoxGrid.writePlace(hb.e, key, x, y, r, true)
-                    for _, it in ipairs(hb.e.items) do homeForgotten(it, it:getModData()) end
                 end
             else
                 table.insert(homeless, hb.e)
@@ -2008,7 +2166,7 @@ function KnoxGrid.build(container, player, dry, mayWait)
             if need > free then loot = {} end
         end
         if #loot > 0 then
-            table.sort(loot, function(a, b) return a.w * a.h > b.w * b.h end)
+            KnoxSort(loot, function(a, b) return a.w * a.h > b.w * b.h end)
             local done = {}
             for _, e in ipairs(loot) do
                 local x, y, r = layout:findRandom(e)

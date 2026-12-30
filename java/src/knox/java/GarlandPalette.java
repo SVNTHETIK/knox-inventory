@@ -9,13 +9,11 @@ final class GarlandPalette {
     };
     static int program;
     static float[] colour;
-    static boolean animated;
 
     static boolean begin(int next) {
         boolean changed = next != program;
         program = next;
         colour = next >= 5 && next < 5 + SOLID.length ? SOLID[next-5] : null;
-        animated = false;
         return changed;
     }
 }

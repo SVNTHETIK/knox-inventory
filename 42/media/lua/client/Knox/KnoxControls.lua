@@ -48,7 +48,26 @@ C.ACTIONS = {
 }
 
 local byId = {}
-for _, a in ipairs(C.ACTIONS) do byId[a.id] = a end
+for _, a in ipairs(C.ACTIONS) do
+    byId[a.id] = a
+    a.setting = "bind." .. a.id
+end
+
+-- A held key and its twin on the other side of the keyboard (left Alt = right Alt).
+-- Use the same rule for assignments, too, so both actions can't fire at once.
+local TWIN = {}
+for _, pair in ipairs({{"KEY_LCONTROL", "KEY_RCONTROL"}, {"KEY_LSHIFT", "KEY_RSHIFT"}, {"KEY_LMENU", "KEY_RMENU"}}) do
+    local a, b = Keyboard[pair[1]], Keyboard[pair[2]]
+    if a and b then TWIN[a], TWIN[b] = b, a end
+end
+
+-- B42.23 indexes KeyboardState's 256 entries without checking the index.
+-- A broken binding in an older settings file must not reach it.
+local function keyCode(gesture)
+    if type(gesture) ~= "string" then return nil end
+    local code = tonumber(string.match(gesture, "^key:(%d+)$"))
+    if code and code > 0 and code < 256 then return code end
+end
 
 function C.action(id)
     return byId[id]
@@ -58,28 +77,34 @@ end
 function C.get(id)
     local a = byId[id]
     if not a then return "" end
-    local v = T.settings["bind." .. id]
+    local v = T.settings[a.setting]
     if v == nil then return a.default end
-    return v
+    return type(v) == "string" and v or ""
 end
 
 --- Bind an action; whatever else of its kind had the gesture loses it (one
 --- gesture, one action; a held item's turn on the right button leaves the
 --- tile's menu on it).
 function C.set(id, gesture)
+    local current = byId[id]
+    if not current then return end
     gesture = gesture or ""
-    local kind = byId[id] and byId[id].kind
+    local kind = current.kind
     if gesture ~= "" then
+        local twin = kind == "hold" and TWIN[keyCode(gesture)]
         for _, a in ipairs(C.ACTIONS) do
-            if a.id ~= id and a.kind == kind and C.get(a.id) == gesture then T.settings["bind." .. a.id] = "" end
+            if a.id ~= id and a.kind == kind then
+                local other = C.get(a.id)
+                if other == gesture or (twin and keyCode(other) == twin) then T.settings[a.setting] = "" end
+            end
         end
     end
-    T.settings["bind." .. id] = gesture
+    T.settings[current.setting] = gesture
     C.changed()
 end
 
 function C.reset()
-    for _, a in ipairs(C.ACTIONS) do T.settings["bind." .. a.id] = nil end
+    for _, a in ipairs(C.ACTIONS) do T.settings[a.setting] = nil end
     C.changed()
 end
 
@@ -144,16 +169,15 @@ function C.isKey(id, key)
     return g ~= "" and g == C.mods() .. "key:" .. tostring(key)
 end
 
--- A held key and its twin on the other side of the keyboard (left Alt = right Alt).
-local TWIN = {}
-for _, pair in ipairs({{"KEY_LCONTROL", "KEY_RCONTROL"}, {"KEY_LSHIFT", "KEY_RSHIFT"}, {"KEY_LMENU", "KEY_RMENU"}}) do
-    local a, b = Keyboard[pair[1]], Keyboard[pair[2]]
-    if a and b then TWIN[a], TWIN[b] = b, a end
-end
-
 --- Is the key of a "hold" action held down right now?
 function C.isHeld(id)
-    local key = tonumber(string.match(C.get(id), "^key:(%d+)$"))
+    local a = byId[id]
+    if not a then return false end
+    local gesture = C.get(id)
+    if a.heldGesture ~= gesture then
+        a.heldGesture, a.heldCode = gesture, keyCode(gesture)
+    end
+    local key = a.heldCode
     if not key then return false end
     return isKeyDown(key) or (TWIN[key] ~= nil and isKeyDown(TWIN[key]))
 end
@@ -197,7 +221,7 @@ function C.label(gesture)
     elseif base == "mmb" then
         name = getText("IGUI_Knox_MMB")
     else
-        local key = tonumber(string.match(base, "^key:(%d+)$"))
+        local key = keyCode(base)
         -- (Latin, whatever layout the game started with: knoxKeyName, the author 2026-11-08)
         name = key and (knoxKeyName and knoxKeyName(key) or getKeyName(key)) or base
     end

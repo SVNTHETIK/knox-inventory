@@ -49,7 +49,7 @@ local TURN_MS = 260
 local function turned(self)
     local s = self.knoxTurn
     if not s then return 1 end
-    local t = T.anim(math.min(1, (getTimestampMs() - s.t0) / TURN_MS), "anim.newgame")
+    local t = T.anim(S.progress(s.t0, TURN_MS), "anim.newgame")
     if t >= 1 then
         self.knoxTurn = nil
         return 1
@@ -101,9 +101,16 @@ local function drawRow(self)
         T.border(self, x, pad, boxW, boxH, sel and T.color.accent or T.color.border)
         x = x + boxW + pad
     end
-    local font = T.fontHeader
     local color = sel and T.color.bright or (hot and T.color.text or T.color.dim)
-    T.label(self, T.fit(T.upper(self.title), font, w - x - pad), {x, 0, 0, h}, color, {font = font})
+    local band = self.knoxModeBand
+    local maxW = w - x - pad
+    if not band or band[1] ~= x or band[4] ~= h or band.maxW ~= maxW
+            or band.font ~= T.fontHeader or band.title ~= self.title then
+        band = {x, 0, 0, h, font = T.fontHeader, maxW = maxW, title = self.title,
+            text = T.fit(T.upper(self.title), T.fontHeader, maxW)}
+        self.knoxModeBand = band
+    end
+    T.label(self, band.text, band, color, band)
 end
 
 --- Where everything stands (the cell's size, the fonts or the screen changed).
@@ -185,10 +192,6 @@ local function layout(self)
     self:updatePreview()
 end
 
-local function layoutKey(self)
-    return tostring(T.cell) .. "/" .. tostring(T.javaFonts) .. "/" .. self.width .. "x" .. self.height
-end
-
 local vanillaResolution = NewGameScreen.onResolutionChange
 function NewGameScreen:onResolutionChange(...)
     vanillaResolution(self, ...)
@@ -209,12 +212,11 @@ local vanillaPrerender = NewGameScreen.prerender
 function NewGameScreen:prerender()
     if not T.on("newgame") then return vanillaPrerender(self) end
     T.ensure()
-    local key = layoutKey(self)
-    if self.knoxKey ~= key then
-        self.knoxKey = key
+    if S.layoutChanged(self) then
         local ok, err = pcall(layout, self)
         if not ok then
             print("[Knox] new game screen: " .. tostring(err))
+            self.knox = nil
             return vanillaPrerender(self)
         end
     end
@@ -284,6 +286,12 @@ end
 
 -- Over the children (the video, the rows): the dark the video comes up out
 -- of, and the sand mark on its way to the chosen row.
+local targetBand, slideBand = {}, {}
+local function towards(turn, item, k)
+    targetBand[1], targetBand[2], targetBand[3], targetBand[4] = item.x, item.y, item.width, item.height
+    return S.between(turn.from, targetBand, k, slideBand)
+end
+
 local vanillaRender = NewGameScreen.render
 function NewGameScreen:render(...)
     if vanillaRender then vanillaRender(self, ...) end
@@ -300,7 +308,7 @@ function NewGameScreen:render(...)
         if done then
             s.from = nil
         else
-            local r = S.between(s.from, {item.x, item.y, item.width, item.height}, k)
+            local r = towards(s, item, k)
             S.chosenFrame(self, r[1], r[2], r[3], r[4])
         end
     end
@@ -320,7 +328,7 @@ local function previewSelection(el)
     local k = turned(el)
     local item, turn = el.selectedItem, el.knoxTurn
     if item and turn and turn.from then
-        local r = S.between(turn.from, {item.x, item.y, item.width, item.height}, k)
+        local r = towards(turn, item, k)
         el:setStencilRect(0, 0, el:getWidth(), el:getHeight())
         S.chosenFrame(el, r[1], r[2], r[3], r[4])
         el:clearStencilRect()

@@ -1,0 +1,28 @@
+[h1]Knox Inventory 1.0 BETA: a small fix[/h1]
+Open a packed bag, take what you need and close it again. Knox now keeps the parts of the grid that haven't changed and skips drawing items outside the window. I also fixed a memory leak that kept character models around after you closed the inventory.
+
+[b]Inventory and equipment[/b]
+[list]
+[*]You can scroll all the way to the bottom of bags that are taller than your screen.
+[*]If another player combines your locked and unlocked items into one stack, Shift-click now moves only the unlocked ones. Your locks stay personal.
+[*]Items used from a bag inside another bag return to the right spot. When you change clothes straight from a bag, the clothes you take off can use the space you just freed.
+[*]Moving an item by hand takes priority over a late reply from the server. Your item should stay where you put it when you log back in.
+[/list]
+
+[b]Vehicles and weapons[/b]
+[list]
+[*]Drivers and passengers now see the same layout on a shared seat. I fixed a case where two clients kept moving an item back and forth.
+[*]Fixed trunk weight after moving items between nested bags, and a bug that could make a weapon attachment disappear when you put the gun in the trunk.
+[*]When you drop something through an open car door while moving, Knox checks where the door is when the action finishes.
+[/list]
+
+[b]Multiplayer[/b]
+[list]
+[*]An old alarm clock window can no longer overwrite a newer time set by another player.
+[*]A delayed command can no longer turn a stove back on after you've switched it off.
+[*]Deleted radio presets stay gone when you reopen the radio or reconnect.
+[/list]
+
+[b]The Java part has changed. If ZombieBuddy asks about KnoxInventoryJava.jar, choose Yes or Allow and confirm.[/b]
+
+Join us on [url=https://discord.gg/HKpREqdDqD]Discord[/url].

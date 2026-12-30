@@ -247,12 +247,14 @@ function M:makePortrait(save, zombie)
     if not save.snap then return nil end
     local portrait = ISUI3DModel:new(0, 0, 64, 64)
     portrait:initialise()
+    if T.ownAvatar then T.ownAvatar(self, portrait) end
     portrait:instantiate()
     portrait:setVisible(false)
     portrait.animateWhilePaused = true
     self:addChild(portrait)
     local pj = portrait.javaObject
     if not knoxMenuDressUI(pj, save.rel, zombie == true) then
+        if T.releaseAvatars then T.releaseAvatars(self, portrait) end
         self:removeChild(portrait)
         return nil
     end
@@ -692,12 +694,7 @@ function M:dropKeep(p)
     local d = KM.drag
     KM.drag = nil
     if not d then return end
-    if d.ghost then
-        pcall(function() self.scene.javaObject:fromLua1("removeModel", d.ghost.id) end)
-        for i = #self.objects, 1, -1 do
-            if self.objects[i] == d.ghost then table.remove(self.objects, i) end
-        end
-    end
+    if d.ghost then self:removeKeepModel({obj = d.ghost}) end
     local list = KM.load()
     if p then
         local k = d.from or {type = d.type, name = d.name, hero = d.hero, save = d.save}
@@ -1193,6 +1190,8 @@ local SWAY_DEG = 1.4          -- the lean of an average fir in a gust, degrees
 function M:swayTrees(t)
     if not self.trees or (T.animOn and not T.animOn("anim.trees")) then return end
     local j = self.scene.javaObject
+    -- Same angles in one pass on the current jar (author, 30 Dec 2026).
+    if knoxTrees and knoxTrees(j, self.trees, t, SWAY_DEG) then return end
     -- the wind: a slow swell, and gusts every ten seconds or so
     local swell = 0.55 + 0.25 * math.sin(t * 0.13) + 0.2 * math.sin(t * 0.31 + 1.1)
     for _, o in ipairs(self.trees) do
@@ -1587,6 +1586,7 @@ function M:menuIdle()
     -- (walking about the bar the mouse is the head's)
     if self.walking then return false end
     local main = MainScreen.instance
+    if main and main.checkSavefileModal then return false end
     -- (the menu put away by H: only the cards over the scene can be in the way)
     if self.uiOff then return knoxMenuMouseFree(self.javaObject, nil) == true end
     if not main or main.inGame or not main.javaObject or not main.bottomPanel then return false end
@@ -2039,16 +2039,6 @@ function M:diagFrame()
     end
 end
 
-local function diagFrame()
-    local self = KnoxMenuScene.instance
-    if DIAG and self and self.diagShotName then
-        knoxMenuShot(self.diagShotName .. "_end.png")
-        self.diagShotName = nil
-    end
-end
-Events.OnPostUIDraw.Add(diagFrame)
-T.offInGame(Events.OnPostUIDraw, diagFrame)
-
 -- Frame -----------------------------------------------------------------------
 
 local FRAME_ERRORS = 60   -- frames failing one after another before the bar goes back to the camp
@@ -2085,9 +2075,9 @@ KnoxMenuScene.uiHidden = false
 
 local function keepsShown(self, el)
     if el == self.javaObject or (self.fader and el == self.fader.javaObject) then return true end
-    for _, ui in ipairs({KnoxRadioCard, KnoxBagCard, KnoxKeepDragLayer}) do
-        if ui and ui.instance and ui.instance.javaObject == el then return true end
-    end
+    if KnoxRadioCard and KnoxRadioCard.instance and KnoxRadioCard.instance.javaObject == el then return true end
+    if KnoxBagCard and KnoxBagCard.instance and KnoxBagCard.instance.javaObject == el then return true end
+    if KnoxKeepDragLayer and KnoxKeepDragLayer.instance and KnoxKeepDragLayer.instance.javaObject == el then return true end
     -- (the first run's window and its logo: the menu's items go away under them - 2026-11-17)
     if KnoxFirstRun and KnoxFirstRun.mine and KnoxFirstRun.mine(el) then return true end
     return false
@@ -2128,7 +2118,7 @@ function M:updateUiHide()
     if KnoxMenuKeep and KnoxMenuKeep.drag then return end
     if not KnoxMenuScene.uiHidden then
         local main = MainScreen.instance
-        if not main or main.inGame or not main.bottomPanel or not main:getIsVisible() or not main.bottomPanel:getIsVisible() then return end
+        if not main or main.inGame or main.checkSavefileModal or not main.bottomPanel or not main:getIsVisible() or not main.bottomPanel:getIsVisible() then return end
         if KnoxMenuNewsReader and KnoxMenuNewsReader.instance then return end
         if (KnoxSettings and KnoxSettings.instance) or (KnoxEditor and KnoxEditor.instance) then return end
     end
@@ -2157,7 +2147,7 @@ local function idleOpacity(self, dt)
     self.idleX, self.idleY = x, y
     if not still or self.mode ~= "idle" or self.switchK or self.uiAway or self.uiOff
         or KnoxMenuScene.uiHidden or self.ctxMenu or self.tuning or self.walking
-        or not main or main.inGame or not main.bottomPanel or not main:getIsVisible()
+        or not main or main.inGame or main.checkSavefileModal or not main.bottomPanel or not main:getIsVisible()
         or not main.bottomPanel:getIsVisible() or main.joyfocus or self.padActive
         or (KnoxFirstRun and KnoxFirstRun.busy and KnoxFirstRun.busy())
         or (KnoxMenuNewsReader and KnoxMenuNewsReader.instance)
@@ -2341,7 +2331,7 @@ function M:updateSwitch(dt)
     -- (the menu's own items up, nothing opened over them: not while a screen,
     -- a news post or a card is in front - the mouse can be anywhere)
     local main = MainScreen.instance
-    if not main or main.inGame then return end
+    if not main or main.inGame or main.checkSavefileModal then return end
     if not self.uiOff and (not main.bottomPanel or not main:getIsVisible() or not main.bottomPanel:getIsVisible()) then return end
     if KnoxMenuNewsReader and KnoxMenuNewsReader.instance then return end
     if KnoxMenuKeep and KnoxMenuKeep.drag then return end
@@ -2379,6 +2369,13 @@ end
 
 -- (a frame begins with neither of the two scenes drawn)
 local function swipeFrame()
+    if DIAG then
+        local self = KnoxMenuScene.instance
+        if self and self.diagShotName then
+            knoxMenuShot(self.diagShotName .. "_end.png")
+            self.diagShotName = nil
+        end
+    end
     local sw = KnoxMenuScene.swipe
     if sw then sw.drew = nil end
 end
@@ -3036,7 +3033,7 @@ function M:updateCard()
 
     -- sizes: the head (portrait, name, profession, place), the three figures, the foot
     local ps = math.floor(cell * 1.9)
-    local nameH, smallH, bigH = T.fontH(T.fontHeader), T.fontH(T.fontTile), T.fontH(T.fontHeader)
+    local smallH, bigH = T.fontH(T.fontTile), T.fontH(T.fontHeader)
     local headW = math.max(T.measure(T.fontHeader, d.name), T.measure(T.fontTile, d.profession or ""),
         T.measure(T.fontTile, d.place))
     local footW = math.max(T.measure(T.fontTile, d.state or ""), T.measure(T.fontTile, d.played or ""),
@@ -3335,11 +3332,22 @@ local function campTick()
     campTickEvent.Remove(campTick)
 end
 
+-- Entries live between visits, their models only in the camp that made them.
+-- Do not release a replacement already in the scene swiping in (author, 30 Dec 2026).
+local function releaseScene(scene)
+    if T.releaseAvatars then T.releaseAvatars(scene) end
+    if not scene.objects then return end
+    for _, o in ipairs(scene.objects) do
+        if o.keep and o.keep.obj == o then o.keep.obj, o.keep.skinned = nil, nil end
+    end
+end
+
 --- The scene that swiped out is done: off the screen. (Only its own: the menu's sounds, the
 --- look and the skin passed on when the other was built, KnoxMenuScene.swipeBuild.)
 function M:retire()
     if self.retired then return end
     self.retired = true
+    releaseScene(self)
     if self.walkOff then self:walkOff() end
     if self.fader then self.fader:removeFromUIManager() end
     if self.scene and self.scene.javaObject then knoxMenuCameraOff(self.scene.javaObject) end
@@ -3360,6 +3368,10 @@ function M:retire()
 end
 
 function KnoxMenuScene.destroy(intoGame)
+    -- If the bar fails mid-walk, carry the player's H choice into camp,
+    -- not the temporary hide needed by the camera (author, 30 Dec 2026).
+    local self = KnoxMenuScene.instance
+    if self and self.walking and self.walkOff then self:walkOff() end
     local sw = KnoxMenuScene.swipe
     if sw then
         KnoxMenuScene.swipe = nil
@@ -3388,12 +3400,16 @@ function KnoxMenuScene.destroy(intoGame)
             campTickEvent.Add(campTick)
         end
     end
-    local self = KnoxMenuScene.instance
+    -- One menu visit owns the card and the separate drag layer. A scene
+    -- rebuild also invalidates a held model's ID (author, 30 Dec 2026).
+    if KnoxMenuKeep then KnoxMenuKeep.drag = nil end
+    if intoGame == true and KnoxBagCard and KnoxBagCard.destroy then KnoxBagCard.destroy() end
     if intoGame == true then KnoxMenuScene.uiHidden = false end
     if knoxMenuWatermark and not KnoxMenuScene.uiHidden then knoxMenuWatermark(false) end
     if knoxMenuLookClear then knoxMenuLookClear() end   -- (the look hook idle again in the game)
     if not self then return end
     KnoxMenuScene.instance = nil
+    releaseScene(self)
     -- (the menu put away by H: to the scene built next, or back for the game)
     if self.uiOff then
         if intoGame == true then self:menuElements(true, true) else KnoxMenuScene.uiHidList = self.uiHid end
@@ -3689,6 +3705,7 @@ local function writeTick()
     if player and not player:isDead() then snapshotOf(player) end
 end
 local function writeIn(ms)
+    if not T.active or not knoxMenuSnapshot or isClient() then return end
     if not writeAt then Events.OnTick.Add(writeTick) end
     writeAt = math.max(writeAt or 0, getTimestampMs() + ms)
 end

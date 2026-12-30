@@ -168,7 +168,7 @@ function M.new(post)
     local now = rows[nowI] and rows[nowI].src
     local key = now and (now.date .. "|" .. now.version) or ""
     st.K = (T.settings["news.roadSeen"] == key) and 0.5 or 1
-    if T.settings["news.roadSeen"] ~= key then
+    if now and T.settings["news.roadSeen"] ~= key then
         T.settings["news.roadSeen"] = key
         T.saveSettings()
     end
@@ -186,10 +186,14 @@ end
 --- Sizes for the cell and the lane's width (worked out when they change).
 local function layout(st, laneW)
     local s = T.cell / 48
-    if st.s == s and st.laneW == laneW then return end
+    if st.s == s and st.laneW == laneW and st.ready then return end
+    local ratio = s / (st.s or s)
     st.s, st.laneW = s, laneW
     st.trackW = (X0 * 2 + STEP * math.max(0, st.n - 1)) * s
     st.maxS = math.max(0, st.trackW - laneW)
+    -- Keep the same point on the road across a scale change, within the new bounds.
+    st.sx, st.want = math.min(st.sx * ratio, st.maxS), math.min(st.want * ratio, st.maxS)
+    st.down, st.hover = nil, nil
     st.p0 = M.xOf(st, 1) - 60 * s
     st.pn = M.xOf(st, math.max(1, st.nowI))
     st.final = math.max(0, math.min(st.maxS, st.pn - laneW * 0.42))
@@ -197,11 +201,17 @@ local function layout(st, laneW)
     st.fontSm = T.javaFonts and T.makeFont("body", T.cell * 0.29) or T.fontText
     st.fontPl = T.fontTile
     st.fontDate = T.fontTile
-    st.fontArrow = T.javaFonts and T.makeFont("title", T.cell * 0.46) or T.fontHeader
     local textW = math.floor((CARD_W - 24) * s)
     for _, row in ipairs(st.rows) do
         row.lines = T.wrap(row.src.text, st.fontSm, textW)
+        if row.future then row.stage = "stage_" .. (string.match(row.src.version, "(%d+)%s*$") or "") end
+        -- A long translation can run past the frame. Include it when culling the card.
+        local widest = T.measure(st.fontTt, row.src.title)
+        for _, line in ipairs(row.lines) do widest = math.max(widest, T.measure(st.fontSm, line)) end
+        row.right = math.max(CARD_W * s, widest * 1.15 + 12 * s)
+        row.bottom = math.max(CARD_H, 151 + 20 * #row.lines) * s
     end
+    st.ready = true
 end
 
 function M.xOf(st, i)
@@ -259,7 +269,7 @@ end
 
 local plR, ttR, smR, dateR = {0, 0, 0, 0}, {0, 0, 0, 0}, {0, 0, 0, 0}, {0, 0, 0, 0}
 local plOpts, ttOpts, smOpts, dateOpts = {align = "centre"}, {}, {}, {align = "centre"}
-local arrowR, arrowOpts = {0, 0, 0, 0}, {}
+local arrowOpts = {}
 
 local function fontAt(style, base, k)
     if k < 1.005 or type(base) ~= "table" then return base end
@@ -310,7 +320,7 @@ local function drawCard(ui, st, row, x, y, w, h, k, a, hv, now, sec)
             local sand = T.color.accent
             for gx = pvX, pvX + pvW, g do ui:drawRect(gx, pvY, 1, pvH, 0.05 * a, sand.r, sand.g, sand.b) end
             for gy = pvY, pvY + pvH, g do ui:drawRect(pvX, gy, pvW, 1, 0.05 * a, sand.r, sand.g, sand.b) end
-            local num = tex("stage_" .. (string.match(row.src.version, "(%d+)%s*$") or ""))
+            local num = tex(row.stage)
             if num then
                 -- (baked at 112 px for the mockup's 56: Knox's atlases go to 44)
                 local nh = num:getHeight() * 56 / 112 * s * k
@@ -388,6 +398,11 @@ local function drawCard(ui, st, row, x, y, w, h, k, a, hv, now, sec)
     end
 end
 
+local function cardAt(row, x, y, K)
+    return not row.future and row.age and row.age >= 190 * K
+       and x >= row.x and x < row.x + row.w and y >= row.y and y < row.y + row.h
+end
+
 --- The lane at lx, ly of `ui`, lw wide (M.LANE_H * scale high), clipped to `view` {x, y, w, h}.
 function M.draw(ui, st, lx, ly, lw, view)
     layout(st, lw)
@@ -399,10 +414,10 @@ function M.draw(ui, st, lx, ly, lw, view)
     if not st.tEnd then st.tEnd = WAIT * K + (st.pn - st.p0) / (SPEED * s / K) end
     local laneH = M.LANE_H * s
     st.rect = st.rect or {0, 0, 0, 0}
-    st.rect[1], st.rect[2], st.rect[3], st.rect[4] = lx, ly, lw, laneH
     -- the lane inside the view
     local y1, y2 = math.max(ly, view[2]), math.min(ly + laneH, view[2] + view[4])
-    if y2 <= y1 then return end
+    st.rect[1], st.rect[2], st.rect[3], st.rect[4] = lx, y1, lw, math.max(0, y2 - y1)
+    if y2 <= y1 then st.down, st.hover = nil, nil return end
     clipR[1], clipR[2], clipR[3], clipR[4] = lx, y1, lw, y2 - y1
     -- the head and the view move in one step (the author saw the head double with two clocks)
     local running = not st.fin and e < st.tEnd
@@ -416,14 +431,14 @@ function M.draw(ui, st, lx, ly, lw, view)
     end
     -- the drag, followed here (the reader takes no mouse moves of its own)
     local mxu, myu = ui:getMouseX(), ui:getMouseY()
-    if st.down then
+    local d, release = st.down
+    if d then
+        d.moved = math.max(d.moved, math.abs(mxu - d.x), math.abs(myu - d.y))
         if not isMouseButtonDown(0) then
-            local d = st.down
             st.down = nil
-            if d.moved < 6 * s and d.row and st.hover == d.row and st.onOpen then st.onOpen(st.rows[d.row]) end
+            if d.moved < 6 * s then release = d.row end
         else
-            st.down.moved = math.max(st.down.moved, math.abs(mxu - st.down.x))
-            st.want = math.max(0, math.min(st.maxS, st.down.sx - (mxu - st.down.x)))
+            st.want = math.max(0, math.min(st.maxS, d.sx - (mxu - d.x)))
         end
     end
     local dt = math.min(100, now - (st.ms or now))
@@ -511,12 +526,11 @@ function M.draw(ui, st, lx, ly, lw, view)
         local cx = ox + M.xOf(st, i)
         local top = ly + TRACK_TOP * s + (row.up and (LINE - STEM - CARD_H) or (LINE + 2 + STEM)) * s
         row.x, row.y, row.w, row.h = cx - CARD_W * s / 2, top, CARD_W * s, CARD_H * s
-        if over and not row.future and row.age and row.age >= 190 * K and mxu >= row.x and mxu < row.x + row.w
-                and myu >= row.y and myu < row.y + row.h then
-            hover = i
-        end
+        if over and cardAt(row, mxu, myu, K) then hover = i end
     end
     st.hover = hover
+    -- Input can arrive between frames. Compare both ends of a click in their own frame.
+    if release and release == hover and st.onOpen then st.onOpen(st.rows[release]) end
     -- (the cards still settling back over the others, the one under the mouse over them all:
     -- one "raised" card was kept, so the card the mouse had just left was not drawn at all
     -- while it settled - "the previews vanish", the author 2026-10-25)
@@ -574,6 +588,11 @@ function M.drawRow(ui, st, row, hv, now, sec)
     local age = (row.age or -1) - 190 * st.K
     if age < 0 then return end
     local s = st.s
+    -- 2026-12-30 audit: skip the two clips, labels and dashed edges outside the lane.
+    -- Keep room for the spring, lift and shadow. The hover animation still runs for all.
+    local pad = 48 * s
+    if row.x > clipR[1] + clipR[3] + pad or row.x + row.right < clipR[1] - pad
+       or row.y > clipR[2] + clipR[4] + pad or row.y + row.bottom < clipR[2] - pad then return end
     -- coming out: from a little off the line, a little small (opacity .35 s, its move .4 s)
     local oa = easeOut(math.min(1, age / 350))
     local mk = bez(0.2, 0.9, 0.3, 1.15, math.min(1, age / 400))
@@ -595,6 +614,7 @@ end
 --- starts (a press that has not moved 6 px when let go is a click on its card).
 function M.onMouseDown(st, x, y)
     if not st.rect or not T.inRect(x, y, st.rect) then return false end
+    st.down = nil
     M.finish(st)
     if st.arrowL and T.inRect(x, y, st.arrowL) then
         st.want = math.max(0, st.want - STEP * 2 * st.s)
@@ -606,7 +626,11 @@ function M.onMouseDown(st, x, y)
         getSoundManager():playUISound("UIActivateButton")
         return true
     end
-    st.down = {x = x, sx = st.want, moved = 0, row = st.hover}
+    local hit
+    for i, row in ipairs(st.rows) do
+        if cardAt(row, x, y, st.K) then hit = i break end
+    end
+    st.down = {x = x, y = y, sx = st.want, moved = 0, row = hit}
     return true
 end
 

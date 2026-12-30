@@ -6,10 +6,17 @@ require "Knox/KnoxTheme"
 
 KnoxTooltip = KnoxTooltip or {}
 local K = KnoxTooltip
+if K.reset then K.reset() end    -- drop the old UI element on a DEV reload
 
 K.wanted = nil
 K.tip = nil
 K.playerNum = 0
+local measurer
+local headers, headersFor, headersSample, headersMs, headerFont, headerSub
+
+local function releaseHeaders()
+    headers, headersFor, headersSample = nil, nil, nil
+end
 
 --- `quiet`: the item is under the mouse (the slots show where it would go), but
 --- its tooltip is not shown - it has a panel of its own beside it (a magazine,
@@ -19,6 +26,7 @@ function K.want(item, playerNum, quiet, stack)
     K.quiet = quiet == true
     K.stack = stack == true   -- a stack of unlike things: the key's hint says it opens the stack's list
     K.playerNum = playerNum or 0
+    if KnoxSlotPicker and KnoxSlotPicker.wake then KnoxSlotPicker.wake() end
 end
 
 --- Out of the way: no size, at the mouse. A tooltip shown again kept its old
@@ -33,11 +41,16 @@ local function shrink(tip)
 end
 
 function K.hide()
-    if K.tip and K.tip.knoxShown then
-        K.tip.knoxShown = false
-        K.tip:setVisible(false)
-        K.tip:removeFromUIManager()
-        shrink(K.tip)
+    local tip = K.tip
+    if tip and tip.knoxShown then
+        tip.knoxShown = false
+        tip:setVisible(false)
+        tip:removeFromUIManager()
+        shrink(tip)
+        if headersFor == tip.item then releaseHeaders() end
+        tip.item, tip.knoxQuickFor, tip.knoxStatsItem, tip.knoxStatsRows = nil, nil, nil, nil
+        tip.knoxStack, tip.knoxHeadH, tip.knoxDesc, tip.knoxCuRow = nil, nil, nil, nil
+        tip:setCharacter(nil)
     end
 end
 
@@ -94,9 +107,11 @@ function K.apply()
     if not tip then
         tip = ISToolTipInv:new(item)
         tip:initialise()
-        tip:setCharacter(getSpecificPlayer(K.playerNum))
         K.tip = tip
     end
+    local player = getSpecificPlayer(K.playerNum)
+    if tip.tooltip:getCharacter() ~= player then tip:setCharacter(player) end
+    tip.knoxStack = K.stack
     -- (a new element counts as visible before it is on screen: whether it was
     -- put there is kept here - the first item hovered after opening the
     -- screen showed no tooltip)
@@ -121,7 +136,10 @@ function K.reset()
     K.hide()
     K.tip = nil
     K.wanted = nil
-    K.quiet = false
+    K.lastHover, K.fold = nil, nil
+    K.quiet, K.stack, K.playerNum = false, false, 0
+    measurer = nil
+    releaseHeaders()
 end
 
 -- Look of every item tooltip ---------------------------------------------------
@@ -184,14 +202,30 @@ local function worldless(item, sample)
         ((sample or not getPlayer()) and (instanceof(item, "HandWeapon") or instanceof(item, "Food")))
 end
 
-local function doTooltip(tip, noTitle, wrapWidth, fade)
+local function gameTooltip(tip, styled, noTitle, wrapWidth, fade)
+    if styled and noTitle then
+        knoxTooltipHideTitle(true)
+        -- A bag not looked into: show only the contents already known to
+        -- this character (author, 2026-10-18; the Java part, v47).
+        local inv = instanceof(tip.item, "InventoryContainer") and tip.item:getInventory()
+        if inv and knoxTooltipKnownOnly and KnoxSearch and KnoxSearch.needs(inv) then knoxTooltipKnownOnly(true) end
+        -- the description gets its own block under the stats (drawn here)
+        local desc = originalDescription(tip.item)
+        if desc then knoxTooltipDropLine(desc) end
+    end
+    if styled and wrapWidth then knoxTooltipWrapWidth(wrapWidth) end
+    if styled and fade and fade < 1 and knoxTooltipFade then knoxTooltipFade(fade) end
+    tip.item:DoTooltip(tip.tooltip)
+end
+
+local function doTooltip(tip, noTitle, wrapWidth, fade, size)
     if not tip.item then return false end
     -- Author, 2026-12-26: B42 Clothing.DoTooltip calls equals on a missing
     -- body location (Spongie tweed jacket). Even pcall logs it every frame.
     tip.knoxMissingLocation = instanceof(tip.item, "Clothing") and tip.item:getBodyLocation() == nil
     if tip.knoxMissingLocation or worldless(tip.item, tip.knoxModuleSample) then
         -- the header only from the game: its lines come from worldRows
-        local styled = T.javaFonts and isItem(tip.item) and knoxTooltipBegin("body", "title", fontSize(), itemName(tip))
+        local styled = T.javaFonts and isItem(tip.item) and knoxTooltipBegin("body", "title", size, itemName(tip))
         if styled then
             if noTitle then knoxTooltipHideTitle(true) end
             tip.knoxLine = knoxTooltipLine()
@@ -204,22 +238,10 @@ local function doTooltip(tip, noTitle, wrapWidth, fade)
     end
     local styled = false
     if T.javaFonts and isItem(tip.item) then
-        styled = knoxTooltipBegin("body", "title", fontSize(), itemName(tip))
-        if styled and noTitle then
-            knoxTooltipHideTitle(true)
-            -- a bag not looked into: its tooltip's icons show only what the
-            -- character knows is in it (hovering it gave its contents away - the
-            -- author, 2026-10-18; the Java part, v47)
-            local inv = instanceof(tip.item, "InventoryContainer") and tip.item:getInventory()
-            if inv and knoxTooltipKnownOnly and KnoxSearch and KnoxSearch.needs(inv) then knoxTooltipKnownOnly(true) end
-            -- the description gets its own block under the stats (drawn here)
-            local desc = originalDescription(tip.item)
-            if desc then knoxTooltipDropLine(desc) end
-        end
-        if styled and wrapWidth then knoxTooltipWrapWidth(wrapWidth) end
-        if styled and fade and fade < 1 and knoxTooltipFade then knoxTooltipFade(fade) end
+        styled = knoxTooltipBegin("body", "title", size, itemName(tip))
     end
-    local ok, err = pcall(function() tip.item:DoTooltip(tip.tooltip) end)
+    -- Always leave the Java style after a modded item's getter fails too.
+    local ok, err = pcall(gameTooltip, tip, styled, noTitle, wrapWidth, fade)
     if styled then
         tip.knoxLine = knoxTooltipLine()
         tip.knoxPadY = knoxTooltipPadY()
@@ -237,6 +259,11 @@ end
 local TIMES, DOT = string.char(215), string.char(183)   -- × and ·
 
 local function round2(v) return math.floor(v * 100 + 0.5) / 100 end
+
+local INNER, ICON_GAP = 8, 10
+local function headerInset()
+    return INNER * 2 + T.fontH(T.fontHeader) + T.fontH(T.fontText) + ICON_GAP
+end
 
 --- Header: icon, name, "category · size · weight"; the name wrapped at
 --- `nameW` px (nil: one line).
@@ -258,7 +285,7 @@ local function headerFor(item, name, nameW, sample)
     h.sub = table.concat(parts, "  " .. DOT .. "  ")
     h.nameH, h.subH = T.fontH(h.nameF), T.fontH(h.subF)
     h.icon = h.nameH + h.subH
-    h.inner = 8
+    h.inner = INNER
     -- a long name (books, tapes) goes on several lines, at words
     local maxW = nameW or 100000
     h.lines = {}
@@ -275,7 +302,7 @@ local function headerFor(item, name, nameW, sample)
     if line ~= "" then table.insert(h.lines, line) end
     local nameW = 0
     for _, l in ipairs(h.lines) do nameW = math.max(nameW, T.measure(h.nameF, l)) end
-    h.w = h.inner * 2 + h.icon + 10 + math.max(nameW, T.measure(h.subF, h.sub))
+    h.w = h.inner * 2 + h.icon + ICON_GAP + math.max(nameW, T.measure(h.subF, h.sub))
     h.h = math.max(h.icon, #h.lines * h.nameH + h.subH) + h.inner * 2
     -- food: frozen, cooking, done, burning; hot or cold - the plate takes that color, as its
     -- tile does (the author 2026-11-14: the frost was missing here)
@@ -283,6 +310,7 @@ local function headerFor(item, name, nameW, sample)
     -- empty or broken: the cell's grey, as its tile is (the author 2026-11-14)
     local lv = T.itemLevel(item)
     if lv and lv <= 0 and lv ~= T.LEVEL_UNKNOWN then h.color = T.color.cell end
+    h.edge = lighten(h.color, 0.3)
     h.item = item
     return h
 end
@@ -291,14 +319,15 @@ end
 -- and to measure it - and holds some thirty calls into the game: kept a moment for
 -- the same thing, name and width; its weight or stack text follows within that)
 local HEADER_MS = 300
-local headers, headersFor, headersMs, headersSample = {}, nil, 0, nil
 
 local function headerOf(tip, nameW)
     local item, name = tip.item, itemName(tip)
     local now = getTimestampMs()
     local sample = tip.knoxModuleSample
-    if headersFor ~= item or headersSample ~= sample or now - headersMs > HEADER_MS or headers.font ~= T.fontHeader or headers.sub ~= T.fontText then
-        headers = {font = T.fontHeader, sub = T.fontText}
+    -- Names are player-editable. A name such as "font" must never index
+    -- the font object itself (audit, 2026-12-30).
+    if headersFor ~= item or headersSample ~= sample or now - headersMs > HEADER_MS or headerFont ~= T.fontHeader or headerSub ~= T.fontText then
+        headers, headerFont, headerSub = {}, T.fontHeader, T.fontText
         headersFor, headersMs, headersSample = item, now, sample
     end
     local byName = headers[name]
@@ -328,13 +357,13 @@ local function drawHeader(ui, hd, bx, by, bw, alpha, reserve)
     local color = reserve > 0 and KnoxCrossed.color or hd.color
     alpha = alpha or 1
     local bh = hd.h
-    local edge = lighten(color, 0.3)
+    local edge = reserve == 0 and hd.edge or lighten(color, 0.3)
     T.glowRect(ui, bx, by, bw, bh, color, alpha, FRAME)   -- (the category's glow, as its tile - 2026-11-14)
     if hd.item then T.cookBar(ui, bx, by, bw, bh, hd.item, 0.8 * alpha) end
     T.tileFrame(ui, bx, by, bw, bh, edge, alpha, FRAME)
     local ix, iy = bx + hd.inner, by + hd.inner
     ISInventoryItem.renderItemIcon(ui, hd.item, ix, iy, alpha, hd.icon, hd.icon)
-    local tx = ix + hd.icon + 10
+    local tx = ix + hd.icon + ICON_GAP
     local ty = iy
     for _, l in ipairs(hd.lines) do
         T.text(ui, l, tx, ty, T.color.bright, hd.nameF, alpha)
@@ -354,8 +383,7 @@ end
 --- The header of `item` for a frame `bw` px wide: the name wrapped to fill it,
 --- 3 lines at most (the last one cut).
 function K.header(item, name, bw)
-    local probe = headerFor(item, name, nil)
-    local fixed = probe.inner * 2 + probe.icon + 10
+    local fixed = headerInset()
     local hd = headerFor(item, name, math.max(40, bw - fixed))
     if #hd.lines > 3 then
         local rest = table.concat(hd.lines, " ", 3)
@@ -371,8 +399,9 @@ end
 
 --- The plate's width with nothing wide in it, and the space around its parts.
 function K.baseWidth()
-    local m = math.max(8, math.floor(fontSize() * 0.9 + 0.5))
-    return math.floor(fontSize() * 15) + m * 2
+    local size = fontSize()
+    local m = math.max(8, math.floor(size * 0.9 + 0.5))
+    return math.floor(size * 15) + m * 2
 end
 
 local function hint(key, label)
@@ -382,12 +411,12 @@ local function hint(key, label)
             previewKey = upper, previewW = T.keyW(upper) + labelW}
 end
 
-local hintCache, hintStamp
+local hintCache, hintStamp, hintFont, hintTile
 local function hints()
     -- (the two gestures a tile answers to, as they are bound now: see KnoxControls)
     local stamp = KnoxControls and KnoxControls.stamp or 0
-    if not hintCache or hintStamp ~= stamp then
-        hintCache, hintStamp = {}, stamp
+    if not hintCache or hintStamp ~= stamp or hintFont ~= T.fontText or hintTile ~= T.fontTile then
+        hintCache, hintStamp, hintFont, hintTile = {}, stamp, T.fontText, T.fontTile
         if KnoxControls then
             for _, id in ipairs({"menu", "open"}) do
                 local g = KnoxControls.get(id)
@@ -410,11 +439,11 @@ local HINT_ROW_GAP = 6
 -- tooltip is no wider for it: Knox's item menu takes its width).
 -- (the same key opens a stack's list of what is in it - the author 2026-11-13: "для всех
 -- выпадающих списков стопок сделаем его появление на SHIFT"; its own words then)
-local quickCache, stackCache, quickStamp
+local quickCache, stackCache, quickStamp, quickFont, quickTile
 local function quickHint(stack)
     local stamp = KnoxControls and KnoxControls.stamp or 0
-    if quickStamp ~= stamp then
-        quickStamp, quickCache, stackCache = stamp, false, false
+    if quickStamp ~= stamp or quickFont ~= T.fontText or quickTile ~= T.fontTile then
+        quickStamp, quickCache, stackCache, quickFont, quickTile = stamp, false, false, T.fontText, T.fontTile
         local g = KnoxControls and KnoxControls.get("quickItems") or ""
         if g ~= "" then
             local key = KnoxControls.label(g)
@@ -440,18 +469,69 @@ end
 local GAP = 8   -- the same space between the parts: header, lines, line over the hints, hints, bottom
 K.GAP = GAP
 
--- (the notes and the description are wrapped every frame the tooltip is up: kept
--- by text and width; only read, never changed)
-local wrapped, wrappedN = {}, 0
-local function wrapText(text, font, width)
-    local key = (type(font) == "table" and font.key or tostring(font)) .. "|" .. width .. "|" .. text
-    local lines = wrapped[key]
-    if lines then return lines end
-    lines = T.wrap(text, font, width)
-    wrappedN = wrappedN + 1
-    if wrappedN > 200 then wrapped, wrappedN = {}, 1 end
-    wrapped[key] = lines
-    return lines
+-- The space taken by the frame and icon is fixed. No second, unwrapped
+-- header is needed just to subtract its name again (audit, 2026-12-30).
+local function headerAt(tip, plateW, reserve, size)
+    local h = headerOf(tip, plateW - GAP * 2 - headerInset() - reserve)
+    if #h.lines > 3 then h = headerOf(tip, math.floor(size * 17)) end
+    return h
+end
+
+-- Keep one complete block with its tooltip. A new hint (e.g. the liquid
+-- changed), note, font or width invalidates it immediately. Audit, 2026-12-30.
+local function descriptionOf(tip, sample, width, fh)
+    local notes = knoxTooltipNotes() or ""
+    local text, hint = T.itemDescription(tip.item)
+    local two = sample and instanceof(tip.item, "HandWeapon") and tip.item:isTwoHandWeapon()
+        and getText("Tooltip_item_TwoHandWeapon")
+    if not text and not two and notes == "" then
+        tip.knoxDesc = nil
+        return nil
+    end
+    local d = tip.knoxDesc
+    if d and d.notes == notes and d.text == text and d.hint == hint and d.two == two
+            and d.font == T.fontText and d.fh == fh and d.width == width and d.color == T.color.text then
+        return d
+    end
+    d = {notes = notes, text = text, hint = hint, two = two, font = T.fontText, fh = fh,
+         width = width, color = T.color.text}
+    local bullet = math.max(10, math.floor(fh * 0.6))
+    local function addLines(s, color)
+        for i, line in ipairs(T.wrap(s, T.fontText, width - bullet)) do
+            d[#d + 1] = {text = line, color = color, indent = bullet, marker = i == 1}
+        end
+    end
+    if two then addLines(two, T.color.text) end
+    for note in string.gmatch(notes, "[^\n]+") do
+        local r, g, b, line = string.match(note, "^([^;]+);([^;]+);([^;]+);(.*)$")
+        if line then
+            r, g, b = tonumber(r), tonumber(g), tonumber(b)
+            -- the game's plain label color reads as our text color
+            local color = T.color.text
+            if r and g and b and (math.abs(r - 0.725) >= 0.03 or math.abs(b - 0.659) >= 0.03) then
+                color = {r = r, g = g, b = b}
+            end
+            if #d > 0 then d[#d + 1] = {gap = true} end
+            addLines(line, color)
+        end
+    end
+    if text then
+        if #d > 0 then d[#d + 1] = {sep = true} end
+        addLines(text, T.color.text)
+        if hint then
+            d[#d + 1] = {gap = true}
+            addLines(hint, T.color.text)
+        end
+    end
+    if #d == 0 then return nil end
+    local lineH, h = fh + 3, -3   -- no line spacing under the last line
+    for _, l in ipairs(d) do
+        if l.gap then h = h + math.floor(lineH / 2)
+        elseif l.sep then h = h + GAP - 3 + 1 + GAP
+        else h = h + lineH end
+    end
+    d.h, tip.knoxDesc = h, d
+    return d
 end
 
 local function footerSize(preview)
@@ -464,7 +544,6 @@ end
 --- showing it: Knox's item menu takes this width, so its header is the tooltip's
 --- however the menu was opened (with the tooltip up or not - they differed, the
 --- author 2026-10-18). nil without Knox's header.
-local measurer
 function K.widthFor(item, playerNum)
     if not withHeader(item) then return nil end
     if not measurer then
@@ -475,21 +554,21 @@ function K.widthFor(item, playerNum)
     self:setItem(item)
     self:setCharacter(getSpecificPlayer(playerNum or 0))
     -- (the same steps as the tooltip's render: see ISToolTipInv:render below)
-    local m = math.max(8, math.floor(fontSize() * 0.9 + 0.5))
+    local size = fontSize()
+    local m = math.max(8, math.floor(size * 0.9 + 0.5))
     local footW = footerSize()
-    local baseW = math.max(footW + m * 2, math.floor(fontSize() * 15) + m * 2)
-    local probe = headerOf(self, nil)
-    local fixed = probe.w - math.max(T.measure(probe.nameF, probe.name), T.measure(probe.subF, probe.sub))
+    local baseW = math.max(footW + m * 2, math.floor(size * 15) + m * 2)
     local reserve = crossReserve(item)
-    local hd = headerOf(self, baseW - GAP * 2 - fixed - reserve)
-    if #hd.lines > 3 then hd = headerOf(self, math.floor(fontSize() * 17)) end
+    local hd = headerAt(self, baseW, reserve, size)
     baseW = math.max(baseW, hd.w + GAP * 2 + reserve)
     self.tooltip:setX(0)
     self.tooltip:setY(0)
     self.tooltip:setWidth(50)
     self.tooltip:setMeasureOnly(true)
-    local styled = doTooltip(self, true, baseW - m * 2)
+    local styled = doTooltip(self, true, baseW - m * 2, nil, size)
     self.tooltip:setMeasureOnly(false)
+    self.item = nil
+    self:setCharacter(nil)
     if not styled then return nil end
     return math.max(self.tooltip:getWidth(), baseW)
 end
@@ -505,7 +584,7 @@ local METER_TRACK = {r = 0x26 / 255, g = 0x2a / 255, b = 0x2a / 255}
 local METER_BAD = {r = 0xd9 / 255, g = 0x8a / 255, b = 0x7c / 255}
 
 --- Casualties Undead: a bandage or a rag is a roll, its tooltip shows what is left.
-local function cuRows(item, rows)
+local function cuRows(item, rows, owner)
     local CU = CasualtiesUndead
     local D = CU and CU.Dressing
     if not (D and D.isDressing and D.remaining) then return end
@@ -514,11 +593,19 @@ local function cuRows(item, rows)
     local ok2, left = pcall(D.remaining, item)
     if not ok2 or type(left) ~= "number" then return end
     table.insert(rows, {label = getText("Tooltip_CU_DressingLeft"), frac = left})
-    -- its own row under the tooltip: off while Knox draws the tooltips
+    -- CU calls draw right after ISToolTipInv.render. Skip only a row
+    -- already drawn here, preserving other tooltips (audit, 2026-12-30).
     local tip = CU.DressingTooltip
-    if tip and tip.draw and not tip.knoxOff then
-        tip.knoxOff = true
-        tip.draw = function() end
+    if tip and tip.draw then
+        if tip.draw ~= tip.knoxDraw then
+            local draw = tip.draw
+            tip.knoxDraw = function(ui, ...)
+                if ui.knoxCuRow then ui.knoxCuRow = nil return end
+                return draw(ui, ...)
+            end
+            tip.draw = tip.knoxDraw
+        end
+        owner.knoxCuRow = true
     end
 end
 
@@ -552,16 +639,21 @@ local function worldRows(item, rows, sample)
             end
         end
     elseif instanceof(item, "Food") then
-        local function add(key, v)
-            local n = math.floor(v * 100 + (v < 0 and -0.5 or 0.5))
-            if n ~= 0 then table.insert(rows, {label = getText(key), value = (n > 0 and "+" or "") .. n}) end
+        -- B42 stores boredom and unhappiness in points already. Convert
+        -- the magnitude before applying the sign, or -15 becomes -16.
+        local function add(key, v, scale, truncate)
+            local points = math.abs(v) * scale
+            local n = math.floor(truncate and round2(points) or points + 0.5)
+            if n ~= 0 then table.insert(rows, {label = getText(key), value = (v > 0 and "+" or "-") .. n}) end
         end
-        add("Tooltip_food_Hunger", item:getHungerChange())
-        add("Tooltip_food_Thirst", item:getThirstChange())
-        add("Tooltip_food_Endurance", item:getEnduranceChange())
-        add("Tooltip_food_Stress", item:getStressChange())
-        add("Tooltip_food_Boredom", item:getBoredomChange())
-        add("Tooltip_food_Unhappiness", item:getUnhappyChange())
+        if not (ItemTag and ItemTag.HIDE_HUNGER_CHANGE and item:hasTag(ItemTag.HIDE_HUNGER_CHANGE)) then
+            add("Tooltip_food_Hunger", item:getHungerChange(), 100, true)
+        end
+        add("Tooltip_food_Thirst", item:getThirstChange(), 100)
+        add("Tooltip_food_Endurance", item:getEnduranceChange(), 100, true)
+        add("Tooltip_food_Stress", item:getStressChange(), 100)
+        add("Tooltip_food_Boredom", item:getBoredomChange(), 1)
+        add("Tooltip_food_Unhappiness", item:getUnhappyChange(), 1)
         if sample and item:isPackaged() then
             table.insert(rows, {label = getText("Tooltip_food_Nutrition"), heading = true})
             local function nutrition(key, value)
@@ -602,11 +694,12 @@ local function clothingRows(tip)
     return rows
 end
 
-local function extraRows(item, sample)
+local function extraRows(item, sample, owner)
+    if not CasualtiesUndead and not worldless(item, sample) then return nil end
     local rows = {}
     if isItem(item) then
         worldRows(item, rows, sample)
-        cuRows(item, rows)
+        cuRows(item, rows, owner)
     end
     return rows
 end
@@ -668,6 +761,7 @@ local function bodyPadding(tip)
 end
 
 local function renderTip(self, fold)
+    self.knoxCuRow = nil
     -- like the game's: no item tooltip while a context menu is up (but while it folds into the menu)
     local preview = self.knoxPreview
     if not preview and not fold and ISContextMenu.instance and ISContextMenu.instance.visibleCheck then return end
@@ -691,22 +785,16 @@ local function renderTip(self, fold)
     -- width (more lines rather than a wider tooltip, up to 3); the game's lines
     -- and the description are wrapped to fill it too
     local header = withHeader(self.item)
-    local m = math.max(8, math.floor(fontSize() * 0.9 + 0.5))   -- the game part's side padding
+    local size = fontSize()
+    local m = math.max(8, math.floor(size * 0.9 + 0.5))   -- the game part's side padding
     local footW, footH = footerSize(preview)
-    local baseW = math.max(footW + m * 2, math.floor(fontSize() * 15) + m * 2)
+    local baseW = math.max(footW + m * 2, math.floor(size * 15) + m * 2)
     -- the header at a plate width: the name wrapped to fill its frame (more
     -- lines rather than a wider tooltip, but no more than 3)
     local reserve = header and crossReserve(self.item) or 0
-    local function headerAt(plateW)
-        local probe = headerOf(self, nil)
-        local fixed = probe.w - math.max(T.measure(probe.nameF, probe.name), T.measure(probe.subF, probe.sub))
-        local h = headerOf(self, plateW - GAP * 2 - fixed - reserve)
-        if #h.lines > 3 then h = headerOf(self, math.floor(fontSize() * 17)) end
-        return h
-    end
     local hd
     if header then
-        hd = headerAt(baseW)
+        hd = headerAt(self, baseW, reserve, size)
         baseW = math.max(baseW, hd.w + GAP * 2 + reserve)
     end
     local wrapW = hd and (baseW - m * 2) or nil
@@ -714,7 +802,7 @@ local function renderTip(self, fold)
     self.tooltip:setY(0)
     self.tooltip:setWidth(50)
     self.tooltip:setMeasureOnly(true)
-    local styled = doTooltip(self, header, wrapW)
+    local styled = doTooltip(self, header, wrapW, nil, size)
     self.tooltip:setMeasureOnly(false)
     header = header and styled
     local tw, th = self.tooltip:getWidth(), self.tooltip:getHeight()
@@ -722,7 +810,8 @@ local function renderTip(self, fold)
     -- plate size: header + the game's lines without their name line and its
     -- bottom padding + footer, the same GAP between all parts
     local W, H, cut, bodyH, desc, descH = tw, th, 0, 0, nil, 0
-    local descLineH = T.fontH(T.fontText) + 3
+    local fh = T.fontH(T.fontText)
+    local descLineH = fh + 3
     local rows, rowsH, bodyX = nil, 0, 0
     local quick, quickRow = nil, false
     if header then
@@ -730,15 +819,15 @@ local function renderTip(self, fold)
         cut = topPad + self.knoxLine + 5
         -- the game's last line ends with its line spacing below the text; cut
         -- it too, so the space under the last line is GAP like everywhere else
-        local leading = self.knoxLine - knoxFontHeight("body", fontSize())
+        local leading = self.knoxLine - knoxFontHeight("body", size)
         bodyH = math.max(0, th - cut - bottomPad - math.max(0, leading))
         if bodyH < self.knoxLine / 2 then bodyH = 0 end         -- nothing left but the name
         W = math.max(tw, baseW)
         if sidePad then bodyX = math.min(W - tw, math.max(0, m - sidePad)) end
         -- a stats line wider than planned widened the plate: refill the header at that width
-        if W > baseW then hd = headerAt(W) end
+        if W > baseW then hd = headerAt(self, W, reserve, size) end
         -- the quick items' key: after the hints, or under them
-        if K.stack and K.wanted == self.item then quick = quickHint(true)
+        if self.knoxStack then quick = quickHint(true)
         else quick = hasQuick(self) and quickHint(false) or nil end
         if quick and footW + HINT_GAP + (preview and quick.previewW or quick.w) > W - m * 2 then
             quickRow = true
@@ -746,9 +835,9 @@ local function renderTip(self, fold)
         end
         -- meter rows of other mods, right under the game's lines
         local sample = self.knoxModuleSample
-        rows = self.knoxMissingLocation and clothingRows(self) or extraRows(self.item, sample)
-        if #rows > 0 then
-            local leading = descLineH - T.fontH(T.fontText)
+        rows = self.knoxMissingLocation and clothingRows(self) or extraRows(self.item, sample, self)
+        if rows and #rows > 0 then
+            local leading = descLineH - fh
             rowsH = #rows * descLineH - leading
             if bodyH > 0 then rowsH = rowsH + leading end
         else
@@ -757,52 +846,10 @@ local function renderTip(self, fold)
         -- prose block: the game's notes ("less effective one-handed"...), each
         -- with a sand marker; then, under a thin line of its own, the description
         -- (a marker on its first line too)
-        desc = {}
-        local leading = descLineH - T.fontH(T.fontText)
-        local bullet = math.max(10, math.floor(T.fontH(T.fontText) * 0.6))   -- marker column
-        local notesN = 0
-        local function addLines(text, color, indent, marker)
-            for i, line in ipairs(wrapText(text, T.fontText, W - m * 2 - indent)) do
-                table.insert(desc, {text = line, color = color, indent = indent, marker = marker and i == 1})
-            end
-        end
-        local notes = knoxTooltipNotes() or ""
-        if sample and worldless(self.item, sample) and instanceof(self.item, "HandWeapon") and self.item:isTwoHandWeapon() then
-            notesN = 1
-            addLines(getText("Tooltip_item_TwoHandWeapon"), T.color.text, bullet, true)
-        end
-        for note in string.gmatch(notes, "[^\n]+") do
-            local r, g, b, text = string.match(note, "^([^;]+);([^;]+);([^;]+);(.*)$")
-            if text then
-                local c = {r = tonumber(r), g = tonumber(g), b = tonumber(b)}
-                -- the game's plain label color reads as our text color
-                if math.abs(c.r - 0.725) < 0.03 and math.abs(c.b - 0.659) < 0.03 then c = T.color.text end
-                if notesN > 0 then table.insert(desc, {gap = true}) end
-                notesN = notesN + 1
-                addLines(text, c, bullet, true)
-            end
-        end
-        local text, hint = T.itemDescription(self.item)
-        if text then
-            -- one block (its line breaks fall mid-sentence), the same sand
-            -- marker as the notes on its first line
-            if notesN > 0 then table.insert(desc, {sep = true}) end
-            addLines(text, T.color.text, bullet, true)
-            if hint then
-                table.insert(desc, {gap = true})
-                addLines(hint, T.color.text, bullet, true)
-            end
-        end
-        if #desc > 0 then
-            for _, l in ipairs(desc) do
-                if l.gap then descH = descH + math.floor(descLineH / 2)
-                elseif l.sep then descH = descH + GAP - leading + 1 + GAP
-                else descH = descH + descLineH end
-            end
-            descH = descH - leading   -- no line spacing under the last line
+        desc = descriptionOf(self, sample, W - m * 2, fh)
+        if desc then
+            descH = desc.h
             if bodyH + rowsH > 0 then descH = descH + GAP + 1 + GAP end
-        else
-            desc = nil
         end
         H = GAP + hd.h + GAP + bodyH + rowsH + descH + footH
     end
@@ -856,7 +903,7 @@ local function renderTip(self, fold)
         self.knoxHeadH = nil
         self.tooltip:setX(x)
         self.tooltip:setY(y)
-        doTooltip(self, false)
+        doTooltip(self, false, nil, nil, size)
         return
     end
     self.knoxHeadH = GAP + hd.h + GAP   -- (what is left of it when it folds into a menu)
@@ -868,12 +915,12 @@ local function renderTip(self, fold)
     -- the game's lines under it
     self.tooltip:setX(x + bodyX)
     self.tooltip:setY(y + GAP + hd.h + GAP - cut)
-    if bodyH > 0 then doTooltip(self, true, wrapW, k) end
+    if bodyH > 0 then doTooltip(self, true, wrapW, k, size) end
 
     -- other mods' meter rows under them
     if rows then
         local ry = GAP + hd.h + GAP + bodyH
-        if bodyH > 0 then ry = ry + descLineH - T.fontH(T.fontText) end
+        if bodyH > 0 then ry = ry + descLineH - fh end
         local meterStart
         if self.knoxModuleSample or self.knoxMissingLocation then
             for _, row in ipairs(rows) do
@@ -893,8 +940,7 @@ local function renderTip(self, fold)
             T.rect(self, GAP, dy + GAP, W - GAP * 2, 1, T.color.border, k)
             dy = dy + GAP + 1 + GAP
         end
-        local leading = descLineH - T.fontH(T.fontText)
-        local fh = T.fontH(T.fontText)
+        local leading = descLineH - fh
         for _, l in ipairs(desc) do
             if l.gap then
                 dy = dy + math.floor(descLineH / 2)   -- between notes

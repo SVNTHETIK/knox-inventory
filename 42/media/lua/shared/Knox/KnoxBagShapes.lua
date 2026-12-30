@@ -22,6 +22,7 @@
 --     Mod.Bag = parts 4x2 / 1x2 5x6 1x2
 -- (KnoxFootprint.parseOverride). A player's own "grid CxR" for a bag means one grid.
 
+if not KnoxSort then require "Knox/KnoxSort" end
 KnoxBagShapes = KnoxBagShapes or {}
 local S = KnoxBagShapes
 
@@ -194,7 +195,7 @@ function S.compile(spec)
     -- things go into the biggest compartment first, then down the rows
     local order = {}
     for _, p in ipairs(parts) do table.insert(order, p) end
-    table.sort(order, function(a, b)
+    KnoxSort(order, function(a, b)
         if a.w * a.h ~= b.w * b.h then return a.w * a.h > b.w * b.h end
         if a.row ~= b.row then return a.row < b.row end
         return a.i < b.i
@@ -263,7 +264,7 @@ function S.compileMask(lines)
     if #shape.parts == 0 then return nil end
     local order = {}
     for _, p in ipairs(shape.parts) do table.insert(order, p) end
-    table.sort(order, function(a, b)
+    KnoxSort(order, function(a, b)
         if a.n ~= b.n then return a.n > b.n end
         if a.ly ~= b.ly then return a.ly < b.ly end
         return a.lx < b.lx

@@ -17,6 +17,8 @@ require "Knox/KnoxTheme"
 require "Knox/KnoxWindowDrag"
 require "Knox/KnoxSlotPicker"
 require "Knox/KnoxTVWindow"
+require "Knox/KnoxBattery"
+require "Knox/KnoxRadioPresets"
 
 KnoxRadioWindow = ISPanel:derive("KnoxRadioWindow")
 local W = KnoxRadioWindow
@@ -67,24 +69,6 @@ local function channelName(f)
     local ok, name = pcall(function() return zr and zr:getChannelName(f) end)
     if ok and name and name ~= "" then return name end
     return nil
-end
-
---- Carried items that pass `test` (pockets, bags, hands).
-local function carried(player, test)
-    local out = {}
-    local function walk(c, depth)
-        local items = c:getItems()
-        for i = 0, items:size() - 1 do
-            local it = items:get(i)
-            -- (not what a bag not searched yet still hides: KnoxSearch)
-            if test(it) and not (KnoxSearch and KnoxSearch.unseen(it)) then table.insert(out, it) end
-            if depth < 3 and instanceof(it, "InventoryContainer") and it:getInventory() then
-                walk(it:getInventory(), depth + 1)
-            end
-        end
-    end
-    walk(player:getInventory(), 0)
-    return out
 end
 
 -- A slot along the bottom as the quick pick panel sees it.
@@ -142,7 +126,11 @@ function KnoxRadioWindow:new(player, device)
 end
 
 function KnoxRadioWindow:ref(key)
-    if not self.refs[key] then self.refs[key] = setmetatable({win = self, key = key}, SlotRef) end
+    if not self.refs[key] then
+        local ref = setmetatable({win = self, key = key}, SlotRef)
+        ref.pick = function(it) if TV.canPick(self, it) then self:slotInsert(key, it) end end
+        self.refs[key] = ref
+    end
     return self.refs[key]
 end
 
@@ -262,14 +250,10 @@ function KnoxRadioWindow:layout()
     local w = R.cab[1] * 2 + R.cab[3]
     R.x = {w - s - 4, 4, s, s}
     self.R = R
-    self.layoutKey = self:layoutKeyNow()
+    R.presetCount, R.mediaType = #self:presets(), self.data:getMediaType()
     self.rowsDirty = true
     self:setWidth(w)
     self:setHeight(R.cab[2] + R.cab[4] + pad)
-end
-
-function KnoxRadioWindow:layoutKeyNow()
-    return tostring(#self:presets()) .. "/" .. tostring(self.data:getMediaType())
 end
 
 -- State ------------------------------------------------------------------------------
@@ -287,6 +271,10 @@ end
 --- (asked five or six times a frame: kept a moment while their number stays;
 --- saving or removing one drops it at once)
 function KnoxRadioWindow:presets()
+    if self.stationPlan then
+        if getTimestampMs() < self.stationPlan.untilMs then return self.stationPlan.out end
+        self.stationPlan = nil
+    end
     local list = self:presetList()
     local n, now = list and list:size() or -1, getTimestampMs()
     local pc = self.presetsOf
@@ -341,7 +329,7 @@ end
 function KnoxRadioWindow:inReach()
     local d, p = self.device, self.player
     local data = d and d:getDeviceData()
-    if p:isDead() or not data then return false end
+    if not T.windowPlayer(p, self.playerNum) or not data then return false end
     self.data = data
     if self.kind == "InventoryItem" then
         -- a carried radio: in a hand or on the back, else it is switched off (as the game)
@@ -405,20 +393,16 @@ function KnoxRadioWindow:flush()
     if self.pendingVol and now - self.pendingVolMs > 350 then
         local v = self.pendingVol
         self.pendingVol = nil
-        if math.abs(v - self.data:getDeviceVolume()) > 0.001 then
-            self:dropQueued("SetVolume")
+        if TV.setControl(self, "SetVolume", v, self.data:getDeviceVolume()) then
             self.askedVol, self.askedVolMs = v, now
-            self:act("SetVolume", v)
-        end
+        else self.askedVol = nil end
     end
     if self.pendingFreq and not self.draggingDial and now - self.pendingFreqMs > 400 then
         local f = self.pendingFreq
         self.pendingFreq = nil
-        if f ~= self.data:getChannel() then
-            self:dropQueued("SetChannel")
+        if TV.setControl(self, "SetChannel", f, self.data:getChannel()) then
             self.askedFreq, self.askedFreqMs = f, now
-            self:act("SetChannel", f)
-        end
+        else self.askedFreq = nil end
     end
 end
 
@@ -436,21 +420,12 @@ function KnoxRadioWindow:walkTo()
 end
 
 function KnoxRadioWindow:act(mode, arg)
+    if self.foldMs or not T.windowPlayer(self.player, self.playerNum) then return false end
     if self.data:canPlayerRemoteInteract(self.player) or self:walkTo() then
         ISTimedActionQueue.add(ISRadioAction:new(mode, self.player, self.device, arg))
+        return true
     end
-end
-
---- Waiting (not started) radio actions of this kind for this set leave the queue.
-function KnoxRadioWindow:dropQueued(mode)
-    local q = ISTimedActionQueue.getTimedActionQueue(self.player)
-    if not (q and q.queue) then return end
-    for i = #q.queue, 2, -1 do
-        local a = q.queue[i]
-        if a and a.Type == "ISRadioAction" and a.mode == mode and a.device == self.device then
-            table.remove(q.queue, i)
-        end
-    end
+    return false
 end
 
 function KnoxRadioWindow:param()
@@ -496,21 +471,34 @@ end
 
 function KnoxRadioWindow:savePreset()
     local list = self:presetList()
-    if not list or list:size() >= self:maxPresets() then return end
+    if not list or #self:presets() >= self:maxPresets() then return end
     local f = self:freq()
     for _, p in ipairs(self:presets()) do
         if p.freq == f then return end
     end
-    list:add(PresetEntry.new(channelName(f) or (mhz(f) .. " MHz"), f))
-    self.presetsOf = nil
-    self.data:transmitPresets()
+    if isClient() then
+        if not KnoxRadioPresets.edit(self, 0, f) then return end
+    else
+        list:add(PresetEntry.new(channelName(f) or (mhz(f) .. " MHz"), f))
+        self.presetsOf = nil
+        self.data:transmitPresets()
+    end
     getSoundManager():playUISound("UIActivateButton")
 end
 
+-- Author, 2026-12-30. Another listener can delete a station between
+-- drawing this numbered button and releasing the mouse over it.
+local function shownStation(w, i)
+    local p = w:presets()[i]
+    local drawn = isClient() and w.shownStations and w.shownStations[i]
+    if p and (not drawn or (drawn.freq == p.freq and drawn.name == p.name)) then return p end
+end
+
 function KnoxRadioWindow:removePreset(i)
-    local p = self:presets()[i]
+    local p = shownStation(self, i)
     local list = self:presetList()
     if not p or not list then return end
+    if isClient() then KnoxRadioPresets.edit(self, i, p.freq) return end
     list:remove(p.entry)
     self.presetsOf = nil
     self.data:transmitPresets()
@@ -531,13 +519,12 @@ function KnoxRadioWindow:slotAccepts(key, item)
     return false
 end
 
+local function fuller(a, b)
+    return a:getCurrentUsesFloat() > b:getCurrentUsesFloat()
+end
+
 function KnoxRadioWindow:slotCandidates(key)
-    local win = self
-    local list = carried(self.player, function(it) return win:slotAccepts(key, it) end)
-    if key == "battery" then
-        table.sort(list, function(a, b) return a:getCurrentUsesFloat() > b:getCurrentUsesFloat() end)
-    end
-    return list
+    return TV.slotItems(self:ref(key), self.slotAccepts, key == "battery" and fuller)
 end
 
 function KnoxRadioWindow:slotFilled(key)
@@ -549,13 +536,13 @@ function KnoxRadioWindow:slotFilled(key)
 end
 
 function KnoxRadioWindow:slotInsert(key, item)
+    if self.foldMs or not T.windowPlayer(self.player, self.playerNum) then return end
     if not self:slotAccepts(key, item) then return end
     if item:getWorldItem() and not luautils.walkAdj(self.player, item:getWorldItem():getSquare(), true) then return end
+    if key == "battery" then return KnoxBattery.queue(self.player, self.device, false, item, self) end
     ISInventoryPaneContextMenu.transferIfNeeded(self.player, item)
     if not self:walkTo() then return end
-    if key == "battery" then
-        ISTimedActionQueue.add(ISDeviceBatteryAction:new(self.player, false, item, self:param()))
-    elseif key == "headphones" then
+    if key == "headphones" then
         ISTimedActionQueue.add(ISRadioAction:new("AddHeadphones", self.player, self.device, item))
     elseif key == "disc" then
         ISTimedActionQueue.add(ISDeviceMediaAction:new(self.player, false, item, self:param()))
@@ -563,10 +550,10 @@ function KnoxRadioWindow:slotInsert(key, item)
 end
 
 function KnoxRadioWindow:slotRemove(key)
-    if not self:slotFilled(key) or not self:walkTo() then return end
-    if key == "battery" then
-        ISTimedActionQueue.add(ISDeviceBatteryAction:new(self.player, true, nil, self:param()))
-    elseif key == "headphones" then
+    if not self:slotFilled(key) then return end
+    if key == "battery" then return KnoxBattery.queue(self.player, self.device, true, nil, self) end
+    if not self:walkTo() then return end
+    if key == "headphones" then
         ISTimedActionQueue.add(ISRadioAction:new("RemoveHeadphones", self.player, self.device))
     elseif key == "disc" then
         ISTimedActionQueue.add(ISDeviceMediaAction:new(self.player, true, nil, self:param()))
@@ -582,18 +569,38 @@ local SLOT_INFO = {
 -- Drawing -----------------------------------------------------------------------------
 
 --- Label step for the scale: about six numbers across the band.
+local LABEL_STEPS = {500, 1000, 2000, 4000, 5000, 10000, 20000, 50000, 100000, 200000, 500000}
 local function labelStep(span)
-    for _, s in ipairs({500, 1000, 2000, 4000, 5000, 10000, 20000, 50000, 100000, 200000, 500000}) do
+    for _, s in ipairs(LABEL_STEPS) do
         if span / s <= 7 then return s end
     end
     return 1000000
 end
 
-function KnoxRadioWindow:freqX(f)
-    local R = self.R
-    local lo, hi = self:range()
-    local x0, w = R.dial[1] + T.pad, R.dial[3] - T.pad * 2
-    return x0 + math.floor(w * (f - lo) / math.max(1, hi - lo) + 0.5)
+local function freqX(scale, f)
+    return scale.x + math.floor(scale.w * (f - scale.lo) / scale.span + 0.5)
+end
+
+-- Audit, 2026-12-30. A fixed band: the positions of its ticks and the
+-- text on its glass stay while the presets and the needle move.
+local function dialScale(R, lo, hi, pad)
+    local scale = R.scale
+    if scale and scale.lo == lo and scale.hi == hi and scale.pad == pad then return scale end
+    local d = R.dial
+    local step = labelStep(hi - lo)
+    local minor = step / 5
+    local tickH = math.floor(d[4] * 0.22)
+    local sy = d[2] + tickH
+    scale = {lo = lo, hi = hi, pad = pad, span = math.max(1, hi - lo),
+        x = d[1] + pad, w = d[3] - pad * 2, sy = sy, tickH = tickH}
+    for f = math.ceil(lo / minor) * minor, hi, minor do
+        local major = math.abs(f / step - math.floor(f / step + 0.5)) < 0.001
+        local h = major and tickH or math.floor(tickH / 2)
+        scale[#scale + 1] = {x = freqX(scale, f), y = sy + tickH - h, h = h,
+            label = major and string.gsub(mhz(f), "%.0$", "") or nil}
+    end
+    R.scale = scale
+    return scale
 end
 
 function KnoxRadioWindow:xFreq(x)
@@ -614,31 +621,23 @@ function KnoxRadioWindow:drawDial(mx, my)
     if on then self:drawRect(d[1] + 1, d[2] + 1, d[3] - 2, d[4] - 2, 0.06, AMBER.r, AMBER.g, AMBER.b) end
 
     local lo, hi = self:range()
-    local step = labelStep(hi - lo)
-    local minor = step / 5
-    local sy = d[2] + math.floor(d[4] * 0.22)
-    local tickH = math.floor(d[4] * 0.22)
+    local scale = dialScale(R, lo, hi, pad)
+    local sy, tickH = scale.sy, scale.tickH
     local a = on and 1 or 0.55
-    local first = math.ceil(lo / minor) * minor
-    local f = first
-    while f <= hi do
-        local x = self:freqX(f)
-        local major = math.abs(f / step - math.floor(f / step + 0.5)) < 0.001
-        local h = major and tickH or math.floor(tickH / 2)
-        self:drawRect(x, sy + tickH - h, 1, h, a, SCALE.r, SCALE.g, SCALE.b)
-        if major then
-            local label = string.gsub(mhz(f), "%.0$", "")
-            T.textCentre(self, label, x, sy + tickH + 2, SCALE, T.fontTile, a)
-        end
-        f = f + minor
+    for i = 1, #scale do
+        local tick = scale[i]
+        self:drawRect(tick.x, tick.y, 1, tick.h, a, SCALE.r, SCALE.g, SCALE.b)
+        if tick.label then T.textCentre(self, tick.label, tick.x, sy + tickH + 2, SCALE, T.fontTile, a) end
     end
 
     -- saved stations: green marks over the scale (the hovered one lit)
     self.hoverMark = nil
     local ms = math.max(5, math.floor(T.cell * 0.12))
-    for i, p in ipairs(self:presets()) do
-        local x = self:freqX(p.freq)
-        local hot = self:isMouseOver() and math.abs(mx - x) <= ms and my >= d[2] and my < sy + tickH
+    local presets = self:presets()
+    local over = self:isMouseOver()
+    for i, p in ipairs(presets) do
+        local x = freqX(scale, p.freq)
+        local hot = over and math.abs(mx - x) <= ms and my >= d[2] and my < sy + tickH
         if hot then self.hoverMark = i end
         local c = hot and T.color.accent or T.color.good
         self:drawRect(x - ms, sy - ms - 2, ms * 2 + 1, ms, on and 1 or 0.5, c.r, c.g, c.b)
@@ -646,7 +645,7 @@ function KnoxRadioWindow:drawDial(mx, my)
 
     -- the needle
     local nf = self:freq()
-    local nx = self:freqX(nf)
+    local nx = freqX(scale, nf)
     if on then self:drawRect(nx - 3, d[2] + 3, 7, d[4] - 6, 0.12, AMBER.r, AMBER.g, AMBER.b) end
     self:drawRect(nx - 1, d[2] + 3, 2, d[4] - 6, on and 1 or 0.5, AMBER.r, AMBER.g, AMBER.b)
 
@@ -659,14 +658,14 @@ function KnoxRadioWindow:drawDial(mx, my)
         return
     end
     local name = channelName(nf)
-    for _, p in ipairs(self:presets()) do
+    for _, p in ipairs(presets) do
         if p.freq == nf and not name then name = p.name end
     end
     if self.hoverMark then
-        local p = self:presets()[self.hoverMark]
+        local p = presets[self.hoverMark]
         nf, name = p.freq, p.name
     elseif self.hoverPreset then
-        local p = self:presets()[self.hoverPreset]
+        local p = presets[self.hoverPreset]
         if p then nf, name = p.freq, p.name end
     end
     local text = mhz(nf) .. " MHz" .. (name and ("  " .. name) or "")
@@ -706,8 +705,9 @@ function KnoxRadioWindow:buildRows()
         for i, line in ipairs(T.wrap(e.text, f, textW)) do
             table.insert(rows, {time = i == 1 and TV.clockText(e.tod) or nil, text = line, color = ink})
         end
-        for _, h in ipairs(W.halos[e.seq] or {}) do
-            table.insert(rows, {note = h})
+        local notes = W.halos[e.seq]
+        if notes then
+            for _, h in ipairs(notes) do table.insert(rows, {note = h}) end
         end
     end
     self.rows = rows
@@ -737,7 +737,10 @@ function KnoxRadioWindow:drawTape(mx, my)
     local rows = self.rows or {}
     if #rows == 0 then
         local msg = getText("IGUI_Knox_RadioTapeEmpty")
-        local lines = T.wrap(msg, f, t[3] - pad * 4)
+        if not R.emptyLines or R.emptyMessage ~= msg or R.emptyEpoch ~= T.listEpoch then
+            R.emptyLines, R.emptyMessage, R.emptyEpoch = T.wrap(msg, f, t[3] - pad * 4), msg, T.listEpoch
+        end
+        local lines = R.emptyLines
         local yy = t[2] + math.floor((t[4] - #lines * rowH) / 2)
         for _, l in ipairs(lines) do
             T.textCentre(self, l, t[1] + math.floor(t[3] / 2), yy, INK_DIM, f)
@@ -802,6 +805,7 @@ function KnoxRadioWindow:drawPanel(mx, my)
     self.tipPanel = nil
     local cur = self:freq()
     local presets = self:presets()
+    self.shownStations = presets
     for _, b in ipairs(R.presetBtns) do
         local hot = over and inRect(mx, my, b)
         if b[5] > 0 then
@@ -842,9 +846,8 @@ function KnoxRadioWindow:drawSlot(key, mx, my)
             local cands = self:slotCandidates(key)
             offered = #cands
             if hot and offered > 0 then
-                local win = self
-                KnoxSlotPicker.want(self:ref(key), getText(info.title), cands,
-                    function(it) win:slotInsert(key, it) end, "above", self.playerNum, self, true)
+                local ref = self:ref(key)
+                KnoxSlotPicker.want(ref, getText(info.title), cands, ref.pick, "above", self.playerNum, self, true)
             end
         end
     end
@@ -952,7 +955,7 @@ function KnoxRadioWindow:prerender()
     if T.unfold(self) then return end   -- opening or closing: only its plate
     if not self:validate() then return end
     KnoxSlotPicker.sync(self)
-    if self.layoutKey ~= self:layoutKeyNow() then self:layout() end
+    if self.R.presetCount ~= #self:presets() or self.R.mediaType ~= self.data:getMediaType() then self:layout() end
     self:pollLines()
     if self.draggingDial then
         if isMouseButtonDown(0) then
@@ -1001,7 +1004,7 @@ local function inKnob(x, y, k)
 end
 
 function KnoxRadioWindow:onMouseDown(x, y)
-    if self.foldMs then return true end
+    if self.foldMs or not T.windowPlayer(self.player, self.playerNum) then return true end
     self:bringToTop()
     local R = self.R
     if inRect(x, y, R.x) then self:close() return true end
@@ -1012,8 +1015,9 @@ function KnoxRadioWindow:onMouseDown(x, y)
     end
     if R.dial and inRect(x, y, R.dial) then
         if self:isOn() then
-            if self.hoverMark then
-                self:tuneTo(self:presets()[self.hoverMark].freq, true)
+            local mark = self.hoverMark and shownStation(self, self.hoverMark)
+            if mark then
+                self:tuneTo(mark.freq, true)
             else
                 self.draggingDial = true
                 self:tuneTo(self:xFreq(x))
@@ -1026,7 +1030,7 @@ function KnoxRadioWindow:onMouseDown(x, y)
     for _, b in ipairs(R.presetBtns) do
         if inRect(x, y, b) then
             if b[5] > 0 then
-                local p = self:presets()[b[5]]
+                local p = shownStation(self, b[5])
                 if p then self:tuneTo(p.freq, true) end
             elseif self:isOn() then
                 self:savePreset()
@@ -1061,6 +1065,7 @@ function KnoxRadioWindow:onMouseUp(x, y)
     if KnoxDrag and KnoxDrag.isActive() then
         for key, sl in pairs(self.R.slots) do
             if inRect(x, y, sl.r) then
+                if not KnoxDrag.canEquip(self.player) then KnoxDrag.cancel() return true end
                 local item = KnoxDrag.entity.item
                 KnoxDrag.cancel()
                 self:slotInsert(key, item)
@@ -1072,6 +1077,7 @@ function KnoxRadioWindow:onMouseUp(x, y)
 end
 
 function KnoxRadioWindow:onRightMouseUp(x, y)
+    if self.foldMs or not T.windowPlayer(self.player, self.playerNum) then return true end
     if KnoxDrag and KnoxDrag.isActive() then return true end   -- (an item is held: the button may turn it, see KnoxDragLayer)
     local R = self.R
     if inKnob(x, y, R.tuneKnob) then self:stepFreq(-1) return true end
@@ -1161,8 +1167,8 @@ end
 --- Open in place of the game's window.
 function W.open(player, device)
     if W.instance then
-        if W.instance.device == device then W.instance:bringToTop() return W.instance end
-        W.instance:close()
+        if W.instance.player == player and W.instance.device == device then W.instance:bringToTop() return W.instance end
+        W.instance:close(W.instance.player ~= player)
     end
     local w = W:new(player, device)
     w:initialise()

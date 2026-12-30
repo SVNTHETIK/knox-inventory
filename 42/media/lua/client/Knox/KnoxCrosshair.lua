@@ -427,7 +427,6 @@ end
 -- run last and gives it the progress of whatever is first in the queue, so "Wash yourself",
 -- "Wash all clothing" one after the other showed the second while the first was being done.
 -- Each action queued is remembered with its row, and the row of the first one is lit.
-local runOf = {}
 local function queueNow()
     local q = ISTimedActionQueue.getTimedActionQueue(getSpecificPlayer(0))
     return q and q.queue or nil
@@ -438,14 +437,14 @@ function LIVE.currentItem()
     local q = queueNow()
     local cur = q and q[1]
     if not cur then return false end   -- skip walking stacks on idle frames
-    if runOf[cur] or not cur.action then return nil end
+    if cur.knoxPanelLabel or not cur.action then return nil end
     local it = cur.item or cur.food or cur.clothing or cur.weapon
     if it then return it, KnoxGrid.useDelta(cur) end
 end
 function LIVE.actionProgress(i)
     local q = queueNow()
     local cur = q and q[1]
-    local label = cur and runOf[cur]
+    local label = cur and cur.knoxPanelLabel
     if not label then return knoxVpPanelActionProgress(i) end
     if label ~= knoxVpPanelActionLabel(i) then return 0 end
     local p = cur.action and cur.action:getJobDelta() or 0
@@ -453,26 +452,37 @@ function LIVE.actionProgress(i)
 end
 -- (what the menu adds by "get up first" - all of a sink's washing - is one wait: what it runs is
 -- queued when the wait ends, and takes the wait's row)
-local function markQueued(label)
-    for _, a in ipairs(queueNow() or {}) do
-        if not runOf[a] then
-            runOf[a] = label
+-- Leave earlier actions alone. Keeping the label on the action also releases
+-- it with the queue, including after cancellation (audit, 2026-12-30).
+local function queuedBefore()
+    local q = queueNow()
+    if not q or not q[1] then return nil end
+    local before = {}
+    for _, a in ipairs(q) do before[a] = true end
+    return before
+end
+local function markQueued(label, before, ...)
+    local q = queueNow()
+    if not q then return ... end
+    for _, a in ipairs(q) do
+        if not a.knoxPanelLabel and not (before and before[a]) then
+            a.knoxPanelLabel = label
             local after = a.onCompleteFunc
             if type(after) == "function" then
                 a.onCompleteFunc = function(...)
-                    after(...)
-                    markQueued(label)
+                    local waiting = queuedBefore()
+                    return markQueued(label, waiting, after(...))
                 end
             end
         end
     end
+    return ...
 end
 function LIVE.run(i)
     local label = knoxVpPanelActionLabel(i)
-    local q = queueNow()
-    if not q or #q == 0 then runOf = {} end
+    local before = queuedBefore()
     knoxVpPanelRun(i)
-    markQueued(label)
+    markQueued(label, before)
 end
 function LIVE.wheel() return knoxVpPanelWheel() end
 function LIVE.pressed() return knoxVpPanelPressed() end
@@ -522,7 +532,7 @@ function LIVE.needs(c)
 end
 --- How far the thing being looked for in c is found (0..1).
 function LIVE.searchFrac(c)
-    local q = KnoxSearch.queue[1]
+    local q = KnoxSearch.queue[KnoxSearch.done + 1]
     return (q and KnoxSearch.busy(c)) and math.min(1, KnoxSearch.spent / q.ms) or 1
 end
 function LIVE.searchSig()
@@ -530,12 +540,21 @@ function LIVE.searchSig()
 end
 
 local searchLayout, searchFor = nil, nil
+local function leaveSearch()
+    if searchFor and KnoxSearch and KnoxSearch.container == searchFor and not (KnoxScreen and KnoxScreen.instance) then
+        KnoxSearch.leave()
+    end
+    searchLayout, searchFor = nil, nil
+end
 
 --- One container at a time, as Knox's: a bag looked into first, then what is
 --- looked at, its containers in turn. Left (looked away), it waits, and goes
 --- on from there (KnoxSearch keeps what it found).
 function LIVE.search(player)
-    if not KnoxSearch or not T.on("inventory") or not KnoxSearch.on() then return end
+    if not KnoxSearch or not T.on("inventory") or not KnoxSearch.on() or KnoxSearch.waiting() then
+        if searchFor then leaveSearch() end
+        return
+    end
     local want = nil
     for bag, st in pairs(P.bags) do
         if st.to and bag:getInventory() and LIVE.needs(bag:getInventory()) then want = bag:getInventory() break end
@@ -545,7 +564,10 @@ function LIVE.search(player)
             if LIVE.needs(c) then want = c break end
         end
     end
-    if not want then return end
+    if not want then
+        if searchFor then leaveSearch() end
+        return
+    end
     if want ~= KnoxSearch.container or searchFor ~= want then
         -- (its grid, for the order things are found in: built once, when it starts)
         searchLayout, searchFor = KnoxGrid.build(want, player), want
@@ -555,8 +577,9 @@ function LIVE.search(player)
         KnoxSearch.lastMs = getTimestampMs()
     end
     KnoxSearch.tick(want, searchLayout)
-    if not P.classic and KnoxSearch.busy(want) and KnoxSearch.queue[1] then
-        return LIVE.searchFrac(want), KnoxSearch.queue[1].items[1], want
+    local q = KnoxSearch.queue[KnoxSearch.done + 1]
+    if not P.classic and KnoxSearch.busy(want) and q then
+        return LIVE.searchFrac(want), q.lead or q.items[1], want
     end
 end
 
@@ -680,7 +703,7 @@ local function itemRows(out, items, container, depth, parent, player)
         end
     end
     local order = container and P.findOrder and P.findOrder[container]
-    table.sort(list, function(a, b)
+    KnoxSort(list, function(a, b)
         if order then
             local ai, bi = order[a.key], order[b.key]
             if ai ~= bi then return bi == nil or (ai ~= nil and ai < bi) end
@@ -1096,35 +1119,44 @@ function P.build(player)
         actionRows(rows, na, loot and #rows > 0)
     end
     -- what was in the list and is gone folds away where it was (a thing taken)
-    local keep = {}
-    for _, r in ipairs(rows) do keep[r.key] = true end
     if P.target == P.builtFor and T.animOn("anim.vp") then
-        for i, r in ipairs(old) do
+        -- A shelf of hundreds used to scan the entire new list for every old
+        -- row, again for every preceding row on removal. Link departing rows
+        -- to their last live neighbour, then flatten once (audit, 2026-12-30).
+        local keep, after, prev = {}, nil, false
+        local now = getTimestampMs()
+        for _, r in ipairs(rows) do if not keep[r.key] then keep[r.key] = r end end
+        for _, r in ipairs(old) do
+            local live = keep[r.key]
             -- (a bag's things folded with it are gone already: not folded once more)
-            if not keep[r.key] and r.region == "list" and r.kind ~= "label" and not r.closing then
-                if not r.leaveMs then r.leaveMs = getTimestampMs() end
-                if getTimestampMs() - r.leaveMs < LEAVE_MS then
-                    -- (after the row it followed, or first)
-                    local at = 1
-                    for j = i - 1, 1, -1 do
-                        local pk = old[j].key
-                        local found = nil
-                        for m, q in ipairs(rows) do if q.key == pk then found = m break end end
-                        if found then at = found + 1 break end
-                    end
-                    table.insert(rows, at, r)
-                    keep[r.key] = true
+            if not live and r.region == "list" and r.kind ~= "label" and not r.closing then
+                if not r.leaveMs then r.leaveMs = now end
+                if now - r.leaveMs < LEAVE_MS then
+                    after = after or {}
+                    after[r], after[prev] = after[prev], r
+                    keep[r.key], prev = r, r
                 end
-            elseif keep[r.key] then
+            elseif live then
                 -- A row already entering keeps its clock.
-                for _, q in ipairs(rows) do
-                    if q.key == r.key then q.enterMs = r.enterMs break end
+                live.enterMs, prev = r.enterMs, live
+            end
+        end
+        if after then
+            local merged = {}
+            for i = 0, #rows do
+                local r = rows[i] or false
+                if r then merged[#merged + 1] = r end
+                r = after[r]
+                while r do
+                    merged[#merged + 1] = r
+                    r = after[r]
                 end
             end
+            rows = merged
         end
         -- a thing found (or put there) opens into the list
         for _, r in ipairs(rows) do
-            if r.kind == "item" and not P.seen[r.key] and not r.leaveMs then r.enterMs = getTimestampMs() end
+            if r.kind == "item" and not P.seen[r.key] and not r.leaveMs then r.enterMs = now end
         end
     end
     for _, r in ipairs(rows) do P.seen[r.key] = true end
@@ -1351,7 +1383,11 @@ local function takeAll(player)
     for _, q in ipairs(P.rows) do
         if q.kind == "item" and not q.leaveMs and not q.closing and q.depth == depth and q.parent == parent then
             for _, it in ipairs(q.items) do
-                if not pendingP(it) then table.insert(list, it) end
+                -- R is still Take all with one item left. A row can contain
+                -- both locked and unlocked copies (author's audit, 2026-12-30).
+                if not pendingP(it) and (P.src ~= LIVE or KnoxActions.inTakeAll(it, player)) then
+                    table.insert(list, it)
+                end
             end
         end
     end
@@ -1676,7 +1712,7 @@ P.STATE = {"rows", "pick", "sel", "bags", "groups", "seen", "L", "w", "hold",
     "containers", "cover", "tex", "icon", "badge", "title", "caps", "sub", "count", "countText", "needW", "alpha",
     "classic", "grow", "shownW", "retract", "hintsMs", "prevCount", "prevKeys", "prevLabels", "shownSlots", "prevSlots",
     "footTwo", "footRows", "col2", "roll", "marquee", "scroll", "hiY", "hiH", "hiA", "sumW", "subN", "hints",
-    "sig", "ms", "src", "crossRevision"}
+    "sig", "ms", "src", "crossRevision", "refreshLoot"}
 
 --- Swap the panel's state with `st`'s (twice: back as it was).
 function P.swap(st)
@@ -1710,7 +1746,42 @@ local function reset(now)
     P.ghost, P.box = nil, nil
     P.openMs = now
     P.sigMs = 0
+    P.refreshLoot = nil
     P.dirty = true
+end
+
+local function releaseTarget(now)
+    if not P.target then return end
+    if P.src == LIVE then leaveSearch() end
+    reset(now)
+    P.target, P.builtFor, P.cover, P.containers = nil, nil, nil, nil
+    P.tobj, P.tsq, P.tkind, P.car, P.carKey = nil, nil, nil, nil, nil
+    P.nextObj, P.nextSq, P.nextKind, P.keyHere = nil, nil, nil, nil
+    P.firstAt, P.openMs, P.loot, P.locked = nil, nil, nil, nil
+end
+
+-- A remote transfer can replace a bag and all of its children while the
+-- first and last ids and the item count used by signature() stay unchanged.
+function P.contentsChanged()
+    if P.visible and P.loot and P.src == LIVE then P.refreshLoot = true end
+end
+
+local function refreshBags()
+    for _, r in ipairs(P.rows) do
+        local c, bag = r.container, r.bag
+        if bag and c and c.getItemWithID and not r.leaveMs then
+            local current = c:getItemWithID(bag:getID())
+            if current ~= bag then
+                local st = P.bags[bag]
+                P.bags[bag] = nil
+                if P.hold and P.hold.row == r then P.hold = nil end
+                if current and LIVE.isBag(current) and current:getFullType() == bag:getFullType() then
+                    P.bags[current] = st
+                    if P.findOrder then P.findOrder[bag:getInventory()] = nil end
+                end
+            end
+        end
+    end
 end
 
 --- A number that changes when what the panel shows does: the things in its
@@ -2931,6 +3002,7 @@ function P.frame(ui)
         P.wantKey(false)
         P.placeKey(nil)
         P.useKey(nil)
+        if not P.ghost then releaseTarget(now) end
         return
     end
     P.step(player, now, dt, wheel, pressed)
@@ -2958,7 +3030,12 @@ end
 --- they show changed, the hints, the heights, the scroll, the highlight.
 function P.step(player, now, dt, wheel, pressed)
     local fresh = P.target ~= P.builtFor
-    if not fresh then input(player, now, wheel, pressed) end
+    local refresh = P.refreshLoot
+    local previousChoice = refresh and chosen()
+    if refresh then
+        P.refreshLoot, P.dirty = nil, true
+        refreshBags()
+    elseif not fresh then input(player, now, wheel, pressed) end
     -- A glance never starts or advances a search (author 2026-12-30).
     local previous = P.scanItem
     if (P.classic or P.expanded) and not fresh and P.loot and not P.locked
@@ -2989,7 +3066,17 @@ function P.step(player, now, dt, wheel, pressed)
             P.measureNeed()
         end
     end
-    if fresh then input(player, now, wheel, pressed) end
+    if fresh or refresh then
+        if refresh and previousChoice and previousChoice.kind == "item" then
+            local current = chosen()
+            if not current or current.kind ~= "item" or current.item:getID() ~= previousChoice.item:getID() then
+                -- Do not give a different item the key intended for the one that left.
+                pressed = pressed or P.src.pressed()
+                if pressed ~= 2 then pressed = 0 end
+            end
+        end
+        input(player, now, wheel, pressed)
+    end
     if P.sel > #P.pick then P.sel = #P.pick end
     -- (none chosen where all there is is done only on purpose: P.build)
     if P.sel < 1 and automatic(P.pick[1]) then P.sel = 1 end

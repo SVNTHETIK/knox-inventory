@@ -143,6 +143,19 @@ local function split(line)
     end
 end
 
+-- Like KnoxGrid.validPlace, allow deep free grids. Counts also control the
+-- card's drawing loops, so a broken snapshot must not supply zero columns,
+-- a fractional size or an infinite number of lines (author, 30 Dec 2026).
+local function count(n)
+    return n and n >= 1 and n <= 1000100 and math.floor(n) == n
+end
+
+local function value(raw, fallback)
+    local n = tonumber(raw)
+    if n and math.abs(n) < 1e9 then return n end
+    return fallback
+end
+
 --- What a save's hero carries: {sections = {...}, back = the section of the
 --- bag on the back or nil}, or nil when nothing was written.
 function B.read(save)
@@ -153,21 +166,25 @@ function B.read(save)
     for line in string.gmatch(text, "[^\n]+") do
         local f = split(line)
         if f[1] == "S" then
-            sec = {title = f[2], type = f[3], cols = tonumber(f[5]) or 1, rows = tonumber(f[6]) or 1,
-                   limit = tonumber(f[7]) or 0, info = f[8] or "", slot = f[9] or "", items = {}}
-            sec.allRows = math.max(sec.rows, tonumber(f[10]) or sec.rows)
-            if sec.limit <= 0 then sec.limit = nil end
-            -- (a bag written before compartments: none, one grid as then)
-            sec.shape = KnoxBagShapes and KnoxBagShapes.fromSpec(f[11]) or nil
-            if sec.shape and (sec.shape.cols ~= sec.cols or sec.shape.rows ~= sec.rows) then sec.shape = nil end
-            table.insert(bag.sections, sec)
-            if sec.slot == "back" and sec.type ~= "" then bag.back = sec end
-        elseif f[1] == "I" and sec then
+            sec = nil
+            local cols, rows = tonumber(f[5]), tonumber(f[6])
+            local limit, all = tonumber(f[7]) or 0, tonumber(f[10]) or rows
+            if count(cols) and count(rows) and count(all) and limit >= 0
+                    and limit <= cols * rows and limit == math.floor(limit) then
+                sec = {title = f[2], type = f[3], cols = cols, rows = rows, allRows = math.max(rows, all),
+                    limit = limit > 0 and limit or nil, info = f[8] or "", slot = f[9] or "", items = {}}
+                -- (a bag written before compartments: none, one grid as then)
+                sec.shape = KnoxBagShapes and KnoxBagShapes.fromSpec(f[11]) or nil
+                if sec.shape and (sec.shape.cols ~= cols or sec.shape.rows ~= rows) then sec.shape = nil end
+                table.insert(bag.sections, sec)
+                if sec.slot == "back" and sec.type ~= "" then bag.back = sec end
+            end
+        elseif f[1] == "I" and sec and f[2] ~= "" and f[3] and f[4] then
             table.insert(sec.items, {type = f[2], name = f[3], tex = f[4],
-                x = tonumber(f[5]) or 0, y = tonumber(f[6]) or 0, r = tonumber(f[7]) or 0,
-                w = tonumber(f[8]) or 1, h = tonumber(f[9]) or 1, n = tonumber(f[10]) or 1, cat = f[11],
-                cond = tonumber(f[12]) or -1, meter = tonumber(f[13]) or -1, kind = f[14],
-                broken = f[15] == "1", overflow = f[16] == "1", kg = tonumber(f[17]) or 1})
+                x = value(f[5], 0), y = value(f[6], 0), r = value(f[7], 0),
+                w = value(f[8], 1), h = value(f[9], 1), n = value(f[10], 1), cat = f[11],
+                cond = value(f[12], -1), meter = value(f[13], -1), kind = f[14],
+                broken = f[15] == "1", overflow = f[16] == "1", kg = value(f[17], 1)})
         end
     end
     if #bag.sections == 0 then return nil end
@@ -292,7 +309,6 @@ function BC:layout()
     -- (1: too big, 0.6: too small - the author, 2026-10-16; the middle)
     for _, k in ipairs({0.8, 0.7, 0.6, 0.52, 0.45, 0.4}) do
         local cs = math.max(16, math.floor(T.cell * k))
-        local cols, colX, colY, colW = {}, f + pad, 0, 0
         local blocks = {}
         local x, y, w = f + pad, f + pad + headH + pad, 0
         local top = y
@@ -337,7 +353,7 @@ function BC.open(r, sceneW, bag, hero, save)
     end
     card.bagRect, card.sceneW, card.hero, card.save = r, sceneW, hero, save
     card.bag = bag
-    card.L = nil
+    card.L, card.hovered, card.lifts = nil, nil, nil
     card.shownAt, card.goneAt = getTimestampMs(), nil
     card:setVisible(true)
     card:bringToTop()
@@ -373,8 +389,10 @@ end
 
 function BC.hide()
     local card = BC.instance
-    if not card then return end
+    if not card or not card.bag then return end
     card.shownAt, card.goneAt = nil, nil
+    card.bag, card.bagRect, card.hero, card.save = nil, nil, nil, nil
+    card.L, card.hovered, card.lifts = nil, nil, nil
     card:setVisible(false)
 end
 
@@ -382,6 +400,10 @@ function BC.destroy()
     local card = BC.instance
     if card then card:removeFromUIManager() end
     BC.instance = nil
+    local layer = KnoxKeepDragLayer.instance
+    if layer then layer:removeFromUIManager() end
+    KnoxKeepDragLayer.instance = nil
+    texCache = {}
 end
 
 function BC:place()
@@ -521,8 +543,7 @@ function BC:prerender()
         local t = math.min(1, T.anim((now - self.goneAt) / CARD_OUT_MS))
         self.k = (self.goneK or 1) * (1 - t)
         if t >= 1 then
-            self.goneAt = nil
-            self:setVisible(false)
+            BC.hide()
             return
         end
     end
@@ -612,7 +633,7 @@ KnoxKeepDragLayer = ISUIElement:derive("KnoxKeepDragLayer")
 local DL = KnoxKeepDragLayer
 
 function DL.ensure()
-    if DL.instance then return end
+    if DL.instance then DL.instance:setVisible(true) return end
     local o = ISUIElement:new(0, 0, 1, 1)
     setmetatable(o, DL)
     DL.__index = DL
@@ -629,7 +650,7 @@ end
 
 function DL:follow(d)
     local mx, my = getMouseX(), getMouseY()
-    if T.animOn and not T.animOn() then return mx, my end
+    if T.animOn and not T.animOn() then return mx, my, d.onGround and 0 or 1 end
     local now = getTimestampMs()
     local st = self.inertia
     if not st or st.d ~= d then
@@ -638,7 +659,7 @@ function DL:follow(d)
         st = {d = d, px = mx, py = my, vx = 0, vy = 0, ms = now, omega = omega, zeta = 0.56, k = 1}
         self.inertia = st
     end
-    local dt = math.min(0.05, (now - st.ms) / 1000)
+    local dt = math.max(0, math.min(0.05, (now - st.ms) / 1000))
     st.ms = now
     local steps = math.max(1, math.ceil(dt / 0.008))
     local h = dt / steps
@@ -659,6 +680,7 @@ function DL:render()
     local d = KnoxMenuKeep and KnoxMenuKeep.drag
     if not d or not d.tile then
         self.inertia = nil
+        self:setVisible(false)
         return
     end
     local fx, fy, k = self:follow(d)

@@ -44,6 +44,14 @@ KnoxUISound = {inventory = function(player, screen)
     if player == p then bagSounds = bagSounds + 1 end
     screen.bagCloseSound = "CloseBag"
 end}
+-- A late Java swap must leave the current session on its installed hooks.
+if variant == "old" or variant == "all" then
+    local java = knoxJavaVersion
+    knoxJavaVersion = function() return active and T.JAVA_NEEDED - 1 or T.JAVA_NEEDED end
+    T.refreshJavaAvailability()
+    check("late Java swap waits for restart", T.active == active and T.javaVersion == knoxJavaVersion())
+    knoxJavaVersion = java
+end
 Events.OnKeyPressed.run(41)
 check("single key recipient", stockKeys == (all and 0 or 1) and modKeys == (all and 1 or 0))
 check("opening the inventory sounds once", bagSounds == (all and 1 or 0))
@@ -55,10 +63,13 @@ if all then
     check("rebuilding stays quiet and keeps the matching close", bagSounds == 1 and KnoxScreen.instance.bagCloseSound == "CloseBag")
     Events.OnContainerUpdate.run()
     check("container change", KnoxScreen.instance.dirty and KnoxLootPanel.dirty)
-    Events.OnPlayerDeath.run({})
-    check("other player", KnoxScreen.instance ~= nil)
+    local oldSearch, resets = KnoxSearch, 0
+    KnoxSearch = {resetCharacter = function() resets = resets + 1 end}
+    Events.OnPlayerDeath.run({isLocalPlayer = function() return false end})
+    check("other player", KnoxScreen.instance ~= nil and resets == 0)
     Events.OnPlayerDeath.run(p)
-    check("dead closes", not KnoxScreen.instance)
+    check("dead closes and clears the local search", not KnoxScreen.instance and resets == 1)
+    KnoxSearch = oldSearch
     local trunk = {}
     local loot = getPlayerLoot()
     loot.forceSelectedContainer = trunk

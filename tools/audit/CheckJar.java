@@ -17,12 +17,46 @@ import java.util.jar.JarFile;
  * from the copied code must work from there as well as from knox.java. */
 public class CheckJar {
     static final String PATCH = "Lme/zed_0xff/zombie_buddy/Patch";
+    static final String LUA_METHOD = "Lse/krka/kahlua/integration/annotations/LuaMethod;";
     static final Map<String, ClassModel> classes = new HashMap<>();
-    static int patches, members, methods, optional, matched, checks, fails;
+    static final Set<String> rotationOwners = Set.of("oldpoint.viewpoint.Bridge", "oldpoint.viewpoint.CameraController");
+    static final Set<String> rotationMatches = new TreeSet<>();
+    static boolean oldPointPresent;
+    static int alternatives;
+    static int patches, members, methods, optional, matched, luaClasses, checks, fails;
 
     static void check(boolean ok, String why) {
         checks++;
         if (!ok) { System.out.println("FAIL " + why); fails++; }
+    }
+
+    // ZombieBuddy's Exposer instantiates even static global functions' owners
+    // with getDeclaredConstructor() and setAccessible(true). A private no-arg
+    // constructor works. Missing one silently drops the whole API in game
+    // (KnoxGridSnapshot, 30 Dec 2026). Check bytecode without running <clinit>.
+    static boolean hasGlobals(ClassModel c) {
+        while (c != null) {
+            for (var m : c.methods()) {
+                var attr = m.findAttribute(Attributes.runtimeVisibleAnnotations());
+                if (attr.isEmpty()) continue;
+                for (var a : attr.get().annotations()) {
+                    if (!a.className().equalsString(LUA_METHOD)) continue;
+                    for (var e : a.elements()) if (e.name().equalsString("global")
+                            && e.value() instanceof AnnotationValue.OfBoolean flag && flag.booleanValue()) return true;
+                }
+            }
+            // Accessor.allMethods walks the superclass chain as well.
+            c = c.superclass().map(s -> classes.get(s.asInternalName())).orElse(null);
+        }
+        return false;
+    }
+
+    static void exposure(ClassModel c) {
+        if (!hasGlobals(c)) return;
+        luaClasses++;
+        check(!c.flags().has(AccessFlag.ABSTRACT) && !c.flags().has(AccessFlag.INTERFACE)
+            && c.methods().stream().anyMatch(m -> m.methodName().equalsString("<init>") && m.methodType().equalsString("()V")),
+            c.thisClass().asInternalName() + ": ZombieBuddy needs a concrete class with a no-arg constructor for global @LuaMethod");
     }
 
     static void member(String caller, String owner, String name, String desc, boolean method) {
@@ -82,6 +116,20 @@ public class CheckJar {
         return null;
     }
 
+    // The game jar comes first, then optional Workshop jars. OldPoint moved
+    // rotationHeld() from Bridge to CameraController in October. It is
+    // optional to install the mod, but one binding must work if installed.
+    static boolean hasOldPoint(String[] paths) throws IOException {
+        for (int i = 2; i < paths.length; i++) {
+            if (Path.of(paths[i]).getFileName().toString().equalsIgnoreCase("OldPoint.jar")) return true;
+            try (JarFile jar = new JarFile(paths[i])) {
+                if (jar.stream().anyMatch(e -> e.getName().startsWith("oldpoint/") && e.getName().endsWith(".class")))
+                    return true;
+            }
+        }
+        return false;
+    }
+
     static void inspect(ClassModel c, Annotation patch, String[] paths) throws IOException {
         patches++;
         Map<String,String> p = new HashMap<>();
@@ -105,7 +153,14 @@ public class CheckJar {
                     member(caller, i.owner().asInternalName(), i.name().stringValue(), i.type().stringValue(), false);
             }
         }
-        if (!candidates.isEmpty()) { matched++; checks++; }
+        boolean rotation = oldPointPresent && rotationOwners.contains(name) && "rotationHeld".equals(fn);
+        if (rotation) candidates.removeIf(t -> !t.methodType().equalsString("()Z"));
+        if (!candidates.isEmpty()) {
+            matched++;
+            checks++;
+            if (rotation) rotationMatches.add(name);
+        }
+        else if (rotation) alternatives++;
         else if (addon) {
             System.out.println("Optional target not present or signature differs: " + name + "." + fn);
             optional++;
@@ -218,6 +273,7 @@ public class CheckJar {
     }
 
     public static void main(String[] args) throws Exception {
+        oldPointPresent = hasOldPoint(args);
         try (JarFile jar = new JarFile(args[0])) {
             for (var e : Collections.list(jar.entries())) if (e.getName().endsWith(".class")) {
                 var c = ClassFile.of().parse(jar.getInputStream(e).readAllBytes());
@@ -226,16 +282,22 @@ public class CheckJar {
         }
         for (var c : classes.values()) {
             link(c);
+            exposure(c);
             var attr = c.findAttribute(Attributes.runtimeVisibleAnnotations());
             if (attr.isEmpty()) continue;
             for (var a : attr.get().annotations()) if (a.className().equalsString(PATCH + ";")) inspect(c, a, args);
         }
         check(patches > 0 && members > 0 && matched > 0 && !links.isEmpty(), "no advice inspected");
+        check(luaClasses > 0, "no global @LuaMethod classes inspected");
+        if (oldPointPresent) {
+            check(!rotationMatches.isEmpty(), "OldPoint needs Bridge.rotationHeld()Z or CameraController.rotationHeld()Z");
+            if (!rotationMatches.isEmpty()) System.out.println("OldPoint rotationHeld()Z in " + rotationMatches);
+        }
         version();
         lists();
         captions();
-        System.out.printf("jar: %d classes, %d patches, %d matches, %d optional, %d methods, %d accesses, %d direct API references, %d pass, %d fail%n",
-            classes.size(), patches, matched, optional, methods, members, links.size(), checks - fails, fails);
+        System.out.printf("jar: %d classes, %d patches, %d matches, %d alternatives, %d optional, %d methods, %d accesses, %d direct API references, %d Lua classes, %d pass, %d fail%n",
+            classes.size(), patches, matched, alternatives, optional, methods, members, links.size(), luaClasses, checks - fails, fails);
         if (fails != 0) System.exit(1);
     }
 }

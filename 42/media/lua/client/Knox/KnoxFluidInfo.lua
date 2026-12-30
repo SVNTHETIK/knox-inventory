@@ -12,13 +12,10 @@ require "Knox/KnoxThread"
 require "Knox/KnoxWindowDrag"
 require "Knox/KnoxFluidWindow"
 
-KnoxFluidInfo = ISPanel:derive("KnoxFluidInfo")
+KnoxFluidInfo = KnoxFluidInfo or ISPanel:derive("KnoxFluidInfo")
 local I = KnoxFluidInfo
 local T = KnoxTheme
 local F = KnoxFluidWindow
-
-I.instance = nil
-I.lastX, I.lastY = nil, nil
 
 local inRect = T.inRect
 
@@ -29,7 +26,7 @@ function KnoxFluidInfo:new(player, container)
     o.player = player
     o.playerNum = player:getPlayerNum()
     o.wrap = container
-    o.isIso = not (container:isItem() or container:isResource())
+    o.color, o.button = {}, {}
     o.background = false
     o.moveWithMouse = false
     return o
@@ -64,29 +61,22 @@ end
 
 --- A barrel or a sink: closes when the character walks away; anything gone: closes.
 function KnoxFluidInfo:validate()
-    if self.player:isDead() or not ISFluidUtil.validateContainer(self.wrap) then
+    if not T.windowPlayer(self.player, self.playerNum) or not F.available(self.player, self.wrap) then
         self:close()
         return false
-    end
-    if self.isIso then
-        local owner = self.wrap:getOwner()
-        local sq = owner and owner.getSquare and owner:getSquare()
-        local d = ISFluidUtil.isoMaxPanelDist
-        if not sq or math.abs(self.player:getX() - sq:getX()) > d + 0.5 or math.abs(self.player:getY() - sq:getY()) > d + 0.5 then
-            self:close()
-            return false
-        end
     end
     return true
 end
 
 function KnoxFluidInfo:rects()
     local L, pad = self.L, T.pad
+    if self.rectLayout == L and self.rectEpoch == T.listEpoch then return self.savedRects end
     local R = {}
     local closeT = getText("IGUI_Knox_Close")
     R.close = {pad, L.btnY, L.w - pad * 2, L.btnH, closeT}
     R.x = {KnoxThread.closeRect(L.w, L.headerH)}
     R.slot = {L.infoX, L.top, L.slotS, L.slotS}
+    self.rectLayout, self.rectEpoch, self.savedRects = L, T.listEpoch, R
     return R
 end
 
@@ -114,7 +104,8 @@ function KnoxFluidInfo:prerender()
     T.closeButton(self, R.x[1], R.x[2], R.x[3], over and inRect(mx, my, R.x), KnoxThread.FRAME)
 
     -- the tank
-    F.drawTank(self, L.tankX, L.top, L.tankW, L.tankH, fc, nil, nil, false)
+    local col = F.colorOf(fc, self.color)
+    F.drawTank(self, L.tankX, L.top, L.tankW, L.tankH, fc, nil, nil, false, col)
 
     -- the container: its icon (or the world object's picture) and its name
     local r = R.slot
@@ -140,7 +131,6 @@ function KnoxFluidInfo:prerender()
     if fc and not fc:isEmpty() and fc:getPrimaryFluid() then
         local fname = string.gsub(fc:getUiName(), "%b()$", "")
         if fc:isHiddenAmount() then fname = getText("Fluid_Unknown") end
-        local col = F.colorOf(fc)
         local d = math.max(8, math.floor(fh * 0.6))
         self:drawRect(L.infoX, y + math.floor((fh - d) / 2), d, d, 1, col.r, col.g, col.b)
         T.text(self, T.fit(fname, T.fontText, L.infoW - d - 6), L.infoX + d + 6, y, T.color.text, T.fontText)
@@ -154,20 +144,25 @@ function KnoxFluidInfo:prerender()
     -- capacity, held, free: label on the left, the figure on the right
     if fc then
         local cap, amt = fc:getCapacity(), fc:getAmount()
-        local rows = {
-            {getText("Fluid_Capacity"), F.amountText(fc, cap)},
-            {getText("IGUI_Knox_FluidHeld"), F.amountText(fc, amt)},
-            {getText("IGUI_Knox_FluidFree"), F.amountText(fc, math.max(0, cap - amt))},
-        }
-        local right = L.infoX + L.infoW
-        for _, row in ipairs(rows) do
-            T.text(self, row[1], L.infoX, y, T.color.dim, T.fontText)
-            T.textRight(self, row[2], right, y, T.color.bright, T.fontText)
-            y = y + L.rowH
+        -- Author, 2026-12-30. Reformat only when an amount, visibility
+        -- or language changes. No temporary row tables on each frame.
+        local hidden = fc:isHiddenAmount()
+        if self.cap ~= cap or self.amt ~= amt or self.hidden ~= hidden or self.textEpoch ~= T.listEpoch then
+            self.cap, self.amt, self.hidden, self.textEpoch = cap, amt, hidden, T.listEpoch
+            self.capacityText, self.heldText = F.amountText(fc, cap), F.amountText(fc, amt)
+            self.freeText = F.amountText(fc, math.max(0, cap - amt))
         end
+        local right = L.infoX + L.infoW
+        T.text(self, getText("Fluid_Capacity"), L.infoX, y, T.color.dim, T.fontText)
+        T.textRight(self, self.capacityText, right, y, T.color.bright, T.fontText)
+        T.text(self, getText("IGUI_Knox_FluidHeld"), L.infoX, y + L.rowH, T.color.dim, T.fontText)
+        T.textRight(self, self.heldText, right, y + L.rowH, T.color.bright, T.fontText)
+        T.text(self, getText("IGUI_Knox_FluidFree"), L.infoX, y + 2 * L.rowH, T.color.dim, T.fontText)
+        T.textRight(self, self.freeText, right, y + 2 * L.rowH, T.color.bright, T.fontText)
     end
 
-    T.button(self, R.close, R.close[5], {hover = over and inRect(mx, my, R.close)})
+    self.button.hover = over and inRect(mx, my, R.close)
+    T.button(self, R.close, R.close[5], self.button)
 end
 
 -- Input ---------------------------------------------------------------------------------
@@ -209,6 +204,14 @@ end
 function I.isOpen(item)
     local w = I.instance
     return w ~= nil and item ~= nil and ownerItem(w.wrap) == item
+end
+
+function I.knoxHotReload()
+    local w = I.instance
+    if w then
+        w.color, w.button, w.textEpoch = {}, {}, nil
+        w:createChildren()
+    end
 end
 
 --- Open in place of the game's window.

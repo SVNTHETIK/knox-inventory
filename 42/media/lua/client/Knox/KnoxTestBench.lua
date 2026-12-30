@@ -504,46 +504,10 @@ function B.wounds(player)
     for _, w in ipairs(WOUND_SCENES) do B.wound(player, w.id) end
 end
 
-local function woundActions()
-    local list = {}
-    for _, w in ipairs(WOUND_SCENES) do
-        table.insert(list, {"W_" .. w.id, function(p) B.wound(p, w.id) end})
-    end
-    table.insert(list, {"Wounds", function(p) B.wounds(p) end})
-    table.insert(list, {"Heal", function(p) B.heal(p) end})
-    return list
-end
-
---- The health tab's 3D skeleton: any part broken, one a button (the author, 2026-10-19:
---- only the left thigh could be broken, the rest of the skeleton was not to be seen).
---- A broken part under the mouse goes see-through and shows its broken bone.
-local BONE_PARTS = {"Head", "Neck", "Torso_Upper", "Torso_Lower", "Groin",
-                    "UpperArm_L", "UpperArm_R", "ForeArm_L", "ForeArm_R", "Hand_L", "Hand_R",
-                    "UpperLeg_L", "UpperLeg_R", "LowerLeg_L", "LowerLeg_R", "Foot_L", "Foot_R"}
-
 function B.fracture(player, part)
     local bp = partNamed(player, part)
     if bp and not HAS.fracture(bp) then pcall(ISHealthPanel.onCheat, bp, "fracture", player, nil) end
     giveKit(player, {"Base.Splint"})
-end
-
-local function boneActions()
-    local list = {}
-    for _, part in ipairs(BONE_PARTS) do
-        table.insert(list, {"F_" .. part, function(p) B.fracture(p, part) end})
-    end
-    table.insert(list, {"Fractures", function(p) for _, part in ipairs(BONE_PARTS) do B.fracture(p, part) end end})
-    table.insert(list, {"Heal", function(p) B.heal(p) end})
-    return list
-end
-
-local function checkFractures(player)
-    local n = 0
-    local bps = player:getBodyDamage():getBodyParts()
-    for i = 0, bps:size() - 1 do
-        if bps:get(i):getFractureTime() > 0 then n = n + 1 end
-    end
-    return n >= 1, getText("IGUI_KnoxTB_Res_Fractures", n)
 end
 
 --- A kit for the health tab: what treats every wound above.
@@ -562,39 +526,6 @@ function B.heal(player)
     pcall(function() player:getBodyDamage():RestoreToFullHealth() end)
     local md = player:getModData()
     md.KnoxHeal = nil
-end
-
-local function checkHealthTab()
-    local s = KnoxScreen and KnoxScreen.instance
-    local ok = s ~= nil and s.tab == "Health" and s.health ~= nil and s.health:getIsVisible()
-    return ok, getText(ok and "IGUI_KnoxTB_Res_HealthKnox" or "IGUI_KnoxTB_Res_HealthNo")
-end
-
-local function checkHealthWounds(player)
-    local H = KnoxHealthData
-    if not H then return false, "KnoxHealthData" end
-    local destroyed, hurt = 0, 0
-    for _, z in ipairs(H.ZONES) do
-        if H.zoneState(player, z).destroyed then destroyed = destroyed + 1 end
-        if H.zoneSev(player, z) > 0 then hurt = hurt + 1 end
-    end
-    return destroyed + hurt >= 1, getText("IGUI_KnoxTB_Res_HealthZones", hurt, destroyed)
-end
-
-local function checkDash()
-    local d = KnoxDashboard and KnoxDashboard.instance
-    local ok = d ~= nil and d.shownAt ~= nil and d:getIsVisible()
-    return ok, getText(ok and "IGUI_KnoxTB_Res_DashKnox" or "IGUI_KnoxTB_Res_DashNo")
-end
-
---- Own music shared in a game with others (KnoxMusicNet): has the server answered,
---- what this player shares, hears, fetches.
-local function checkMusicNet()
-    local MN = KnoxMusicNet
-    if not MN or not MN.client() or not knoxNetHash then return false, getText("IGUI_KnoxTB_Res_MusicNetNo") end
-    local answered, share, own, heard, playing, dls = MN.status()
-    return answered and share == true, getText("IGUI_KnoxTB_Res_MusicNet",
-        answered and (share and "share=1" or "share=0") or "-", tostring(own), heard .. " (" .. playing .. ")", tostring(dls))
 end
 
 --- Everything the bench made: off the floor, out of the pockets and bags, the backpack too.
@@ -696,66 +627,6 @@ local function saveSel(id)
     w:close()
 end
 
--- Checks: read the result from the grids -------------------------------------------
-
-local function noBag() return false, getText("IGUI_KnoxTB_Res_NoBag") end
-
-local function checkFloor()
-    local s = KnoxScreen and KnoxScreen.instance
-    local v = s and s.loot and s.loot.view
-    if not v or not v.container or v.container:getType() ~= "floor" then return false, getText("IGUI_KnoxTB_Res_NoFloor") end
-    -- averaged over the frames since the last check (or since the floor was opened)
-    local n = math.max(1, v.profN or 0)
-    local per = function(ms) return string.format("%.2f", (ms or 0) / n) end
-    local fps = getAverageFPS and getAverageFPS() or 0
-    local ok = ((v.profR or 0) + (v.profB or 0)) / n < 1.0
-    -- (getText takes four values at most: two lines)
-    local text = getText("IGUI_KnoxTB_Res_FloorCost", per(v.profR), per(v.profB), tostring(v.buildCost or 0)) .. ". "
-        .. getText("IGUI_KnoxTB_Res_FloorFps", tostring(#v.layout.placed), tostring(math.floor(fps)), tostring(n))
-    v.profR, v.profB, v.profN = 0, 0, 0
-    return ok, text
-end
-
--- The big check-up (2026-10-21): what it changed --------------------------------------
-
---- The Java part of this release (v57: the fonts without a name built per draw).
-local function checkJava()
-    local v = knoxJavaVersion and tonumber(knoxJavaVersion()) or nil
-    local ok = v ~= nil and v >= 57 and T.active == true and T.javaFonts == true
-    return ok, getText("IGUI_KnoxTB_Res_Java", tostring(v or "-"), tostring(T.active), tostring(T.javaFonts))
-end
-
---- Things on their way now and the FPS (pressed while they move); the floor's costs too.
-local function checkMoving()
-    local n = 0
-    for _ in pairs(KnoxGrid.pending or {}) do n = n + 1 end
-    local fps = getAverageFPS and math.floor(getAverageFPS()) or 0
-    local text = getText("IGUI_KnoxTB_Res_Moving", n, fps)
-    local floorOk, floorText = checkFloor()
-    if floorOk ~= nil and KnoxScreen and KnoxScreen.instance and KnoxScreen.instance.loot and KnoxScreen.instance.loot.view then
-        text = text .. ". " .. floorText
-    end
-    return n >= 10 and fps >= 60, text
-end
-
---- Has the test backpack a layout (the eye on its header)?
-local function checkEye(player)
-    local bag = B.bag(player)
-    if not bag then return noBag() end
-    local has = KnoxOrder.layoutOf(bag:getInventory()) ~= nil
-    return true, getText(has and "IGUI_KnoxTB_Res_EyeYes" or "IGUI_KnoxTB_Res_EyeNo")
-end
-
---- The generator by the character, and whether the Knox window is open on it.
-local function checkGen(player)
-    local gen = B.nearGenerator(player)
-    if not gen then return false, getText("IGUI_KnoxTB_Res_GenNone") end
-    local w = KnoxGeneratorWindow and KnoxGeneratorWindow.instance
-    local open = w ~= nil and w.gen == gen
-    local state = (gen:isActivated() and "running" or "stopped") .. (gen:isConnected() and ", connected" or ", not connected")
-    return open, getText("IGUI_KnoxTB_Res_Gen", tostring(open), string.format("%.1f", gen:getFuel()), tostring(gen:getCondition()), state)
-end
-
 -- 1.0 BETA ---------------------------------------------------------------------------
 
 --- On the floor by the character: what the beta stacks and splits - feathers,
@@ -793,21 +664,6 @@ function B.perfSet(on)
     T.settings["dev.perf"] = on and "1" or "0"
     T.saveSettings()
     halo(getSpecificPlayer(0), on and "IGUI_KnoxTB_PerfOnHalo" or "IGUI_KnoxTB_PerfOffHalo")
-end
-
-local function checkPerf()
-    local v = knoxJavaVersion and tonumber(knoxJavaVersion()) or 0
-    local on = KnoxPerf ~= nil and KnoxPerf.on == true
-    return on and v >= 58, getText("IGUI_KnoxTB_Res_Perf", tostring(v), tostring(on), tostring(T.settings["dev.perf"] or "0"),
-        tostring(KnoxPerf and KnoxPerf.wrapped or 0) .. " / " .. tostring(KnoxPerf and KnoxPerf.knoxHandlers or 0))
-end
-
---- A mark in knox_perf.txt for a point's step: "<point> #<n>".
-local marks = {}
-local function mark(id)
-    marks[id] = (marks[id] or 0) + 1
-    if KnoxPerf then KnoxPerf.mark(id .. " #" .. marks[id]) end
-    halo(getSpecificPlayer(0), "IGUI_KnoxTB_PerfMark", marks[id])
 end
 
 --- The screen opened and closed 50 times, once a second, by itself (the bench goes
@@ -869,17 +725,6 @@ function B.vpBag(player)
     dirtyAll()
 end
 
---- The crosshair panel: Java part, Viewpoint's part, owned now, the switch, failed.
-local function checkVpPanel()
-    local v = knoxJavaVersion and tonumber(knoxJavaVersion()) or nil
-    local has = KnoxCompat.vpHas("panel") == true
-    local own = KnoxCrosshair ~= nil and KnoxCrosshair.owned == true
-    local failed = KnoxCrosshair ~= nil and KnoxCrosshair.failed == true
-    local on = T.switch("vp.panel") == true
-    local ok = v ~= nil and v >= 61 and has and own == on and not failed
-    return ok, getText("IGUI_KnoxTB_Res_VpPanel", tostring(v or "-"), tostring(has), tostring(on), tostring(own), tostring(failed))
-end
-
 --- The settings window (remade with pages and a scroll, 2026-10-25): open, its
 --- height against the screen's, the page shown, how tall it is and how much scrolls.
 local function checkSettings()
@@ -898,52 +743,8 @@ local function checkSettings()
         tostring(L.pages[w.page].h), tostring(L.viewH), tostring(math.floor(w:maxScroll())))
 end
 
--- the pinned post (Boosty and the roadmap, the author 2026-10-25): new again - its card
--- unread, its roadmap's opening in full; the check reads it from the news file
-local function pinnedPost()
-    local posts = KnoxNews and KnoxNews.load() or {}
-    return posts[1] and KnoxNews.isPinned(posts[1]) and posts[1] or nil
-end
-
-local function pinnedNew()
-    local p = pinnedPost()
-    if p then KnoxNews.markUnseen(p) end
-    T.settings["news.roadSeen"] = nil
-    T.saveSettings()
-end
-
-local function checkPinned()
-    local p = pinnedPost()
-    for _, post in ipairs(KnoxNews.posts or {}) do if post.roadmap then p = post break end end
-    local rows = p and #KnoxNews.road(p) or 0
-    local _, nowI = 0, 0
-    if p then _, nowI = KnoxNews.roadNow(p) end
-    return p ~= nil and rows == 14 and KnoxPinned ~= nil and KnoxRoadmap ~= nil,
-        getText("IGUI_KnoxTB_Res_Pinned", tostring(p ~= nil), tostring(rows), tostring(nowI or 0), tostring(p and KnoxNews.isSeen(p)))
-end
-
 local function openSettings()
     if not KnoxSettings.instance then KnoxSettings.open() end
-end
-
--- the item editor (the author, 2026-10-25): things to edit, the window on one of them
-local EDITOR_KIT = {"Base.Bag_Schoolbag", "Base.Bag_FannyPackFront", "Base.Jacket_Padded", "Base.Pistol", "Base.Pistol",
-                    "Base.Nails", "Base.Nails", "Base.Pen"}
-
-local function openEditor(p)
-    if p then giveKit(p, EDITOR_KIT) end   -- (from the main menu: no one to give it to)
-    if KnoxEditor then KnoxEditor.open("Base.Bag_Schoolbag") end
-end
-
-local function checkEditor()
-    local w = KnoxEditor and KnoxEditor.instance
-    if not w or not w.L then return false, getText("IGUI_KnoxTB_Res_EditorNone") end
-    local sh = getCore():getScreenHeight()
-    local t = w.store and w:target()
-    local n = w.store and #w.store.list or 0
-    local ok = w:getHeight() <= sh and w.ops ~= nil and #w.ops > 0
-    return ok, getText("IGUI_KnoxTB_Res_Editor", tostring(math.floor(w:getHeight())), tostring(sh), tostring(n),
-        t and t.name or "-", tostring(#w.ops), tostring(w:unsavedN()))
 end
 
 function B.die(player)
@@ -960,48 +761,12 @@ end
 -- the check of the new bugs; their marks: Zomboid/Lua/knox_testbench_beta9.txt.
 -- Before that: knox_testbench_0987.txt, knox_testbench_beta1.txt)
 
--- the item editor counted an error for every bag (Foxel, Guyladriel, LBBz, 2026-10-25):
--- the game's error count before the editor opens, and after
-local editorErrors0 = nil
 local function errorCount()
     local ok, n = pcall(getLuaDebuggerErrorCount)
     return ok and tonumber(n) or nil
 end
 
-local function openEditorCounted(p)
-    editorErrors0 = errorCount()
-    openEditor(p)
-end
-
-local function checkEditorErrors()
-    local n = errorCount()
-    if not editorErrors0 or not n then return false, getText("IGUI_KnoxTB_Res_NoCount") end
-    local w = KnoxEditor and KnoxEditor.instance
-    local e = KnoxEditorData and KnoxEditorData.byType("Base.Bag_Schoolbag")
-    local grp = e and e.grp or "-"
-    return n == editorErrors0 and grp == "Grp_back",
-        getText("IGUI_KnoxTB_Res_EdErrors", tostring(n - editorErrors0), grp, w and "+" or "-")
-end
-
 -- Stage 2 of the Steam reports (2026-10-28) ------------------------------------------
-
--- a white outline saved black (糕级冻雾): the options' colours; Knox's cell colour in
--- one of them is the old fault's mark (the swatch painted, then read back on "Apply")
-local function checkColors()
-    local cell = T.color.cell
-    local ok, out = true, {}
-    for _, name in ipairs({"getObjectHighlitedColor", "getWorldItemHighlightColor", "getGoodHighlitedColor",
-                           "getBadHighlitedColor", "getTargetColor", "getNoTargetColor"}) do
-        local okc, c = pcall(function() return getCore()[name](getCore()) end)
-        if okc and c then
-            local r, g, b = c:getR(), c:getG(), c:getB()
-            if math.abs(r - cell.r) < 0.01 and math.abs(g - cell.g) < 0.01 and math.abs(b - cell.b) < 0.01 then ok = false end
-            table.insert(out, string.format("%s %.2f/%.2f/%.2f", string.sub(name, 4, -6), r, g, b))
-        end
-    end
-    print("[Knox] bench colours: " .. table.concat(out, ", "))
-    return ok, getText("IGUI_KnoxTB_Res_Colors", table.concat(out, ", "))
-end
 
 -- eating, then a thing moved, the move cancelled (D, Love <3): the queue of actions
 -- written to console.txt each time it changes, for 60 s
@@ -1029,93 +794,6 @@ function B.watchQueue()
     watch = {till = getTimestampMs() + 60000, n = -1}
     print("[Knox] bench queue: watch starts")
     halo(getSpecificPlayer(0), "IGUI_KnoxTB_WatchOn")
-end
-
-local FOOD = {"Base.Apple", "Base.Crisps", "Base.WaterBottle", "Base.TinnedBeans", "Base.TinOpener"}
-local function giveFood(p) giveKit(p, FOOD) end
-
--- A flashlight and five batteries, each charged differently (the battery panel's
--- choice - the author, 2026-10-29).
-local BATTERY_CHARGES = {0.92, 0.61, 0.4, 0.2, 0.08}
-local function giveBatteries(p)
-    local inv = p:getInventory()
-    if inv:getCountTypeRecurse("Base.HandTorch") == 0 then tag(inv:AddItem("Base.HandTorch")) end
-    for _, c in ipairs(BATTERY_CHARGES) do
-        local it = tag(inv:AddItem("Base.Battery"))
-        if it then pcall(function() it:setCurrentUsesFloat(c) end) end
-    end
-    dirtyAll()
-end
-
---- Magazines and guns (the author, 2026-10-30): a pistol, its magazines empty and
---- with 7, rounds of it in the bag on the back (else the pockets), a shotgun and
---- shells, a revolver and its rounds, a laser; on the floor a box of the pistol's
---- rounds, a box of shells and rounds that fit none of these (.308).
-local function giveGuns(p)
-    local inv = p:getInventory()
-    local back = p:getClothingItem_Back()
-    local bag = back and back.getItemContainer and back:getItemContainer() or inv
-    local function add(c, ft, n)
-        local last = nil
-        for _ = 1, n or 1 do
-            if exists(ft) then last = tag(c:AddItem(ft)) end
-        end
-        return last
-    end
-    add(inv, "Base.Pistol")
-    for _, n in ipairs({0, 7}) do
-        local m = add(inv, "Base.9mmClip")
-        if m then pcall(function() m:setCurrentAmmoCount(n) end) end
-    end
-    add(bag, "Base.Bullets9mm", 30)
-    add(inv, "Base.Shotgun")
-    add(inv, "Base.ShotgunShells", 12)
-    add(inv, "Base.Revolver")
-    add(inv, "Base.Bullets357", 12)
-    add(inv, "Base.Laser")
-    local sq = p:getCurrentSquare()
-    if sq then
-        B.dumped = B.dumped or {}
-        for _, ft in ipairs({"Base.Bullets9mmBox", "Base.ShotgunShellsBox"}) do
-            local it = exists(ft) and sq:AddWorldInventoryItem(ft, 0.5, 0.5, 0)
-            if it then table.insert(B.dumped, tag(it)) end
-        end
-        for _ = 1, 20 do
-            local it = exists("Base.308Bullets") and sq:AddWorldInventoryItem("Base.308Bullets", 0.4, 0.6, 0)
-            if it then table.insert(B.dumped, tag(it)) end
-        end
-    end
-    dirtyAll()
-end
-
---- Things in every state (condition_v3, the author, 2026-10-31): a hammer at half, a
---- knife nearly worn out, a pistol at 20%, a broken screwdriver and socks, a water
---- bottle at 40%, a torch, a new knife.
-local function giveWorn(p)
-    local inv = p:getInventory()
-    local function add(ft, frac, broken)
-        local it = exists(ft) and tag(inv:AddItem(ft))
-        if not it then return nil end
-        if frac then pcall(function() it:setCondition(math.floor(it:getConditionMax() * frac + 0.5)) end) end
-        if broken then pcall(function() it:setCondition(0) it:setBroken(true) end) end
-        return it
-    end
-    add("Base.Hammer", 0.5)
-    add("Base.KitchenKnife", 0.08)
-    add("Base.Pistol", 0.2)
-    add("Base.Screwdriver", nil, true)
-    add("Base.Socks_Ankle", nil, true)
-    add("Base.HuntingKnife")
-    add("Base.HandTorch")
-    local bottle = add("Base.WaterBottle")
-    if bottle then
-        pcall(function()
-            local fc = bottle:getFluidContainer()
-            fc:Empty()
-            fc:addFluid("Water", fc:getCapacity() * 0.4)
-        end)
-    end
-    dirtyAll()
 end
 
 --- For a stack: batteries at different charges, broken screwdrivers.
@@ -1368,13 +1046,6 @@ function B.clearStuffed()
     dirtyAll()
 end
 
-local function checkPerfInv()
-    local v = knoxJavaVersion and tonumber(knoxJavaVersion()) or 0
-    local on = KnoxPerf ~= nil and KnoxPerf.on == true
-    return on, getText("IGUI_KnoxTB_Res_PerfInv", tostring(on), tostring(KnoxPerf and KnoxPerf.detail == true),
-        tostring(KnoxPerf and KnoxPerf.wrapped or 0), tostring(v))
-end
-
 -- The inventory's FPS measured by the bench itself (the author, 2026-10-28: the same
 -- steps by hand for the fourth time): the screen closed; then open and left alone,
 -- 500 bullets moved between two bags, 300 things on the floor - each of these twice
@@ -1585,297 +1256,6 @@ function B.autoPerf(player, detailed)
     -- (5 s for the clean-up and the closing to settle before the first step)
     auto = {step = 0, at = getTimestampMs() + 5000, steps = detailed and AUTO_DETAIL or AUTO_STEPS}
     autoTickOn(true)
-end
-
--- the menu radio's hiss went on in the game (FlamingDragon96)
-local function checkHiss()
-    local on = false
-    pcall(function() on = getSoundManager():isPlayingUISound("KnoxRadioStatic") end)
-    local inCar = getSpecificPlayer(0) ~= nil and getSpecificPlayer(0):getVehicle() ~= nil
-    return not on or inCar, getText("IGUI_KnoxTB_Res_Hiss", tostring(on), tostring(T.settings["menu.radio"] or "0"), tostring(inCar))
-end
-
--- the winter bar (the author, 2026-10-31): which scene the menu has now, how many
--- of its models were made, and which one is kept for the season
-local function checkBar()
-    local s = KnoxMenuScene and KnoxMenuScene.instance
-    local name = s and s.Type or "-"
-    local kept = "-"
-    pcall(function()
-        local r = KnoxStorage.reader(KnoxMenuPlace.FILE)
-        if r then
-            r:readLine()
-            kept = string.gsub(tostring(r:readLine() or "-"), "\t", " ")
-            r:close()
-        end
-    end)
-    return s ~= nil, getText("IGUI_KnoxTB_Res_Bar", name, tostring(s and s.objects and #s.objects or 0), kept)
-end
-
---- Things going back to their place (KnoxHome): what waits to go back, what places wait
---- in the test backpack.
-local function checkHome(player)
-    local L = B.layout(player)
-    if not L then return noBag() end
-    local held, homes = 0, 0
-    for _, e in ipairs(L.placed) do
-        if e.held then held = held + 1 end
-    end
-    for _ in pairs(KnoxHome and KnoxHome.homes or {}) do homes = homes + 1 end
-    return true, getText("IGUI_KnoxTB_Res_Home", homes, held, tostring(T.switch("home")))
-end
-
--- Furniture placed from anywhere (the author, 2026-11-09: "Place" wherever the thing is,
--- the Knox screen hides while the spot is picked). A chair as a world-sprite item, the way
--- the game's debug menu makes one. (furniture_seating_indoor_01_0 was half a red sofa - the author
--- 2026-11-10: "only one part, it cannot be placed"): the first one-tile moveable named a chair.
-local function chairSprite()
-    if B.chairSprite then return B.chairSprite end
-    local any = nil
-    for set = 1, 3 do
-        for i = 0, 63 do
-            local name = string.format("furniture_seating_indoor_%02d_%d", set, i)
-            local spr = getSprite(name)
-            local props = spr and spr:getProperties()
-            if props and props:has("IsMoveAble") and spr:getSpriteGrid() == nil then
-                local custom = props:has("CustomName") and props:get("CustomName") or ""
-                if string.find(string.lower(custom), "chair", 1, true) then
-                    B.chairSprite = name
-                    return name
-                end
-                any = any or name
-            end
-        end
-    end
-    B.chairSprite = any
-    return any
-end
-
-local function newChair()
-    local spr = chairSprite()
-    local it = spr and instanceItem("Moveables.Moveable")
-    if it and it:ReadFromWorldSprite(spr) then return tag(it) end
-    return nil
-end
-
-local function placeInBag(player, playerNum)
-    if not B.bag(player) then B.prepare(player, playerNum) end
-    local bag = B.bag(player)
-    local it = bag and newChair()
-    if it then bag:getInventory():AddItem(it) end
-    dirtyAll()
-end
-
-local function placeInHands(player)
-    local it = newChair()
-    if not it then return end
-    player:getInventory():AddItem(it)
-    player:setPrimaryHandItem(it)
-    player:setSecondaryHandItem(it)
-    dirtyAll()
-end
-
-local function placeNear(player)
-    local cont = nearFurniture(player)
-    if not cont then
-        halo(player, "IGUI_KnoxTB_WardrobeNone")
-        return
-    end
-    local it = newChair()
-    if it then cont:AddItem(it) end
-    dirtyAll()
-end
-
---- Where the bench's chairs are now (the check of the three place_* points).
-local function checkPlace(player)
-    local bag, hands, inv, near = 0, 0, 0, 0
-    local function count(cont, into)
-        local items = cont and cont:getItems()
-        local n = 0
-        for i = 0, (items and items:size() or 0) - 1 do
-            local it = items:get(i)
-            if it:getModData().knoxBench and instanceof(it, "Moveable") then n = n + 1 end
-        end
-        return into + n
-    end
-    local b = B.bag(player)
-    bag = count(b and b:getInventory(), bag)
-    inv = count(player:getInventory(), inv)
-    local h = player:getPrimaryHandItem()
-    if h and h:getModData().knoxBench and instanceof(h, "Moveable") then hands = 1 end
-    near = count(nearFurniture(player), near)
-    return true, getText("IGUI_KnoxTB_Res_Place", bag, hands, inv, near)
-end
-
--- The hero for the menu on the game's 42.22 (the author's console 2026-11-09: it was not written
--- since the update - NoSuchMethodError; jar v150).
-B.snapWritten = nil
-local function checkSnap()
-    local v = knoxJavaVersion and tonumber(knoxJavaVersion()) or 0
-    local ok = v >= 150 and B.snapWritten == true
-    local w = B.snapWritten == nil and "-" or tostring(B.snapWritten)
-    return ok, getText("IGUI_KnoxTB_Res_Snap", tostring(v), w)
-end
-
--- Mending clothes (rama 2026-11-04: looked for it in Knox's 3D "Inspect"; the game's one is named
--- "Holes and patches" now): a shirt with holes and what mends it, into the pockets.
-local function sewKit(player)
-    local inv = player:getInventory()
-    local shirt = tag(inv:AddItem("Base.Shirt_FormalWhite"))
-    if shirt and shirt.addRandomHole then
-        shirt:addRandomHole()
-        shirt:addRandomHole()
-    end
-    for _, ft in ipairs({"Base.Needle", "Base.Thread", "Base.DenimStrips", "Base.DenimStrips", "Base.DenimStrips"}) do
-        if exists(ft) then tag(inv:AddItem(ft)) end
-    end
-    dirtyAll()
-end
-
--- Eating and a move at once (D and Love <3, Steam, 2026-11-03: a move queued while eating shows
--- as waiting, then is cancelled when the eating ends; not seen on the bench 2026-10-28). Food that
--- leaves something behind (a can) and a drink, into the test backpack; the game prints
--- "bugged action ... cleared queue" when it drops the whole queue.
-local function eatKit(player, playerNum)
-    if not B.bag(player) then B.prepare(player, playerNum) end
-    local bag = B.bag(player)
-    if not bag then return end
-    local inv = bag:getInventory()
-    for _, ft in ipairs({"Base.Apple", "Base.WaterBottle", "Base.OpenBeans", "Base.Crisps"}) do
-        if exists(ft) then tag(inv:AddItem(ft)) end
-    end
-    dirtyAll()
-end
-
--- (all the earlier points taken off by the author, 2026-11-07: "it is all cluttered";
--- their marks are kept in Zomboid/Lua/knox_testbench_beta16.txt; the home_* points passed
--- on 2026-11-09 are kept in knox_testbench_home.txt, the ones passed 2026-11-10 in knox_testbench_1110.txt,
--- place_bag passed 2026-11-13 in knox_testbench_place.txt, the author's list of 2026-11-13
--- passed the same day in knox_testbench_list1311.txt and knox_testbench_list1311b.txt;
--- glass_red dropped: the game itself wants a thing in hand, the author kept it so;
--- count_stack passed 2026-11-14, kept in knox_testbench_count1411.txt)
--- Stacks for the count's plate (the author 2026-11-14): 12 nails alike, three keys to
--- different doors (a stack of unlike things: its count in sand).
-local function giveStacks(p)
-    local inv = p:getInventory()
-    if exists("Base.Nails") then
-        for _ = 1, 12 do tag(inv:AddItem("Base.Nails")) end
-    end
-    if exists("Base.Key1") then
-        for i = 1, 3 do
-            local k = tag(inv:AddItem("Base.Key1"))
-            if k then pcall(function() k:setKeyId(7300 + i) end) end
-        end
-    end
-    dirtyAll()
-end
-
--- The hotbar and the gun's parts (the author 2026-11-14). A thing hung on the hotbar at once:
--- on a slot named `want` (Back) if it fits there, else on the first free one it fits.
-local function hangOn(p, item, want)
-    local hb = getPlayerHotbar(p:getPlayerNum())
-    local kind = item and item:getAttachmentType()
-    if not hb or not kind or not hb.availableSlot then return end
-    local pick
-    for i, slot in pairs(hb.availableSlot) do
-        if not hb.attachedItems[i] and slot.def.attachments[kind] and hb:canBeAttached(slot, item) then
-            if want and slot.def.name == want then pick = i break end
-            pick = pick or i
-        end
-    end
-    if not pick then return end
-    local slot = hb.availableSlot[pick]
-    hb:attachItem(item, slot.def.attachments[kind], pick, slot.def, false)
-end
-
---- The hands and the back set (empties them first: what was there goes into the pockets).
-local function handsBack(p, inHands, onBack, onBelt)
-    if not B.bag(p) then B.prepare(p, p:getPlayerNum()) end
-    local hb = getPlayerHotbar(p:getPlayerNum())
-    if hb then
-        for i, it in pairs(hb.attachedItems) do
-            if hb.availableSlot[i] and hb.availableSlot[i].def.name == "Back" then hb:removeItem(it, false) end
-        end
-    end
-    local inv = p:getInventory()
-    p:setPrimaryHandItem(nil)
-    p:setSecondaryHandItem(nil)
-    if onBack and exists(onBack) then hangOn(p, tag(inv:AddItem(onBack)), "Back") end
-    if onBelt and exists(onBelt) then hangOn(p, tag(inv:AddItem(onBelt)), nil) end
-    if inHands and exists(inHands) then
-        local it = tag(inv:AddItem(inHands))
-        p:setPrimaryHandItem(it)
-        p:setSecondaryHandItem(it)
-    end
-    if hb then hb:reloadIcons() end
-    dirtyAll()
-end
-
---- A pistol with a laser on it and a red dot beside, into the pockets.
-local function gunParts(p)
-    local inv = p:getInventory()
-    local gun = exists("Base.Pistol") and tag(inv:AddItem("Base.Pistol"))
-    if gun then pcall(function() gun:attachWeaponPart(instanceItem("Base.Laser"), true) end) end
-    if exists("Base.RedDot") then tag(inv:AddItem("Base.RedDot")) end
-    dirtyAll()
-end
-
---- What the hands and the back hold now.
-local function checkHands(p)
-    local h = p:getPrimaryHandItem()
-    local hb = getPlayerHotbar(p:getPlayerNum())
-    local back = "-"
-    if hb then
-        for i, it in pairs(hb.attachedItems) do
-            if hb.availableSlot[i] and hb.availableSlot[i].def.name == "Back" then back = it:getDisplayName() end
-        end
-    end
-    return true, getText("IGUI_KnoxTB_Res_Hands", h and h:getDisplayName() or "-", back)
-end
-
---- A shoulder holster worn and a double-barrel in both hands, shells in the pockets (the game's
---- own bug in loading, KnoxReloadFix).
-local function holsterGun(p)
-    handsBack(p, "Base.DoubleBarrelShotgun", nil, nil)
-    local inv = p:getInventory()
-    if exists("Base.HolsterShoulder") then
-        local h = tag(inv:AddItem("Base.HolsterShoulder"))
-        if h then pcall(function() p:setWornItem(h:getBodyLocation(), h) end) end
-    end
-    if exists("Base.ShotgunShells") then
-        for _ = 1, 6 do tag(inv:AddItem("Base.ShotgunShells")) end
-    end
-    triggerEvent("OnClothingUpdated", p)
-    dirtyAll()
-end
-
---- Boxes of rounds into the backpack: two of 9 mm, one of shells.
-local function ammoBoxes(p)
-    if not B.bag(p) then B.prepare(p, p:getPlayerNum()) end
-    local bag = B.bag(p)
-    local inv = bag and bag:getInventory() or p:getInventory()
-    for _, ft in ipairs({"Base.Bullets9mmBox", "Base.Bullets9mmBox", "Base.ShotgunShellsBox"}) do
-        if exists(ft) then tag(inv:AddItem(ft)) end
-    end
-    dirtyAll()
-end
-
---- A rifle in both hands with an empty magazine in it, two empty magazines and 60 rounds in
---- the backpack.
-local function rifleMags(p)
-    handsBack(p, "Base.AssaultRifle", nil, nil)
-    local gun = p:getPrimaryHandItem()
-    if gun then pcall(function() gun:setContainsClip(true) gun:setCurrentAmmoCount(0) end) end
-    local bag = B.bag(p)
-    local inv = bag and bag:getInventory() or p:getInventory()
-    for _ = 1, 2 do
-        local m = exists("Base.556Clip") and tag(inv:AddItem("Base.556Clip"))
-        if m then pcall(function() m:setCurrentAmmoCount(0) end) end
-    end
-    if exists("Base.556Bullets") then
-        for _ = 1, 60 do tag(inv:AddItem("Base.556Bullets")) end
-    end
-    dirtyAll()
 end
 
 -- 1.0 audit (author, 2026-12-13). These scenes only create marked
@@ -2701,6 +2081,7 @@ function B:onMouseWheel(del)
 end
 
 function B:close()
+    if self.note then self.note:unfocus() end
     B.save()
     self:setVisible(false)
     self:removeFromUIManager()

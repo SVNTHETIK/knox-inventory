@@ -330,4 +330,27 @@ for _, size in ipairs({{1280,720,32}, {1366,768,34}, {1920,1080,48}, {2560,1440,
     g:close()
 end
 check("three-pixel frames throughout", not badFrame)
+-- Kahlua casts the quotient in a remainder to int. Exercise both real tongue
+-- draws beyond that boundary, including the first millisecond of each phase.
+do
+    local oldRect, oldBad = KnoxTheme.rect, KnoxTheme.color.badText
+    local red, n = {}, 0
+    KnoxTheme.color.badText = red
+    KnoxTheme.rect = function(_, _, _, _, _, color) if color == red then n = n + 1 end end
+    local function tongue(period, on, segments)
+        local base = 2147483650 * period
+        clock = base
+        KnoxSnake.open(host)
+        g = host.snake
+        for _, offset in ipairs({0, on - 1, on, period - 1, period}) do
+            n, clock = 0, base + offset
+            if segments == 1 then KnoxSnake.tongue(host, 0, 0, 32) else g:render() end
+            check("tongue " .. period .. " ms at " .. offset, n == ((offset < on or offset == period) and segments or 0))
+        end
+        g:close()
+    end
+    tongue(830, 340, 1)
+    tongue(1650, 270, 3)
+    KnoxTheme.rect, KnoxTheme.color.badText = oldRect, oldBad
+end
 print("snake: pass=" .. pass .. " fail=" .. fail)

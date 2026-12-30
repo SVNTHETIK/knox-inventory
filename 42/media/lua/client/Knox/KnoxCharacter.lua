@@ -25,6 +25,7 @@ require "OptionScreens/CharacterCreationProfession"
 require "ISUI/ISScrollingListBox"
 require "Knox/KnoxTheme"
 require "Knox/KnoxMenuSkin"
+if not KnoxSort then require "Knox/KnoxSort" end
 
 local T = KnoxTheme
 local S = KnoxMenuSkin
@@ -78,7 +79,8 @@ end
 --- What the info box under the lists tells: set by the row under the mouse.
 local function tell(screen, key, title, text, note, noteColor)
     local info = screen.knoxInfo
-    if info and info.key == key then return end
+    if info and info.key == key and info.title == title and info.text == text
+            and info.note == note and info.noteColor == noteColor then return end
     screen.knoxInfo = {key = key, title = title, text = text, note = note, noteColor = noteColor}
 end
 
@@ -135,9 +137,11 @@ end
 local function traitRows(filter)
     local k = keeper()
     local chosen, open = {}, {}
-    for _, it in ipairs(k.listboxTraitSelected.items) do chosen[it.item:getLabel()] = it.item end
-    for _, it in ipairs(k.listboxTrait.items) do open[it.item:getLabel()] = true end
-    for _, it in ipairs(k.listboxBadTrait.items) do open[it.item:getLabel()] = true end
+    -- Different traits can have the same translated name. The definitions
+    -- are the very same objects used by clickTrait below (audit, 2026-12-30).
+    for _, it in ipairs(k.listboxTraitSelected.items) do chosen[it.item] = true end
+    for _, it in ipairs(k.listboxTrait.items) do open[it.item] = true end
+    for _, it in ipairs(k.listboxBadTrait.items) do open[it.item] = true end
     local rows = {}
     local all = CharacterTraitDefinition.getTraits()
     for i = 0, all:size() - 1 do
@@ -145,14 +149,14 @@ local function traitRows(filter)
         local label = def:getLabel()
         local cost = def:getCost()
         local row = nil
-        if chosen[label] then
+        if chosen[def] then
             row = {def = def, state = def:isFree() and "granted" or "chosen"}
         elseif not def:isFree() and cost ~= 0 and k:isTraitEnabled(def) then
-            if open[label] then
+            if open[def] then
                 row = {def = def, state = "open"}
             else
                 row = {def = def, state = "excluded"}
-                for _, other in pairs(chosen) do
+                for other in pairs(chosen) do
                     if def:isMutuallyExclusive(other) then
                         row.by = other:getLabel()
                         break
@@ -173,7 +177,7 @@ local function traitRows(filter)
             end
         end
     end
-    table.sort(rows, function(a, b)
+    KnoxSort(rows, function(a, b)
         if a.rank ~= b.rank then return a.rank < b.rank end
         if a.cost ~= b.cost then return a.cost < b.cost end
         return a.label < b.label
@@ -245,25 +249,54 @@ local function clickTrait(self, row)
     end
 end
 
+-- Loading another preset can replace rows without changing any counts.
+-- The game's lists may also be edited in place by a mod.
+local function sameChoices(items, saved)
+    if #items ~= #saved then return false end
+    for i = 1, #items do
+        if items[i].item ~= saved[i] then return false end
+    end
+    return true
+end
+
+local function saveChoices(items, saved)
+    for i = 1, #items do saved[i] = items[i].item end
+    for i = #saved, #items + 1, -1 do saved[i] = nil end
+end
+
 --- The trait list again when what the keeper holds, or the filter, changed.
 local function syncTraits(self)
     local k = keeper()
-    local key = tostring(#k.listboxTraitSelected.items) .. "/" .. tostring(#k.listboxTrait.items) .. "/"
-        .. tostring(#k.listboxBadTrait.items) .. "/" .. tostring(self.knoxFilter) .. "/" .. tostring(k.profession)
-    if self.knoxTraitKey == key then return end
-    self.knoxTraitKey = key
+    local selected, good, bad = k.listboxTraitSelected.items, k.listboxTrait.items, k.listboxBadTrait.items
+    local saved = self.knoxChoice
+    if saved and saved.filter == self.knoxFilter and saved.profession == k.profession
+            and sameChoices(selected, saved.selected) and sameChoices(good, saved.good)
+            and sameChoices(bad, saved.bad) then return end
     local list = self.knoxTraits
     local scroll = list:getYScroll()
     list:clear()
     for _, row in ipairs(traitRows(self.knoxFilter)) do list:addItem(row.label, row) end
     list.selected = -1
     list:setYScroll(scroll)
+    saved = saved or {selected = {}, good = {}, bad = {}}
+    saveChoices(selected, saved.selected)
+    saveChoices(good, saved.good)
+    saveChoices(bad, saved.bad)
+    saved.filter, saved.profession = self.knoxFilter, k.profession
+    self.knoxChoice = saved
 end
 
 local function syncProfs(self)
     local k = keeper()
     local list = self.knoxProfs
-    if #list.items == #k.listboxProf.items then return end
+    local from, shown = k.listboxProf.items, list.items
+    if #shown == #from then
+        local same = true
+        for i = 1, #from do
+            if from[i].item ~= shown[i].item or from[i].text ~= shown[i].text then same = false break end
+        end
+        if same then return end
+    end
     list:clear()
     for _, it in ipairs(k.listboxProf.items) do list:addItem(it.text, it.item) end
     list.selected = -1
@@ -351,7 +384,7 @@ local function arrangeLook(panel)
             end
         end
     end
-    table.sort(heads, function(a, b) return a.knoxY0 < b.knoxY0 end)
+    KnoxSort(heads, function(a, b) return a.knoxY0 < b.knoxY0 end)
     -- the section the second column starts with: the one that makes the
     -- two columns closest in height
     local shiftY, best = nil, nil
@@ -418,8 +451,9 @@ function CharacterCreationMain:arrangeClothingRightSideElements(bodyLocation)
     vanillaArrangeRow(self, bodyLocation)
     local lay = oursMain(self) and self.knoxCloth
     if not lay or not lay.second[bodyLocation] then return end
+    local parts = clothingParts(self, bodyLocation)
     for i = 1, 5 do
-        local el = clothingParts(self, bodyLocation)[i]
+        local el = parts[i]
         if el then el:setX(el:getX() + lay.dx) end
     end
 end
@@ -433,15 +467,16 @@ function CharacterCreationMain:arrangeClothingUI()
     -- rows by height, top to bottom (the height the game gave them)
     local rows = {}
     for loc, combo in pairs(self.clothingCombo) do
+        local parts = clothingParts(self, loc)
         for i = 1, 5 do
-            local el = clothingParts(self, loc)[i]
+            local el = parts[i]
             if el and el.knoxY0 == nil then el.knoxY0 = el:getY() end
         end
-        table.insert(rows, {loc = loc, y = combo.knoxY0 or combo:getY()})
-        local label = self.clothingComboLabel[loc]
+        table.insert(rows, {loc = loc, y = combo.knoxY0 or combo:getY(), parts = parts})
+        local label = parts[1]
         if label then shorten(label, math.floor(colW * 0.34)) end
     end
-    table.sort(rows, function(a, b) return a.y < b.y end)
+    KnoxSort(rows, function(a, b) return a.y < b.y end)
     local half = math.ceil(#rows / 2)
     local lay = {dx = colW, second = {}}
     local lift = (#rows > half) and (rows[half + 1].y - rows[1].y) or 0
@@ -449,7 +484,7 @@ function CharacterCreationMain:arrangeClothingUI()
         local second = i > half
         lay.second[row.loc] = second
         for j = 1, 5 do
-            local el = clothingParts(self, row.loc)[j]
+            local el = row.parts[j]
             if el then el:setY(el.knoxY0 - (second and lift or 0)) end
         end
     end
@@ -652,8 +687,10 @@ local function setup(self)
                 end
             end
             for _, chip in ipairs(el.knoxChips or {}) do
-                if T.inRect(x, y, chip.rect) then
+                if T.inRect(x, y, chip.rect) and el.knoxSumArea and T.inRect(x, y, el.knoxSumArea) then
                     local kp = keeper()
+                    local current = kp.listboxTraitSelected.items[chip.index]
+                    if not current or current.item ~= chip.def or chip.def:isFree() then return true end
                     kp:removeTrait(chip.index)
                     kp:checkXPBoost()
                     return true
@@ -829,11 +866,24 @@ local function layout(self)
 
     self.knox = lay
     self.knoxInfoFor = nil
+    self.knoxTipFor = nil
     self.knoxStyleAt = 0
     setTab(self, self.knoxTab or "prof")
 end
 
 -- Drawing -------------------------------------------------------------------------
+
+-- The two static hints can stay on screen for many frames. Keep the
+-- wrapped lines on their own layout, including the translated text.
+local function hintLines(layout, key, font, width)
+    local text = getText(key)
+    local cached = layout[key]
+    if not cached or cached.text ~= text or cached.width ~= width or cached.font ~= font then
+        cached = {text = text, width = width, font = font, lines = T.wrap(text, font, width)}
+        layout[key] = cached
+    end
+    return cached.lines
+end
 
 local function drawSummary(self)
     local k, pad = self.knox, T.pad
@@ -845,12 +895,22 @@ local function drawSummary(self)
     local x, w = r[1] + pad * 2, r[3] - pad * 4
     local y = r[2] + pad * 2
     local limit = r[2] + r[4] - pad
-    local name = ""
+    local first, last = "", ""
     if self.forenameEntry and self.surnameEntry then
-        name = (self.forenameEntry:getText() or "") .. " " .. (self.surnameEntry:getText() or "")
+        first, last = self.forenameEntry:getText() or "", self.surnameEntry:getText() or ""
     end
-    local titleFont = T.javaFonts and T.makeFont("title", math.min(44, T.cell * 0.55)) or UIFont.Large
-    for _, line in ipairs(T.wrap(name, titleFont, w)) do
+    -- This layout lives until the scale or resolution changes. Keep the
+    -- type sizes, name wrapping and trait hit rectangles with it.
+    if not k.nameFont then
+        k.nameFont = T.javaFonts and T.makeFont("title", math.min(44, T.cell * 0.55)) or UIFont.Large
+        k.pointFont = T.javaFonts and T.makeFont("title", math.min(44, T.cell * 0.7)) or UIFont.Large
+    end
+    local titleFont = k.nameFont
+    if k.first ~= first or k.last ~= last or k.nameW ~= w then
+        k.first, k.last, k.nameW = first, last, w
+        k.nameLines = T.wrap(first .. " " .. last, titleFont, w)
+    end
+    for _, line in ipairs(k.nameLines) do
         T.text(self, line, x, y, T.color.bright, titleFont)
         y = y + T.fontH(titleFont)
     end
@@ -866,11 +926,11 @@ local function drawSummary(self)
     local points = kp:PointToSpend()
     T.text(self, T.upper(getText("IGUI_Knox_Char_Points")), x, y, T.color.dim, T.fontCaps)
     y = y + T.fontH(T.fontCaps) + 2
-    local big = T.javaFonts and T.makeFont("title", math.min(44, T.cell * 0.7)) or UIFont.Large
+    local big = k.pointFont
     T.text(self, (points > 0 and "+" or "") .. tostring(points), x, y, points < 0 and T.color.bad or T.color.good, big)
     y = y + T.fontH(big)
     if points < 0 then
-        for _, line in ipairs(T.wrap(getText("IGUI_Knox_Char_NoPoints"), T.fontTile, w)) do
+        for _, line in ipairs(hintLines(k, "IGUI_Knox_Char_NoPoints", T.fontTile, w)) do
             T.text(self, line, x, y, T.color.bad, T.fontTile)
             y = y + T.fontH(T.fontTile) + 1
         end
@@ -883,7 +943,9 @@ local function drawSummary(self)
     local top = y
     local scroll = math.max(0, math.min(self.knoxSumScroll or 0, self.knoxSumMax or 0))
     self.knoxSumScroll = scroll
-    self.knoxSumArea = {r[1], top, r[3], limit - top}
+    local area = self.knoxSumArea or {}
+    area[1], area[2], area[3], area[4] = r[1], top, r[3], limit - top
+    self.knoxSumArea = area
     y = y - scroll
     self:setStencilRect(r[1], top, r[3], limit - top)
 
@@ -891,7 +953,8 @@ local function drawSummary(self)
     local items = kp.listboxTraitSelected.items
     T.text(self, T.upper(getText("IGUI_Knox_Char_Traits")) .. "  " .. string.char(183) .. "  " .. tostring(#items), x, y, T.color.dim, T.fontCaps)
     y = y + T.fontH(T.fontCaps) + math.floor(pad / 2)
-    self.knoxChips = {}
+    local chips, shown, count = k.chips or {}, self.knoxChips or {}, 0
+    k.chips, self.knoxChips = chips, shown
     self.knoxChipTip = nil
     local mx, my = self:getMouseX(), self:getMouseY()
     local seen = my >= top and my < limit   -- (the mouse over the part of the list that is shown)
@@ -903,26 +966,40 @@ local function drawSummary(self)
     else
         for i, it in ipairs(items) do
             local def = it.item
-            local label = T.fit(def:getLabel() or "", T.fontTile, w - 14)
-            local cw = T.measure(T.fontTile, label) + 14
+            local chip = chips[i]
+            if not chip then chip = {rect = {}, index = i} chips[i] = chip end
+            local raw = def:getLabel() or ""
+            if chip.raw ~= raw or chip.width ~= w or chip.font ~= T.fontTile then
+                chip.raw, chip.width, chip.font = raw, w, T.fontTile
+                chip.label = T.fit(raw, T.fontTile, w - 14)
+                chip.w = T.measure(T.fontTile, chip.label) + 14
+            end
+            chip.def = def
+            local label, cw = chip.label, chip.w
             if cx + cw > x + w and cx > x then
                 cx = x
                 y = y + chipH + 4
             end
-            local cost = def:getCost()
-            local color = def:isFree() and T.color.tileFrame or (cost > 0 and T.color.good or T.color.bad)
-            local rect = {cx, y, cw, chipH}
+            local cost, free = def:getCost(), def:isFree()
+            local color = free and T.color.tileFrame or (cost > 0 and T.color.good or T.color.bad)
+            local rect = chip.rect
+            rect[1], rect[2], rect[3], rect[4] = cx, y, cw, chipH
             local over = seen and T.inRect(mx, my, rect)
-            if over then self.knoxChipTip = {def = def, rect = rect} end
-            local hot = not def:isFree() and over
+            if over then self.knoxChipTip = chip end
+            local hot = not free and over
             T.rect(self, cx, y, cw, chipH, hot and T.color.header or T.color.cell)
             T.tileFrame(self, cx, y, cw, chipH, hot and T.color.accent or color)
-            T.text(self, label, cx + 7, y + 4, def:isFree() and T.color.dim or T.color.bright, T.fontTile)
-            if not def:isFree() and y + chipH > top and y < limit then table.insert(self.knoxChips, {rect = rect, index = i}) end
+            T.text(self, label, cx + 7, y + 4, free and T.color.dim or T.color.bright, T.fontTile)
+            if not free and y + chipH > top and y < limit then
+                count = count + 1
+                shown[count] = chip
+            end
             cx = cx + cw + 4
         end
         y = y + chipH
     end
+    for i = #chips, #items + 1, -1 do chips[i] = nil end
+    for i = #shown, count + 1, -1 do shown[i] = nil end
     y = y + pad * 2
 
     -- skills the survivor starts with
@@ -988,7 +1065,7 @@ local function drawRight(self)
     local info = self.knoxInfo
     local lh = T.fontH(T.fontText) + 4
     if not info then
-        for _, line in ipairs(T.wrap(getText("IGUI_Knox_Char_Hint"), T.fontText, w)) do
+        for _, line in ipairs(hintLines(k, "IGUI_Knox_Char_Hint", T.fontText, w)) do
             T.text(self, line, x, y, T.color.dim, T.fontText)
             y = y + lh
         end
@@ -1018,11 +1095,13 @@ local function drawChipTip(self)
     local tip = self.knoxChipTip
     if not tip or not self.knox then return end
     local def, pad = tip.def, T.pad
-    if self.knoxTipFor ~= def then
+    local description = def:getDescription()
+    if self.knoxTipFor ~= def or self.knoxTipText ~= description then
         self.knoxTipFor = def
+        self.knoxTipText = description
         self.knoxTipLines = {}
         local w = math.floor(T.cell * 7)
-        for _, para in ipairs(paragraphs(def:getDescription())) do
+        for _, para in ipairs(paragraphs(description)) do
             for _, line in ipairs(T.wrap(para, T.fontText, w - pad * 2)) do table.insert(self.knoxTipLines, line) end
         end
     end
@@ -1085,14 +1164,40 @@ function CharacterCreationMain:onResolutionChange(...)
     if oursMain(self) then self.knoxKey = nil end
 end
 
+-- Hidden lists are rebuilt on the first frame of their own tab, before
+-- the children draw. The summary still follows every choice in all tabs.
+local function drawPage(self, kp)
+    if self.knoxTab == "prof" then syncProfs(self)
+    elseif self.knoxTab == "traits" then syncTraits(self) end
+    -- the game's controls are restyled as they appear (clothing ones come and go)
+    local now = getTimestampMs()
+    if now >= (self.knoxStyleAt or 0) then
+        self.knoxStyleAt = now + 400
+        local font = S.fieldFont()
+        styleTree(self.characterPanel, font, 0)
+        if styleTree(self.clothingPanel, font, 0) then self:arrangeClothingUI() end
+    end
+    -- (the game sets the appearance panel's scroll height again on every
+    -- click in it: the two columns are laid out each frame, it is cheap)
+    if self.knoxTab == "look" then self.characterPanel:positionRelativeToScrollBar() end
+    self.playButton:setEnable(kp:PointToSpend() >= 0)
+    kp.deleteBuildButton:setEnable(kp.savedBuilds.selected ~= 0)
+    S.header(self, getText("IGUI_Knox_Char_Title"), 4)
+    local a = self.avatarPanel
+    local model = a.avatarPanel
+    if model then
+        T.tileFrame(self, a:getX() + model:getX() - 2, a:getY() + model:getY() - 2, model:getWidth() + 4, model:getHeight() + 4, T.color.accent)
+    end
+    drawSummary(self)
+    drawRight(self)
+end
+
 local vanillaPrerender = CharacterCreationMain.prerender
 function CharacterCreationMain:prerender(...)
     vanillaPrerender(self, ...)
     if not oursMain(self) then return end
     T.ensure()
-    local key = tostring(T.cell) .. "/" .. tostring(T.javaFonts) .. "/" .. self.width .. "x" .. self.height
-    if self.knoxKey ~= key then
-        self.knoxKey = key
+    if S.layoutChanged(self) then
         local ok, err = pcall(layout, self)
         if not ok then
             print("[Knox] character screen: " .. tostring(err))
@@ -1104,31 +1209,7 @@ function CharacterCreationMain:prerender(...)
     -- (the game sets this while the occupation screen draws, which it no
     -- longer does; its own code and mods look the screen up by it)
     CharacterCreationProfession.instance = kp
-    local ok, err = pcall(function()
-        syncProfs(self)
-        syncTraits(self)
-        -- the game's controls are restyled as they appear (clothing ones come and go)
-        local now = getTimestampMs()
-        if now >= (self.knoxStyleAt or 0) then
-            self.knoxStyleAt = now + 400
-            local font = S.fieldFont()
-            styleTree(self.characterPanel, font, 0)
-            if styleTree(self.clothingPanel, font, 0) then self:arrangeClothingUI() end
-        end
-        -- (the game sets the appearance panel's scroll height again on every
-        -- click in it: the two columns are laid out each frame, it is cheap)
-        if self.knoxTab == "look" then self.characterPanel:positionRelativeToScrollBar() end
-        self.playButton:setEnable(kp:PointToSpend() >= 0)
-        kp.deleteBuildButton:setEnable(kp.savedBuilds.selected ~= 0)
-        S.header(self, getText("IGUI_Knox_Char_Title"), 4)
-        local a = self.avatarPanel
-        local model = a.avatarPanel
-        if model then
-            T.tileFrame(self, a:getX() + model:getX() - 2, a:getY() + model:getY() - 2, model:getWidth() + 4, model:getHeight() + 4, T.color.accent)
-        end
-        drawSummary(self)
-        drawRight(self)
-    end)
+    local ok, err = pcall(drawPage, self, kp)
     if not ok and self.knoxError ~= err then
         self.knoxError = err
         print("[Knox] character screen: " .. tostring(err))

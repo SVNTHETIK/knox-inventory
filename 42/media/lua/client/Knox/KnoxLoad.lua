@@ -65,6 +65,18 @@ end
 -- What fits what -------------------------------------------------------------------
 
 local idx = nil
+local fitCache = {}
+local indexing, staleAmmo = false, false
+
+-- Gunworks packs can register more rounds after the first hover. Drop
+-- old samples but never clear the table underneath an item constructor
+-- or a panel being built (author's audit, 2026-12-30).
+function L.invalidateAmmo()
+    if not idx or staleAmmo then return end
+    staleAmmo = true
+    fitCache = {}
+    if not indexing then idx.sample = {} end
+end
 
 local function none(s)
     if s == nil or s == "" then return nil end
@@ -82,8 +94,7 @@ end
 
 --- One of each gun, magazine and part made and read (once; the samples kept for
 --- the panel's pictures).
-function L.index()
-    if idx then return idx end
+local function buildIndex()
     local Pf = KnoxPerf
     local pt = Pf and Pf.detail and Pf.now()
     idx = {gun = {}, mag = {}, part = {}, ammo = {}, box = {}, sample = {}, anyPart = {}}
@@ -177,6 +188,17 @@ function L.index()
         end
     end
     if pt then Pf.part("load: index", pt) end
+end
+
+function L.index()
+    if indexing or (idx and not staleAmmo) then return idx end
+    indexing, staleAmmo = true, false
+    local ok, err = pcall(buildIndex)
+    indexing = false
+    if not ok then
+        idx, fitCache = nil, {}
+        error(err, 0)
+    end
     return idx
 end
 
@@ -217,7 +239,6 @@ function L.kindOf(ft)
     return nil
 end
 
-local fitCache = {}
 -- a flashlight, a radio on batteries (as KnoxGridView.batteryOf found it): its
 -- batteries light up too, the panel open or not (the author, 2026-10-30)
 local batteryFt = {}
@@ -265,7 +286,7 @@ function L.fitsOf(ft)
             for gft in pairs(x.gun) do f[gft] = true end
         end
     end
-    fitCache[ft] = f
+    if not staleAmmo then fitCache[ft] = f end
     return f
 end
 
@@ -457,7 +478,7 @@ local function piles(player, key)
     local out, boxes, seen = {}, {}, {}
     local types = {key}
     for b in pairs(idx.ammo[key] and idx.ammo[key].boxes or EMPTY) do table.insert(types, b) end
-    table.sort(types, function(a, b)
+    KnoxSort(types, function(a, b)
         if a == key or b == key then return a == key end
         return a < b
     end)
@@ -483,7 +504,7 @@ local function piles(player, key)
     end
     for _, g in ipairs(out) do g.count = #g.items end
     for _, g in ipairs(boxes) do g.count = #g.items end
-    table.sort(out, function(a, b) return a.order < b.order end)
+    KnoxSort(out, function(a, b) return a.order < b.order end)
     for _, g in ipairs(boxes) do table.insert(out, g) end
     return out
 end
@@ -515,7 +536,7 @@ local function magazines(player, mt, except)
             end
         end
     end
-    table.sort(out, function(a, b)
+    KnoxSort(out, function(a, b)
         if a.rank ~= b.rank then return a.rank > b.rank end
         return a.id < b.id
     end)
@@ -677,64 +698,6 @@ local function sendBack(player, mag, from, layouts)
     return sendHome(player, mag, homesFor(player, from), layouts)
 end
 
-local function lookBack()
-    local now = getTimestampMs()
-    if now < nextLook then return end
-    nextLook = now + LOOK_MS
-    local layouts, free, askedOf
-    for mag, w in pairs(waiting) do
-        local player = w.player
-        local at = mag:getContainer()
-        if player:isDead() then
-            waiting[mag] = nil
-        elseif at ~= player:getInventory() then
-            -- (still in the rig or the bag it was asked out of: the transfer to the pockets is in the
-            -- queue, the first look comes before it - QA, 2026-11-04. Anywhere else, or nothing queued:
-            -- the player took it somewhere, or changed their mind)
-            if at ~= w.from or not isBusy(player) then waiting[mag] = nil end
-        else
-            if askedOf ~= player then askedOf, free = player, isFree(player) end
-            if free then
-                layouts = layouts or {}
-                w.tries = w.tries + 1
-                local ok, sent = pcall(sendBack, player, mag, w.from, layouts)
-                if not ok then print("[Knox] a magazine back: " .. tostring(sent)) end
-                if not ok or not sent or w.tries >= TRIES then waiting[mag] = nil end
-            end
-        end
-    end
-    local left = false
-    for _ in pairs(waiting) do left = true break end
-    if not left then
-        looking = false
-        Events.OnTick.Remove(lookBack)
-    end
-end
-L.lookBack = lookBack
-
---- A magazine back from the pockets once free, to `from` first (sendBack).
-local function watchBack(player, mag, from)
-    waiting[mag] = {player = player, from = from, tries = 0}
-    if not looking then
-        looking = true
-        Events.OnTick.Add(lookBack)
-    end
-end
-
---- Loading of `mag` was asked for: remembered, with where it is now.
-local function noteLoading(player, mag)
-    -- (with the game's own inventory the game's way stands: the author, 2026-11-04)
-    if not T.on("inventory") or not mag or waiting[mag] or not instanceof(player, "IsoPlayer") then return end
-    waiting[mag] = {player = player, from = mag:getContainer(), tries = 0}
-    if not looking then
-        looking = true
-        Events.OnTick.Add(lookBack)
-    end
-end
-
--- A magazine put into a gun and later taken out (the author 2026-11-14: they piled up in the
--- pockets): the game takes it out as a new thing, so where it was taken from is kept on the gun
--- (its bag's id, modData knoxMagFrom) and the one taken out goes back there, as a loaded one.
 local function bagOf(player, c)
     local bag = c and c ~= player:getInventory() and c:isInCharacterInventory(player) and c:getContainingItem()
     return bag and bag:getID() or nil
@@ -746,51 +709,141 @@ local function bagById(player, id)
     return it and instanceof(it, "InventoryContainer") and it:getInventory() or nil
 end
 
-if ISInsertMagazine then
-    local new = ISInsertMagazine.new
-    function ISInsertMagazine:new(character, gun, magazine, ...)
-        pcall(function()
-            if T.on("inventory") and instanceof(character, "IsoPlayer") and gun and magazine then
-                -- (already in the pockets - loaded there a moment ago, waiting to go back: its bag
-                -- all the same; the author 2026-11-14, a magazine taken out stayed in the pockets)
-                local id = bagOf(character, magazine:getContainer())
-                local w = waiting[magazine]
-                if not id and w then id = bagOf(character, w.from) end
-                local hp = not id and magazine:getModData().knoxH
-                if hp and type(hp.k) == "string" and string.sub(hp.k, 1, 1) == "i" then
-                    id = tonumber(string.sub(hp.k, 2))
+-- B42 can replace the object in a move. On a client follow its ID, never
+-- the last other magazine of the same kind (author, 2026-12-30).
+local function watchKey(mag)
+    return isClient and isClient() and mag:getID() or mag
+end
+
+-- A busy queue alone doesn't mean this magazine is still on its way.
+-- B42's direct ID search misses a manual move to another bag (MP audit,
+-- 2026-12-30). Allow a replacement in transit, not a second trip home.
+local function stillComing(key, w, mag, inv)
+    if w.arrived or not isBusy(w.player) then return false end
+    if not mag then mag = inv:getItemWithIDRecursiv(key) end
+    if not mag then return true end
+    local c = mag:getContainer()
+    return c == w.from or (w.bag and bagOf(w.player, c) == w.bag)
+end
+
+local function lookBack()
+    local now = getTimestampMs()
+    if now < nextLook then return end
+    nextLook = now + LOOK_MS
+    local layouts, free, askedOf
+    for key, w in pairs(waiting) do
+        local player = w.player
+        local n = player:getPlayerNum()
+        if player:isDead() or not T.on("inventory") or n < 0 or n >= 4 or getSpecificPlayer(n) ~= player then
+            waiting[key] = nil
+        else
+            local inv = player:getInventory()
+            local mag = key
+            if type(key) == "number" then mag = inv:getItemWithID(key) end
+            if not mag or mag:getContainer() ~= inv then
+                -- The move to the pockets may still be queued. On ejection
+                -- the notification can also arrive before the item does.
+                local queued = not w.untilMs and stillComing(key, w, mag, inv)
+                if not queued and (not w.untilMs or now >= w.untilMs) then waiting[key] = nil end
+            elseif w.kind and mag:getFullType() ~= w.kind then
+                waiting[key] = nil
+            else
+                w.untilMs, w.arrived = nil, true
+                if askedOf ~= player then askedOf, free = player, isFree(player) end
+                if free then
+                    layouts = layouts or {}
+                    w.tries = w.tries + 1
+                    local from = w.from
+                    if w.bag then from = bagById(player, w.bag) end
+                    local ok, sent = pcall(sendBack, player, mag, from, layouts)
+                    if not ok then print("[Knox] a magazine back: " .. tostring(sent)) end
+                    if not ok or not sent or w.tries >= TRIES then waiting[key] = nil end
                 end
-                gun:getModData().knoxMagFrom = id
             end
-        end)
-        return new(self, character, gun, magazine, ...)
+        end
+    end
+    for _ in pairs(waiting) do return end
+    looking = false
+    Events.OnTick.Remove(lookBack)
+end
+L.lookBack = lookBack
+
+local function watchBack(key, entry)
+    waiting[key] = entry
+    if not looking then
+        looking = true
+        Events.OnTick.Add(lookBack)
     end
 end
 
-if ISEjectMagazine then
-    local unload = ISEjectMagazine.unloadAmmo
-    function ISEjectMagazine:unloadAmmo(...)
-        local chr, gun = self.character, self.gun
-        local had = gun and gun:isContainsClip()
-        local r = unload(self, ...)
-        pcall(function()
-            if not had or not T.on("inventory") or not instanceof(chr, "IsoPlayer") then return end
-            local md = gun:getModData()
-            local from = bagById(chr, md.knoxMagFrom)
-            md.knoxMagFrom = nil
-            -- (where from not known - in the gun since before: as a loaded one, the rig or the
-            -- chosen container; homesFor)
-            -- (the one just added: the last of its type in the pockets)
-            local items = chr:getInventory():getItems()
-            for i = items:size() - 1, 0, -1 do
-                local it = items:get(i)
-                if it:getFullType() == gun:getMagazineType() then
-                    watchBack(chr, it, from)
-                    break
-                end
+-- The game sends the new item. Knox sends only which one it was.
+function L.serverMagOut(a)
+    if not T.on("inventory") or type(a.id) ~= "number" or type(a.kind) ~= "string" then return end
+    local player = getSpecificPlayer(0)
+    if not player or player:isDead() then return end
+    local w = waiting[a.id]
+    if w and w.player == player then
+        -- Loading can start in the pockets before the ejection hint arrives.
+        if w.kind == a.kind and not w.bag and w.tries == 0 and w.from == player:getInventory() then w.bag = a.bag end
+        return
+    end
+    watchBack(a.id, {player = player, bag = a.bag, kind = a.kind, tries = 0, untilMs = getTimestampMs() + 3000})
+end
+
+function L.magOut(player, mag, from)
+    if T.on("inventory") and instanceof(player, "IsoPlayer") then
+        watchBack(mag, {player = player, bag = from, tries = 0})
+    end
+end
+
+local function noteLoading(player, mag)
+    if not T.on("inventory") or not mag or not instanceof(player, "IsoPlayer") then return end
+    local key = watchKey(mag)
+    local w, from = waiting[key], mag:getContainer()
+    if not w or w.player ~= player or (from and from ~= player:getInventory() and (w.arrived or from ~= w.from)) then
+        local bag = type(key) == "number" and bagOf(player, from) or nil
+        watchBack(key, {player = player, from = from, bag = bag, kind = mag:getFullType(), tries = 0})
+    end
+end
+
+-- The gun can still contain the *previous* magazine when the next
+-- insertion is queued. A cancelled insert must not change its destination.
+local function sourceBag(character, magazine)
+    if not T.on("inventory") or not magazine or not instanceof(character, "IsoPlayer") then return end
+    local id = bagOf(character, magazine:getContainer())
+    if id then return id end
+    local w = waiting[watchKey(magazine)]
+    if w and w.player == character then
+        id = w.bag or bagOf(character, w.from)
+        if id then return id end
+    end
+    local hp = magazine:getModData().knoxH
+    if type(hp) == "table" and type(hp.k) == "string" and string.sub(hp.k, 1, 1) == "i" then
+        return tonumber(string.sub(hp.k, 2))
+    end
+end
+
+if ISInsertMagazine then
+    local new = ISInsertMagazine.new
+    function ISInsertMagazine:new(character, gun, magazine, ...)
+        local action = new(self, character, gun, magazine, ...)
+        if action and gun and magazine then
+            local ok, id = pcall(sourceBag, character, magazine)
+            if ok then action.knoxMagFrom = id end
+        end
+        return action
+    end
+
+    local perform = ISInsertMagazine.perform
+    if perform then
+        function ISInsertMagazine:perform(...)
+            local p, gun, mag = self.character, self.gun, self.magazine
+            if self.knoxMagFrom and isClient() and p and gun and mag and gun:isContainsClip() then
+                sendClientCommand(p, "Knox", "magBag",
+                    {gun = gun:getID(), mag = mag:getID(), bag = self.knoxMagFrom})
             end
-        end)
-        return r
+            return perform(self, ...)
+        end
     end
 end
 
@@ -858,9 +911,9 @@ if ISLoadBulletsInMagazine and not L.loadWrapped then
     local new = ISLoadBulletsInMagazine.new
     -- (all its arguments: Gunworks' limit and kind of round came after these three and were
     -- lost here, so its packs' own menus loaded the plain round; the author 2026-11-06)
-    function ISLoadBulletsInMagazine:new(character, magazine, ...)
+    function ISLoadBulletsInMagazine:new(character, magazine, ammoCount, ...)
         noteLoading(character, magazine)
-        return new(self, character, magazine, ...)
+        return new(self, character, magazine, ammoCount, ...)
     end
 end
 

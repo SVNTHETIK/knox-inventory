@@ -30,7 +30,7 @@ local TRASH = {bin = true, dumpster = true}
 local TRASH_PACE = 2
 
 S.container = nil   -- the container being searched
-S.queue = {}        -- {items = {..}, ms = time it takes}: what is still to be found, in order
+S.queue = {}        -- {items = {..}, ms = time it takes}, head at S.done + 1
 S.hidden = {}       -- item -> true: not found yet (in S.container)
 S.current = {}      -- item -> true: being found right now
 S.known = {}        -- item -> true: found in a search left half-way
@@ -39,10 +39,15 @@ S.spent = 0         -- ms spent on the current thing
 S.selected = nil    -- the surroundings' container on show (S.tick)
 S.lastMs = 0
 
-function S.on()
-    -- (in a game with others: not before the server has said what the character has searched)
-    if KnoxNet and KnoxNet.mp() and not KnoxNet.ready then return false end
-    return T.switch("search")
+local foundN, countedSize, countedLayout
+local empty = {}
+
+function S.on() return T.switch("search") end
+
+-- While the character's data is coming in, keep unknown loot covered. Opening
+-- it in this interval used to mark it searched forever (MP audit, 2026-12-30).
+function S.waiting()
+    return KnoxNet and not KnoxNet.ready and KnoxNet.mp()
 end
 
 local function stop()
@@ -50,6 +55,12 @@ local function stop()
     S.container = nil
     S.queue, S.hidden, S.current = {}, {}, {}
     S.total, S.done, S.spent = 0, 0, 0
+    foundN, countedSize, countedLayout = nil, nil, nil
+end
+
+function S.leave()
+    S.selected = nil
+    if S.container then stop() end
 end
 
 --- Is this container being searched right now?
@@ -61,13 +72,18 @@ end
 --- not tiles: what the list's number shows once the search is done).
 function S.found()
     if not S.container then return 0 end
-    local n = S.container:getItems():size()
-    for _, q in ipairs(S.queue) do
-        for _, it in ipairs(q.items) do
-            if it:getContainer() == S.container then n = n - 1 end
-        end
+    local items = S.container:getItems()
+    local n = items:size()
+    if foundN and countedSize == n then return foundN end
+    -- One recount on a changed container, even when both the header and
+    -- the list ask every frame (600 items on the author's bench, 2026-12-30).
+    local known = 0
+    for i = 0, n - 1 do
+        local it = items:get(i)
+        if not S.hidden[it] and S.isKnown(it) then known = known + 1 end
     end
-    return math.max(0, n)
+    foundN, countedSize = known, n
+    return known
 end
 
 --- Is this container still to be searched (on, its mark can be kept, not looked into)?
@@ -91,7 +107,7 @@ end
 -- up and put on without a look inside is searched there too.
 local function sections()
     local screen = KnoxScreen and KnoxScreen.instance
-    return screen and screen.inventory and screen.inventory.sections or {}
+    return screen and screen.inventory and screen.inventory.sections or empty
 end
 
 local function sectioned(container)
@@ -101,9 +117,26 @@ local function sectioned(container)
     return false
 end
 
+-- A remote addition can join a stack whose first item is already known.
+-- Follow the first unknown member, advancing at most once per member for
+-- this layout. A move builds a new layout, with its own cursor.
+local function coveredMember(e, c)
+    for i = e.searchTail, #e.items do
+        local it = e.items[i]
+        if it:getContainer() == c and (S.hidden[it] or not S.isKnown(it)) then
+            e.searchTail = i
+            return it
+        end
+    end
+    e.searchTail = nil
+end
+
 --- "hidden", "current" (and how far, 0..1) or nil for a thing lying in a grid.
-function S.stateOf(item)
+function S.stateOf(item, e)
     local c = item:getContainer()
+    if c and e and e.searchTail and not S.hidden[item] and S.on() then
+        item = coveredMember(e, c) or item
+    end
     if c ~= S.container then
         -- (a container whose search waits - the surroundings' one while a bag
         -- is searched, a bag window not active, a bag on the character waiting
@@ -113,23 +146,31 @@ function S.stateOf(item)
         if c and S.on() and (c == S.selected or windowed(c) or sectioned(c)) and not S.isKnown(item) and S.needs(c) then return "hidden" end
         return nil
     end
-    if not S.hidden[item] or not S.on() then return nil end
+    if not c or not S.on() then return nil end
+    if not S.hidden[item] then
+        -- Another client may have put this here since the queue was built.
+        if not S.isKnown(item) then return "hidden" end
+        return nil
+    end
     if S.current[item] then
-        local q = S.queue[1]
+        local q = S.queue[S.done + 1]
         return "current", q and math.min(1, S.spent / q.ms) or 1
     end
     return "hidden"
 end
 
-function S.isHidden(item)
-    return S.stateOf(item) ~= nil
+function S.isHidden(item, e)
+    return S.stateOf(item, e) ~= nil
 end
 
 --- Not seen by the character: hidden in a grid, or lying unknown in a container
 --- not looked into that has no grid open (a bag in a cupboard). The search by
 --- name counts and lists only what is seen.
-function S.unseen(item)
-    if S.isHidden(item) then return true end
+function S.unseen(item, e)
+    -- This exact instance is known. A covered item or another member of
+    -- its stack may still be under search (author's audit, 2026-12-30).
+    if S.known[item] and not S.hidden[item] and (not e or not e.searchTail) then return false end
+    if S.isHidden(item, e) then return true end
     return not S.isKnown(item) and S.needs(item:getContainer())
 end
 
@@ -188,6 +229,18 @@ end
 -- (counted a few times a second, not every frame: the list draws every row each frame)
 local knownCache, knownCacheN = {}, 0
 local KNOWN_MS = 300
+local contentsEpoch = 0
+
+function S.contentsChanged()
+    foundN = nil
+    contentsEpoch = contentsEpoch + 1
+end
+
+function S.resetCharacter()
+    S.leave()
+    S.known, knownN = {}, 0
+    knownCache, knownCacheN = {}, 0
+end
 
 --- How many things in a container not searched through the character knows:
 --- found in a search left half-way, or put there. `q` (optional): only those
@@ -196,7 +249,7 @@ function S.knownIn(container, q)
     if not container then return 0 end
     local now = getTimestampMs()
     local c = knownCache[container]
-    if c and c.q == q and now - c.ms < KNOWN_MS then return c.n end
+    if c and c.q == q and c.epoch == contentsEpoch and now >= c.ms and now - c.ms < KNOWN_MS then return c.n end
     local n = 0
     local items = container:getItems()
     for i = 0, items:size() - 1 do
@@ -208,7 +261,7 @@ function S.knownIn(container, q)
         knownCacheN = knownCacheN + 1
         if knownCacheN > 500 then knownCache, knownCacheN = {}, 1 end
     end
-    knownCache[container] = {q = q, ms = now, n = n}
+    knownCache[container] = {q = q, ms = now, n = n, epoch = contentsEpoch}
     return n
 end
 
@@ -237,13 +290,23 @@ function S.markAllIn(container, depth)
     end
 end
 
+local function unknownLeft(c)
+    local items = c:getItems()
+    for i = 0, items:size() - 1 do
+        local it = items:get(i)
+        if not S.isKnown(it) and not (it.isHidden and it:isHidden()) then return true end
+    end
+    return false
+end
+
 --- A container has been chosen in the surroundings: start (or take up) its
 --- search if it has not been looked into. `layout`: its grid, just built.
 --- @return boolean true = a search is on, the container is not to be marked as seen yet
-function S.begin(container, layout)
+function S.begin(container, layout, fresh)
     stop()
     if not S.on() or not container or not layout then return false end
     if not KnoxLootPanel.canMark(container) or KnoxLootPanel.isSeen(container) then return false end
+    if S.waiting() then S.selected = container return true end
     -- A body: what it wears and what hangs on it is in plain sight - the
     -- character is standing over it - and is not searched for. Only what is in
     -- its pockets is. (A player's remark, 2026-10-13: "why look for the clothes
@@ -265,10 +328,10 @@ function S.begin(container, layout)
     end
     local tiles = {}
     for _, e in ipairs(layout.placed) do
-        if not e.ghost and not e.reserved then
+        if not e.ghost and not e.reserved and e.item:getContainer() == container then
             local known = true
             for _, it in ipairs(e.items) do
-                if not S.isKnown(it) then known = false end
+                if not S.isKnown(it) then known = false break end
             end
             if known then
                 -- (carried before, or found earlier: nothing to look for)
@@ -279,9 +342,16 @@ function S.begin(container, layout)
             end
         end
     end
-    if #tiles == 0 then return false end
+    if #tiles == 0 then
+        -- A remote transfer may precede the very first search tick. Never
+        -- mark the replacement seen on the strength of the old empty grid.
+        if not fresh and unknownLeft(container) then
+            return S.begin(container, KnoxGrid.build(container, getPlayer(), true), true)
+        end
+        return false
+    end
     -- found row after row, left to right
-    table.sort(tiles, function(a, b)
+    KnoxSort(tiles, function(a, b)
         if a.y ~= b.y then return a.y < b.y end
         return a.x < b.x
     end)
@@ -299,6 +369,7 @@ function S.begin(container, layout)
         table.insert(S.queue, {items = items, ms = math.max(40, math.min(MAX_MS, BASE_MS + CELL_MS * (w * h - 1)) * pace)})
     end
     S.total, S.done, S.spent = #S.queue, 0, 0
+    countedLayout = layout
     S.lastMs = getTimestampMs()
     for _, it in ipairs(S.queue[1].items) do S.current[it] = true end
     return true
@@ -310,6 +381,7 @@ end
 --- surroundings; one done or left, the next takes up from where it was.
 function S.tick(selected, layout)
     S.selected = selected
+    if S.waiting() then return end
     local want, wantLayout = selected, layout
     local win = KnoxContainerWindow and KnoxContainerWindow.active
     if win and win.view and not win.foldMs and S.needs(win.view.container) then
@@ -335,38 +407,46 @@ function S.tick(selected, layout)
         stop()
         return
     end
+    if countedLayout ~= wantLayout then countedLayout, foundN = wantLayout, nil end
     local now = getTimestampMs()
-    local dt = math.min(100, now - S.lastMs)
+    local dt = math.max(0, math.min(100, now - S.lastMs))
     S.lastMs = now
     if isGamePaused() then return end
     KnoxSearchSound.rummage()
     S.spent = S.spent + dt
-    local q = S.queue[1]
+    local q = S.queue[S.done + 1]
     -- (a thing that is gone meanwhile takes no time)
     while q do
-        local here = false
+        local here
         for _, it in ipairs(q.items) do
-            if it:getContainer() == S.container then here = true end
+            if it:getContainer() == S.container then here = it break end
         end
+        q.lead = here
         if here and S.spent < q.ms then break end
         if here then
             S.spent = S.spent - q.ms
-            KnoxSearchSound.found(q.items[1])   -- (a stack: one sound)
+            KnoxSearchSound.found(here)   -- (a stack: one sound)
         end
         for _, it in ipairs(q.items) do
             S.hidden[it], S.current[it] = nil, nil
-            S.markKnown(it)
-            if here and KnoxGridView then KnoxGridView.settle[it] = now end   -- found: it settles into its cells
+            if it:getContainer() == S.container then
+                S.markKnown(it)
+                if foundN then foundN = foundN + 1 end
+                if KnoxGridView then KnoxGridView.settle[it] = now end   -- found: it settles into its cells
+            end
         end
-        table.remove(S.queue, 1)
         S.done = S.done + 1
-        q = S.queue[1]
+        S.queue[S.done] = nil
+        q = S.queue[S.done + 1]
         if q then
             for _, it in ipairs(q.items) do S.current[it] = true end
         end
     end
     if not q then
         local c = S.container
+        -- The last tile may be gone, or a new stack may have arrived without
+        -- a change in count. Recheck once before marking the whole container.
+        if unknownLeft(c) and S.begin(c, KnoxGrid.build(c, getPlayer(), true), true) then return end
         stop()
         KnoxLootPanel.markSeen(c)
     end
@@ -396,11 +476,14 @@ local function markKit()
     -- (in a game with others: once the server has said what the character knows)
     if KnoxNet and KnoxNet.mp() and not KnoxNet.ready then return end
     Events.OnTick.Remove(markKit)
-    if kitFor and kitFor.getInventory then S.markAllIn(kitFor:getInventory()) end
+    if kitFor and kitFor.getInventory and (not getSpecificPlayer or getSpecificPlayer(0) == kitFor) then
+        S.markAllIn(kitFor:getInventory())
+    end
     kitFor = nil
 end
 Events.OnNewGame.Add(function(player)
     if not player then return end
+    if kitFor then Events.OnTick.Remove(markKit) end
     kitFor, kitTicks = player, 0
     Events.OnTick.Add(markKit)
 end)

@@ -166,7 +166,7 @@ function KnoxSplitDialog:onMouseDown(x, y)
         -- or moved while the dialog was up)
         local live = {}
         for _, it in ipairs(self.entity.items) do
-            if it:getContainer() == self.view.container then table.insert(live, it) end
+            if it:getContainer() == self.view.container and not KnoxGrid.pending[it] then table.insert(live, it) end
         end
         if #live >= 2 then
             local e = {item = live[1], items = live, w = self.entity.w, h = self.entity.h}

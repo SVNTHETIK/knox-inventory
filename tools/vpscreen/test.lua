@@ -8,12 +8,12 @@ local function check(name, ok, info)
 end
 
 -- Viewpoint's Lua, as its files have it: its own screen, never to be shown here
-local vp = {opened = {}, closed = 0, released = 0, selected = {}}
+local vp = {opened = {}, closed = 0, released = 0, selected = {}, up = false}
 ViewpointInventory = {
-    open = function(how) table.insert(vp.opened, how) return true end,
-    close = function() vp.closed = vp.closed + 1 end,
-    release = function() vp.released = vp.released + 1 end,
-    up = function() return false end,
+    open = function(how) table.insert(vp.opened, how) vp.up = true return true end,
+    close = function() vp.closed = vp.closed + 1 vp.up = false end,
+    release = function() vp.released = vp.released + 1 vp.up = false end,
+    up = function() return vp.up end,
 }
 ViewpointLoot = {select = function(_, c) table.insert(vp.selected, c) end}
 local asked = {}
@@ -153,9 +153,13 @@ check("heart: the game's click", Viewpoint.Loot.openScreen("health") == false an
 breaks = true
 tab()
 check("failed: Viewpoint's own", #vp.opened == 1 and Knox.viewpointLookAfter == false, #vp.opened)
-JAVA.open = false
+check("failed: native screen keeps cursor until it closes", JAVA.open and vp.up)
+ViewpointLoot.select(PLAYER, FRIDGE)
+check("failed: loot selection follows the native screen", vp.selected[1] == FRIDGE)
+javaLetGo()
+check("failed: view off releases native screen", not vp.up and vp.released == 1)
 breaks = false
-vp.opened = {}
+vp.opened, vp.selected = {}, {}
 
 -- a controller, the tutorial: all Viewpoint's
 forPlayer = false
@@ -163,7 +167,70 @@ ViewpointInventory.open("pad")
 ViewpointLoot.select(PLAYER, FRIDGE)
 check("not Knox's player: Viewpoint's", #vp.opened == 1 and vp.selected[1] == FRIDGE and KnoxScreen.instance == nil)
 check("not Knox's player: its sidebar", Viewpoint.Loot.openScreen("health") == true and asked[1] == "health")
+ViewpointInventory.close()
 forPlayer = true
+
+-- Switching input or re-enabling inventory must not strand the other
+-- window (the author, 2026-12-30). Viewpoint polls up before the toggle.
+local closed = vp.closed
+forPlayer = false
+tab()
+forPlayer = true
+frame()
+check("pad to mouse: Viewpoint still owns the open screen", JAVA.open and vp.up and not KnoxScreen.instance)
+tab()
+check("pad to mouse: one Tab closes the owner", not vp.up and not KnoxScreen.instance and vp.closed == closed + 1)
+if KnoxScreen.instance then KnoxScreen.instance:close() end
+JAVA.open, vp.up = false, false
+tab()
+local previous = KnoxScreen.instance
+forPlayer = false
+frame()
+check("mouse to pad: existing Knox screen still answers", JAVA.open and KnoxScreen.instance == previous)
+tab()
+check("mouse to pad: owner closes once", not JAVA.open and not vp.up and not KnoxScreen.instance)
+if KnoxScreen.instance then KnoxScreen.instance:close() end
+JAVA.open, vp.up = false, false
+forPlayer = true
+tab()
+previous = KnoxScreen.instance
+previous:close()
+javaLetGo() -- player died or left the game
+check("exit retains no Knox window", not luaHolds(ViewpointInventory, previous) and not luaHolds(C, previous))
+local routed = ViewpointInventory.open
+C.routeViewpointScreen()
+check("installing the route twice keeps one wrapper", routed == ViewpointInventory.open)
+local oldInv, choose, sidebar = ViewpointInventory, ViewpointLoot.select, Viewpoint.Loot.openScreen
+ViewpointInventory = {
+    open = function() vp.up = true return true end,
+    close = function() vp.up = false end,
+    release = function() vp.up = false end,
+    up = function() return vp.up end,
+}
+C.routeViewpointScreen()
+check("replacing Viewpoint inventory leaves the other wrappers intact",
+    choose == ViewpointLoot.select and sidebar == Viewpoint.Loot.openScreen)
+check("old inventory is released", not luaHolds(ViewpointLoot, oldInv) and not luaHolds(Viewpoint, oldInv))
+forPlayer = false
+tab()
+forPlayer = true
+C.knoxHotReload()
+frame()
+check("a native screen survives the Knox reload", vp.up and JAVA.open)
+javaLetGo()
+check("Viewpoint release clears the owner on exit", not vp.up and not ViewpointInventory.knoxNative)
+local oldLoot, invOpen = ViewpointLoot, ViewpointInventory.open
+ViewpointLoot = {select = function(_, c) table.insert(vp.selected, c) end}
+C.routeViewpointScreen()
+check("replacing Viewpoint loot keeps the inventory hook", invOpen == ViewpointInventory.open
+    and sidebar == Viewpoint.Loot.openScreen and not luaHolds(ViewpointInventory, oldLoot))
+KnoxMenuOrder = {instance = {}}
+check("order editor requests the pointer", C.windowOpen())
+KnoxMenuOrder.instance = nil
+KnoxMenuNewsReader = {instance = {}}
+check("roadmap requests the pointer", C.windowOpen())
+KnoxMenuNewsReader.instance = nil
+check("last window closed", not C.windowOpen())
 
 -- a Viewpoint before 0.1.7: the old route stays
 ViewpointInventory = nil
@@ -172,5 +239,34 @@ check("no such screen: the old route", C.routeViewpointScreen() == false)
 ViewpointInventory = {open = function() end}
 C.luaMissing = {}
 check("part of it gone: left alone", C.routeViewpointScreen() == true and #C.luaMissing == 3, #C.luaMissing)
+
+-- A Gunworks pack can extend a family after another pack used it.
+local rounds = {}
+local reads = 0
+local ammo = {
+    AmmoFamilies = {calibre = rounds}, ItemAmmoFamily = {Magazine = "calibre"},
+    GetFamilyForItem = function(item) return item.family end,
+    GetAutomaticReloadAmmoType = function() return nil end,
+}
+function ammo.GetBulletTypesForFamily(family)
+    reads = reads + 1
+    local keys = {}
+    for i, entry in ipairs(ammo.AmmoFamilies[family]) do keys[i] = entry.type end
+    return keys
+end
+getActivatedMods = function() return {contains = function(_, id) return id == "\\SWMG" end} end
+require = function() return ammo end
+local mag = {family = "calibre"}
+check("family registered without ammo", not C.roundFits(mag, "first"))
+rounds[1] = {type = "first"}
+check("late registration after empty family", C.roundFits(mag, "first"))
+rounds[2] = {type = "second"}
+check("second pack extends a known family", C.roundFits(mag, "second"))
+local before = reads
+for i = 1, 200 do C.roundFits(mag, "first") end
+check("unchanged family does not rebuild", reads == before)
+ammo.AmmoFamilies.calibre = {{type = "new"}, {type = "other"}}
+check("replacement after reload forgets the old rounds", C.roundFits(mag, "new") and not C.roundFits(mag, "first"))
+check("lookup by item agrees", C.roundsOfType("Magazine")[1] == "new")
 
 print("DONE pass=" .. pass .. " fail=" .. fail)

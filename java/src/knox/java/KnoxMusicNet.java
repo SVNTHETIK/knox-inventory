@@ -4,6 +4,8 @@ import java.io.File;
 import java.io.FileInputStream;
 import java.io.InputStream;
 import java.io.RandomAccessFile;
+import java.nio.file.Files;
+import java.nio.file.StandardCopyOption;
 import java.security.MessageDigest;
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -68,6 +70,10 @@ public class KnoxMusicNet {
             if (k.equals(ext)) return true;
         }
         return false;
+    }
+
+    static boolean sizeOk(double size) {
+        return size > 0 && size <= MAX_BYTES && size == (long) size;
     }
 
     static String kindOf(File f) {
@@ -160,6 +166,7 @@ public class KnoxMusicNet {
                 long size = f.length(), mtime = f.lastModified();
                 String ext = kindOf(f);
                 String hex = (ext != null && size > 0 && size <= MAX_BYTES && audioFile(f, ext)) ? sha256(f) : null;
+                if (f.length() != size || f.lastModified() != mtime) return;
                 BY_PATH.put(key, new Hashed(size, mtime, hex));
                 if (hex != null) BY_HASH.putIfAbsent(hex, f);
             } finally {
@@ -195,8 +202,9 @@ public class KnoxMusicNet {
         if (f == null) return null;
         Hashed h = known(f);
         if (h == null || !hex.equals(h.hex)) return null;
+        if (!(index >= 0 && index < MAX_BYTES / CHUNK && index == (int) index)) return null;
         long at = (long) index * CHUNK;
-        if (index < 0 || at >= h.size) return null;
+        if (at >= h.size) return null;
         int n = (int) Math.min(CHUNK, h.size - at);
         byte[] b = new byte[n];
         try (RandomAccessFile raf = new RandomAccessFile(f, "r")) {
@@ -239,12 +247,8 @@ public class KnoxMusicNet {
         File f = BY_HASH.get(hex);
         if (f != null) {
             Hashed h = known(f);
-            if (f.isFile() && (h == null || hex.equals(h.hex))) return f;
-            BY_HASH.remove(hex);
-        }
-        for (String k : KINDS) {
-            File c = cached(hex, k);
-            if (c.isFile()) return c;
+            if (h != null && hex.equals(h.hex) && f.isFile()) return f;
+            BY_HASH.remove(hex, f);
         }
         return null;
     }
@@ -256,14 +260,25 @@ public class KnoxMusicNet {
      */
     @LuaMethod(name = "knoxNetHave", global = true)
     public static double knoxNetHave(String hex, double size, String ext) {
-        if (!isHex(hex) || !isKind(ext) || size <= 0 || size > MAX_BYTES) return -2;
+        if (!isHex(hex) || !isKind(ext) || !sizeOk(size)) return -2;
         File c = cached(hex, ext);
         if (c.isFile() && c.length() == (long) size) {
-            c.setLastModified(System.currentTimeMillis());
-            BY_HASH.put(hex, c);
-            return 1;
+            // Author, 2026-12-30. A stale cache name (or an edited local
+            // track) is not proof of content. Check once off the game thread.
+            Hashed h = known(c);
+            if (h == null) {
+                hashLater(c);
+                return -1;
+            }
+            if (hex.equals(h.hex)) {
+                c.setLastModified(System.currentTimeMillis());
+                BY_PATH.put(c.getAbsolutePath(), new Hashed(h.size, c.lastModified(), hex));
+                BY_HASH.put(hex, c);
+                return 1;
+            }
         }
-        if (BY_HASH.containsKey(hex) && fileOf(hex) != null) return 1;
+        File local = fileOf(hex);
+        if (local != null && local.length() == (long) size) return 1;
         boolean waiting = false;
         for (File f : ownOfSize((long) size)) {
             Hashed h = known(f);
@@ -314,20 +329,22 @@ public class KnoxMusicNet {
 
     /** The parts of a file of this hash are to come (false: not taken). */
     @LuaMethod(name = "knoxNetRecvBegin", global = true)
-    public static boolean knoxNetRecvBegin(String hex, double size, String ext) {
-        if (!isHex(hex) || !isKind(ext) || size <= 0 || size > MAX_BYTES) return false;
+    public static synchronized boolean knoxNetRecvBegin(String hex, double size, String ext) {
+        if (!isHex(hex) || !isKind(ext) || !sizeOk(size)) return false;
         Receiving r = RECV.get(hex);
-        if (r != null && r.state > 0) return true;
-        if (r != null) RECV.remove(hex);
-        File part = new File(cacheDir(), hex + ".part");
+        if (r != null && r.state > 0) return r.size == (long) size && r.ext.equals(ext);
+        if (r != null) RECV.remove(hex, r);
+        Receiving n = null;
         try {
-            Receiving n = new Receiving(hex, (long) size, ext, part);
-            n.raf = new RandomAccessFile(part, "rw");
+            // A cancelled verifier can still be reading its own partial file
+            // when a new transfer of the same hash starts.
+            n = new Receiving(hex, (long) size, ext, File.createTempFile(hex + ".", ".part", cacheDir()));
+            n.raf = new RandomAccessFile(n.part, "rw");
             n.raf.setLength(n.size);
             RECV.put(hex, n);
             return true;
         } catch (Throwable t) {
-            part.delete();
+            if (n != null) fail(n);
             return false;
         }
     }
@@ -337,12 +354,12 @@ public class KnoxMusicNet {
      * checked: knoxNetRecvState), -1 refused (the file given up).
      */
     @LuaMethod(name = "knoxNetRecv", global = true)
-    public static double knoxNetRecv(String hex, double index, String b64) {
+    public static synchronized double knoxNetRecv(String hex, double index, String b64) {
         Receiving r = isHex(hex) ? RECV.get(hex) : null;
         if (r == null || r.state == -1) return -1;
         if (r.state != 1 || r.raf == null) return 0;   // (a part again, the whole already here)
         int i = (int) index;
-        if (i < 0 || i >= r.parts || b64 == null) return fail(r);
+        if (index != i || i < 0 || i >= r.parts || b64 == null || b64.length() > ((CHUNK + 2) / 3) * 4) return fail(r);
         if (r.got.get(i)) return 0;
         byte[] b;
         try {
@@ -376,36 +393,49 @@ public class KnoxMusicNet {
 
     /** The whole file: its hash as said, then into the cache (the oldest out past its limit). */
     static void check(Receiving r) {
-        String hex = sha256(r.part);
+        String hex = RECV.get(r.hex) == r ? sha256(r.part) : null;
         if (!r.hex.equals(hex) || !audioFile(r.part, r.ext)) {
-            r.part.delete();
-            r.state = -1;
+            fail(r);
             return;
         }
         File to = cached(r.hex, r.ext);
-        to.delete();
-        if (!r.part.renameTo(to)) {
-            r.part.delete();
-            r.state = -1;
-            return;
+        synchronized (KnoxMusicNet.class) {
+            if (RECV.get(r.hex) != r) {
+                fail(r);
+                return;
+            }
+            try {
+                Files.move(r.part.toPath(), to.toPath(), StandardCopyOption.REPLACE_EXISTING);
+            } catch (java.io.IOException | SecurityException ex) {
+                fail(r);
+                return;
+            }
+            BY_PATH.put(to.getAbsolutePath(), new Hashed(r.size, to.lastModified(), hex));
+            BY_HASH.put(r.hex, to);
+            r.state = 3;
         }
-        BY_HASH.put(r.hex, to);
-        prune(to);
-        r.state = 3;
+        prune(to, CACHE_BYTES);
     }
 
-    static void prune(File keep) {
-        File[] files = cacheDir().listFiles();
+    static void prune(File keep, long limit) {
+        File[] files = cacheDir().listFiles(f -> {
+            String name = f.getName();
+            return name.lastIndexOf('.') == 64 && isHex(name.substring(0, 64)) && kindOf(f) != null && f.isFile();
+        });
         if (files == null) return;
         long total = 0;
         for (File f : files) total += f.length();
-        if (total <= CACHE_BYTES) return;
+        if (total <= limit) return;
         Arrays.sort(files, (a, b) -> Long.compare(a.lastModified(), b.lastModified()));
         for (File f : files) {
-            if (total <= CACHE_BYTES) break;
-            if (f.equals(keep) || f.getName().endsWith(".part")) continue;
-            total -= f.length();
-            f.delete();
+            if (total <= limit) break;
+            if (f.equals(keep)) continue;
+            long bytes = f.length();
+            if (f.delete()) {
+                total -= bytes;
+                BY_PATH.remove(f.getAbsolutePath());
+                BY_HASH.remove(f.getName().substring(0, 64), f);
+            }
         }
     }
 
@@ -414,8 +444,9 @@ public class KnoxMusicNet {
     public static double knoxNetRecvState(String hex) {
         Receiving r = isHex(hex) ? RECV.get(hex) : null;
         if (r == null) return 0;
-        if (r.state == 3 || r.state == -1) RECV.remove(hex);
-        return r.state;
+        int state = r.state;
+        if (state == 3 || state == -1) RECV.remove(hex, r);
+        return state;
     }
 
     /** The first part still missing (to ask for again), -1 for none. */
@@ -428,7 +459,7 @@ public class KnoxMusicNet {
     }
 
     @LuaMethod(name = "knoxNetRecvCancel", global = true)
-    public static void knoxNetRecvCancel(String hex) {
+    public static synchronized void knoxNetRecvCancel(String hex) {
         Receiving r = isHex(hex) ? RECV.remove(hex) : null;
         if (r != null && r.state == 1) {
             r.close();
@@ -443,7 +474,7 @@ public class KnoxMusicNet {
         BY_HASH.remove(hex);
         for (String k : KINDS) {
             File c = cached(hex, k);
-            if (c.isFile()) c.delete();
+            if (c.isFile() && c.delete()) BY_PATH.remove(c.getAbsolutePath());
         }
     }
 
@@ -457,7 +488,7 @@ public class KnoxMusicNet {
     }
 
     static boolean slotOk(double slot) {
-        return slot >= 0 && slot < SLOTS;
+        return slot >= 0 && slot < SLOTS && slot == (int) slot;
     }
 
     /** Play the file of this hash in slot 0..3 from posMs, at a volume, paused or not. */

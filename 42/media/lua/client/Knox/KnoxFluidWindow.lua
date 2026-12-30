@@ -18,6 +18,7 @@ require "Knox/KnoxTheme"
 require "Knox/KnoxWindowDrag"
 require "Knox/KnoxThread"
 require "Knox/KnoxSlotPicker"
+require "Knox/KnoxBattery"
 
 KnoxFluidWindow = KnoxFluidWindow or ISPanel:derive("KnoxFluidWindow")
 local F = KnoxFluidWindow
@@ -37,10 +38,14 @@ local function ownerItem(side)
     return nil
 end
 
-local function colorOf(fc)
+local function colorOf(fc, out)
     local c = fc and fc:getColor()
-    if not c then return T.color.liquid end
-    return {r = c:getRedFloat(), g = c:getGreenFloat(), b = c:getBlueFloat()}
+    local r, g, b
+    if c then r, g, b = c:getRedFloat(), c:getGreenFloat(), c:getBlueFloat()
+    else r, g, b = T.color.liquid.r, T.color.liquid.g, T.color.liquid.b end
+    if out.r == r and out.g == g and out.b == b then return out, false end
+    out.r, out.g, out.b = r, g, b
+    return out, true
 end
 
 local function amountText(fc, v)
@@ -48,24 +53,33 @@ local function amountText(fc, v)
     return FluidUtil.getAmountFormatted(v)
 end
 
---- Carried items whose fluid the player can pour (pockets, bags, hands).
-local function carriedFluidItems(player, except)
-    local out = {}
-    local function walk(c, depth)
-        local items = c:getItems()
-        for i = 0, items:size() - 1 do
-            local it = items:get(i)
-            local fc = it:getFluidContainer()
-            if fc and fc:canPlayerEmpty() and it ~= except and not (KnoxSearch and KnoxSearch.unseen(it)) then
-                table.insert(out, it)
-            end
-            if depth < 3 and instanceof(it, "InventoryContainer") and it:getInventory() then
-                walk(it:getInventory(), depth + 1)
-            end
-        end
+-- Author, 2026-12-30. B42's validateContainer also accepts another
+-- player's inventory, or the same ID after the object was replaced.
+local function carried(player, it, exact)
+    if exact then return KnoxBattery.available(player, it) end
+    return it:getOutermostContainer() == player:getInventory() and not it:getIsCraftingConsumed()
+end
+
+function F.available(player, wrap, exact)
+    if not ISFluidUtil.validateContainer(wrap) then return false end
+    local owner = wrap:getOwner()
+    if not owner then return false end
+    local source = owner
+    if wrap:isResource() then source = wrap:getFluidResource() end
+    if not source or source:getFluidContainer() ~= wrap:getFluidContainer() then return false end
+    if instanceof(owner, "InventoryItem") then
+        return carried(player, owner, exact)
     end
-    walk(player:getInventory(), 0)
-    return out
+    local sq = owner.getSquare and owner:getSquare()
+    local d = ISFluidUtil.isoMaxPanelDist + 0.5
+    return sq and math.floor(player:getZ()) == sq:getZ() and math.abs(player:getX() - sq:getX()) <= d
+        and math.abs(player:getY() - sq:getY()) <= d and SafeHouse.isSafehouseAllowInteract(sq, player)
+end
+
+local function pourable(left, right, it)
+    if it == left or it == right then return false end
+    local fc = it:getFluidContainer()
+    return fc and fc:canPlayerEmpty()
 end
 
 -- A slot as the quick pick panel sees it: where it is on screen.
@@ -86,11 +100,11 @@ function KnoxFluidWindow:new(player, container, source)
     o.player = player
     o.playerNum = player and player:getPlayerNum() or 0
     o.home = container
-    o.isIso = not (container:isItem() or container:isResource())
     -- as the game: the container goes left when it was asked as the source or has fluid in it
     local left = source or not container:getFluidContainer():isEmpty()
-    o.left = {wrap = left and container or nil}
-    o.right = {wrap = (not left) and container or nil}
+    o.left = {wrap = left and container or nil, color = {}}
+    o.right = {wrap = (not left) and container or nil, color = {}}
+    o.mixedColor = {}
     o.frac = 1
     o.amount, o.maxPour, o.canPour = 0, 0, false
     o.background = false
@@ -143,10 +157,9 @@ end
 
 --- Can this item go into that side? (as the game's verify: pourable, carried, not the other side's)
 function KnoxFluidWindow:accepts(side, item)
-    if self.locked or not item or (side.wrap and not ownerItem(side) and side.wrap == self.home) then return false end
+    if self.locked or self.foldMs or not item or not self:isItemSide(side) then return false end
     local fc = item:getFluidContainer()
-    if not fc or not fc:canPlayerEmpty() or not item:isInPlayerInventory() then return false end
-    return item ~= ownerItem(self:other(side))
+    return fc and fc:canPlayerEmpty() and item ~= ownerItem(self:other(side)) and carried(self.player, item, true) or false
 end
 
 --- Is this item in one of the open fluid window's slots? (its tile or slot
@@ -158,19 +171,23 @@ end
 
 --- The slot's stand-in for the quick pick panel.
 function KnoxFluidWindow:refOf(side)
-    if not side.ref then side.ref = setmetatable({win = self, side = side}, SlotRef) end
+    if not side.ref then
+        side.ref = setmetatable({win = self, side = side}, SlotRef)
+        side.ref.pick = function(it) self:setSide(side, it) end
+    end
     return side.ref
 end
 
 --- Carried containers that can go into this side (kept for half a second).
 function KnoxFluidWindow:candidates(side)
-    local now = getTimestampMs()
-    if side.cands and now - side.candsMs < 500 then return side.cands end
+    local now, epoch = getTimestampMs(), KnoxGrid and KnoxGrid.pendingEpoch
+    local inv = self.player:getInventory()
+    if side.cands and side.inv == inv and side.epoch == epoch and now - side.candsMs < 500 then return side.cands end
     local out = {}
-    for _, it in ipairs(carriedFluidItems(self.player, ownerItem(self:other(side)))) do
-        if it ~= ownerItem(side) and self:accepts(side, it) then table.insert(out, it) end
+    if not self.locked and self:isItemSide(side) then
+        KnoxBattery.collect(inv, 0, out, pourable, ownerItem(self.left), ownerItem(self.right))
     end
-    side.cands, side.candsMs = out, now
+    side.cands, side.candsMs, side.inv, side.epoch = out, now, inv, epoch
     return out
 end
 
@@ -180,6 +197,7 @@ function KnoxFluidWindow:isItemSide(side)
 end
 
 function KnoxFluidWindow:setSide(side, item)
+    if item and (self.foldMs or not self:accepts(side, item)) then return end
     if side.copy then FluidContainer.DisposeContainer(side.copy) side.copy = nil end
     side.cands = nil
     self:other(side).cands = nil
@@ -197,32 +215,21 @@ end
 
 -- Frame: checks, amounts, preview ------------------------------------------------------
 
-function KnoxFluidWindow:validate()
+function KnoxFluidWindow:validate(exact)
     if self.preview then
         -- The demo owns both containers. Only its controls can change their contents.
         if self.previewStarted or self.checkedFrac == self.frac then return true end
         self.checkedFrac = self.frac
     else
         -- (the character dead: it goes, as the TV's and the radio's windows do)
-        if self.player:isDead() then
+        if not T.windowPlayer(self.player, self.playerNum) then
             self:close()
             return false
-        end
-        -- a barrel or a sink: the window closes when the character walks away
-        if self.isIso then
-            local owner = self.home:getOwner()
-            local sq = owner and owner.getSquare and owner:getSquare()
-            local d = ISFluidUtil.isoMaxPanelDist
-            if not ISFluidUtil.validateContainer(self.home) or not sq
-                or math.abs(self.player:getX() - sq:getX()) > d + 0.5 or math.abs(self.player:getY() - sq:getY()) > d + 0.5 then
-                self:close()
-                return false
-            end
         end
         -- an item that left the inventory leaves its slot (the world container closes the window)
         for i = 1, 2 do
             local side = i == 1 and self.left or self.right
-            if side.wrap and not ISFluidUtil.validateContainer(side.wrap) then
+            if side.wrap and not F.available(self.player, side.wrap, exact) then
                 if side.wrap == self.home then self:close() return false end
                 self:setSide(side, nil)
             end
@@ -232,10 +239,13 @@ function KnoxFluidWindow:validate()
     self.locked = self.action ~= nil or self.previewStarted ~= nil
 
     local from, to = fluidOf(self.left), fluidOf(self.right)
+    local _, fromChanged = colorOf(from, self.left.color)
+    local _, toChanged = colorOf(to, self.right.color)
     self.canPour, self.maxPour, self.amount, self.error = false, 0, 0, nil
-    local sourceLevel, targetLevel
-    if from and to and FluidContainer.CanTransfer(from, to) then
+    local sourceLevel, targetLevel, sourceFluid, targetFluid
+    if from and to and from ~= to and FluidContainer.CanTransfer(from, to) then
         sourceLevel, targetLevel = from:getAmount(), to:getAmount()
+        sourceFluid, targetFluid = from:getPrimaryFluid(), to:getPrimaryFluid()
         self.maxPour = FluidUtil.roundTransfer(math.min(sourceLevel, to:getCapacity() - targetLevel))
         self.amount = FluidUtil.roundTransfer(self.maxPour * self.frac)
         self.canPour = self.amount > 0 and not self.locked
@@ -246,13 +256,18 @@ function KnoxFluidWindow:validate()
     -- Compare identities and levels directly. A concatenated string also
     -- confused distinct amounts and target levels (audit, 2026-12-13).
     if to and from and self.amount > 0 and (not self.preview or not self.locked)
-        and (from ~= self.previewFrom or to ~= self.previewTo or self.amount ~= self.previewPour
+        and (fromChanged or toChanged or sourceFluid ~= self.sourceFluid or targetFluid ~= self.targetFluid
+            or from ~= self.previewFrom or to ~= self.previewTo or self.amount ~= self.previewPour
             or sourceLevel ~= self.sourceLevel or targetLevel ~= self.targetLevel) then
         self.previewFrom, self.previewTo, self.previewPour = from, to, self.amount
         self.sourceLevel, self.targetLevel = sourceLevel, targetLevel
+        self.sourceFluid, self.targetFluid = sourceFluid, targetFluid
         if not self.right.copy then self.right.copy = to:copy() end
         self.right.copy:copyFluidsFrom(to)
         FluidContainer.Transfer(from, self.right.copy, self.amount, true)
+        colorOf(self.right.copy, self.mixedColor)
+    elseif self.amount == 0 then
+        self.previewFrom = nil
     end
     return true
 end
@@ -261,11 +276,10 @@ end
 
 --- A tank: the fluid from the bottom in its color; `newRatio` the level after
 --- pouring (source: what leaves is shaded; target: what comes is lit in `newColor`).
-local function drawTank(ui, x, y, w, h, fc, newRatio, newColor, bad)
+local function drawTank(ui, x, y, w, h, fc, newRatio, newColor, bad, col)
     T.rect(ui, x, y, w, h, T.color.cell)
     local ratio = 0
     if fc and fc:getCapacity() > 0 and not fc:isHiddenAmount() then ratio = math.min(1, fc:getAmount() / fc:getCapacity()) end
-    local col = colorOf(fc)
     local fh = math.floor(h * ratio)
     if fh > 0 then ui:drawRect(x, y + h - fh, w, fh, 0.85, col.r, col.g, col.b) end
     if newRatio then
@@ -340,10 +354,9 @@ function KnoxFluidWindow:drawSide(side, x, caption, mx, my)
                 r[2] + math.floor((r[4] - T.fontH(T.fontHeader)) / 2), c, T.fontHeader)
         end
         if hot and offered > 0 then
-            local win = self
             -- the source's panel opens to the left, the target's to the right, over the window
             local where = side == self.left and "left" or "right"
-            KnoxSlotPicker.want(ref, caption, cands, function(it) win:setSide(side, it) end, where, self.playerNum, self, true)
+            KnoxSlotPicker.want(ref, caption, cands, ref.pick, where, self.playerNum, self, true)
         end
     elseif not side.wrap then
         -- an empty slot at rest: a faint "+"
@@ -373,7 +386,7 @@ function KnoxFluidWindow:drawSide(side, x, caption, mx, my)
             newRatio = (fc:getAmount() - self.amount) / fc:getCapacity()
         else
             newRatio = (fc:getAmount() + self.amount) / fc:getCapacity()
-            newColor = side.copy and colorOf(side.copy) or nil
+            newColor = side.copy and self.mixedColor or nil
         end
     end
     -- which tank is the reason it can't pour (as the game marks its panels)
@@ -384,7 +397,7 @@ function KnoxFluidWindow:drawSide(side, x, caption, mx, my)
         elseif not t or t:isFull() then bad = side == self.right
         else bad = true end
     end
-    drawTank(self, tx, L.tankY, L.tankW, L.tankH, fc, newRatio, newColor, bad)
+    drawTank(self, tx, L.tankY, L.tankW, L.tankH, fc, newRatio, newColor, bad, side.color)
     if fc then
         local text = amountText(fc, fc:getAmount()) .. " / " .. amountText(fc, fc:getCapacity())
         T.textCentre(self, text, x + math.floor(L.colW / 2), L.amountY, T.color.dim, T.fontText)
@@ -489,7 +502,7 @@ function KnoxFluidWindow:drawContents()
     local from = fluidOf(self.left)
     if from and from:getPrimaryFluid() then
         local fname = string.gsub(from:getUiName(), "%b()$", "")
-        local col = colorOf(from)
+        local col = self.left.color
         local tw = T.measure(T.fontText, fname)
         local d = math.max(8, math.floor(T.fontH(T.fontText) * 0.6))
         local x0 = cx - math.floor((tw + d + 6) / 2)
@@ -587,8 +600,9 @@ function KnoxFluidWindow:onMouseUp(x, y)
         local item = KnoxDrag.entity.item
         for _, side in ipairs({self.left, self.right}) do
             if inRect(x, y, self:slotRect(side)) then
+                if not KnoxDrag.canEquip(self.player) then KnoxDrag.cancel() return true end
                 KnoxDrag.cancel()
-                if self:accepts(side, item) then self:setSide(side, item) end
+                if item then self:setSide(side, item) end
                 return true
             end
         end
@@ -630,10 +644,24 @@ function KnoxFluidWindow:onKeyRelease(key)
     if key == Keyboard.KEY_ESCAPE then self:close() end
 end
 
+-- Author, 2026-12-30. Another queued action can empty a bottle or
+-- replace its bag before the pour starts. B42 uses the original source
+-- level to compute the transfer, so a refill could pour too much.
+local function validPour(a)
+    local p, l, r = a.character, a.source, a.target
+    if getSpecificPlayer(a.knoxPlayer) ~= p or p:isDead() or p:getInventory() ~= a.knoxInventory
+            or l:getOwner() ~= a.sourceOwner or r:getOwner() ~= a.targetOwner
+            or not F.available(p, l, true) or not F.available(p, r, true) then return false end
+    local from, to = l:getFluidContainer(), r:getFluidContainer()
+    if not a:isStarted() and (from:getAmount() ~= a.sourceStartAmount or to:getAmount() ~= a.knoxTargetAmount
+            or from:getPrimaryFluid() ~= a.knoxSourceFluid or to:getPrimaryFluid() ~= a.knoxTargetFluid) then return false end
+    return a.knoxValid(a)
+end
+
 --- Pour: as the game's window (walk to a world container first; copies of the
 --- containers for the action).
 function KnoxFluidWindow:pour()
-    if self.foldMs or not self:validate() or not self.canPour then return end
+    if self.foldMs or not self:validate(true) or not self.canPour then return end
     if self.preview then
         self.previewStarted, self.previewAmount = getTimestampMs(), self.amount
         self.previewSourceStart = fluidOf(self.left):getAmount()
@@ -641,12 +669,17 @@ function KnoxFluidWindow:pour()
         if not T.animOn() then self:updatePreviewPour(self.previewStarted) end
         return
     end
-    if self.isIso and not ISFluidUtil.doWalkTo(self.player, self.home) then return end
+    if not ownerItem(self.left) and not ISFluidUtil.doWalkTo(self.player, self.left.wrap) then return end
+    if not ownerItem(self.right) and not ISFluidUtil.doWalkTo(self.player, self.right.wrap) then return end
     local from, to = fluidOf(self.left), fluidOf(self.right)
     if not (from and to and FluidContainer.CanTransfer(from, to)) then return end
     local l, r = self.left.wrap:copy(), self.right.wrap:copy()
-    self.action = ISFluidTransferAction:new(self.player, l, l:getFluidObject(), r, r:getFluidObject(), self.amount)
-    ISTimedActionQueue.add(self.action)
+    local a = ISFluidTransferAction:new(self.player, l, l:getFluidObject(), r, r:getFluidObject(), self.amount)
+    a.knoxPlayer, a.knoxInventory = self.playerNum, self.player:getInventory()
+    a.knoxTargetAmount, a.knoxSourceFluid, a.knoxTargetFluid = to:getAmount(), from:getPrimaryFluid(), to:getPrimaryFluid()
+    a.knoxValid, a.isValid = a.isValid, validPour
+    if not ISTimedActionQueue.add(a) then return end
+    self.action, self.locked, self.canPour = a, true, false
     getSoundManager():playUISound("UIActivateButton")
 end
 
@@ -717,9 +750,17 @@ function F:placePreview(x, y, w, h, top, bottom, hot)
 end
 
 function F.knoxHotReload()
-    if F.instance then F.instance:createChildren() end
     local settings = KnoxSettings and KnoxSettings.instance
     local preview = settings and settings.previewGuests and settings.previewGuests.fluids
+    local function clear(w)
+        if w then
+            w.left.color, w.right.color, w.mixedColor = {}, {}, {}
+            w.previewFrom, w.previewTo, w.left.ref, w.right.ref = nil, nil, nil, nil
+        end
+    end
+    clear(F.instance)
+    clear(preview)
+    if F.instance then F.instance:createChildren() end
     if preview then
         preview.previewRects, preview.previewW, preview.checkedFrac = nil, nil, nil
         if not preview.previewSourceStart then preview.previewStarted = nil end

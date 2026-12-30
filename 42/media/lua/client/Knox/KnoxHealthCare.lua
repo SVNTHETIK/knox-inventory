@@ -7,9 +7,9 @@
 --     character has things for, queued in medical order;
 --   * a step of the table (the health tab, its mockup health_v3): one game action, C.doStep
 --     (things are no longer dropped on the body - the author, 2026-11-10);
---   * the kit: what the character carries that treats, and which parts each
---     thing would treat now (the model lights them while it's under the mouse).
--- The menus and the drop go through the game's own health panel of the player
+--   * the kit: available supplies carried by the character. KnoxHealthPanel
+--     checks each wound's steps while highlighting a hovered supply.
+-- The menus go through the game's own health panel of the player
 -- (the character window's health view): its handlers are local to its file, and
 -- the progress of a treatment is reported to it (setBodyPartActionForPlayer).
 -- Taken over from the author's Grid Character Hub (Treatment, ItemHighlight).
@@ -17,6 +17,7 @@
 require "Knox/KnoxTheme"
 require "Knox/KnoxHealthCU"
 require "Knox/KnoxHealthData"
+require "Knox/KnoxNestedTransfer"
 
 KnoxHealthCare = KnoxHealthCare or {}
 local C = KnoxHealthCare
@@ -54,8 +55,10 @@ function C.partProgress(player, bp)
     if act and act.delta then return act.delta, act.jobType end
     local q = ISTimedActionQueue.getTimedActionQueue(player)
     local a = q and q.queue and q.queue[1]
-    if a and p and p.actions and p.actions[a] == bp then return a:getJobDelta(), a.jobType end
-    if a and a.bodyPart == bp and a.getJobDelta then return a:getJobDelta(), a.jobType end
+    -- B42 can put the action at the front before creating its Java timer.
+    if a and a.action and a.getJobDelta and (a.bodyPart == bp or (p and p.actions and p.actions[a] == bp)) then
+        return a:getJobDelta(), a.jobType
+    end
     return nil
 end
 
@@ -71,19 +74,21 @@ end
 
 local function hasTag(item, tag)
     if tag == nil then return false end
-    local ok, res = pcall(function() return item:hasTag(tag) end)
+    local ok, res = pcall(item.hasTag, item, tag)
     return ok and res == true
 end
 
+local function alcoholPower(item)
+    if ComponentType and item:hasComponent(ComponentType.FluidContainer) then
+        local fc = item:getFluidContainer()
+        local amount = fc and fc:getAmount() or 0
+        return amount > 0.15 and (fc:getProperties():getAlcohol() / amount + 0.001 >= 0.4)
+    end
+    return item:IsDrainable() and item:getAlcoholPower() == 4.0
+end
+
 local function isDisinfectant(item)
-    local ok, res = pcall(function()
-        if ComponentType and item:hasComponent(ComponentType.FluidContainer) then
-            local fc = item:getFluidContainer()
-            local amount = fc and fc:getAmount() or 0
-            return amount > 0.15 and (fc:getProperties():getAlcohol() / amount + 0.001 >= 0.4)
-        end
-        return item:IsDrainable() and item:getAlcoholPower() == 4.0
-    end)
+    local ok, res = pcall(alcoholPower, item)
     return ok and res == true
 end
 
@@ -123,30 +128,6 @@ C.CHECK = {
     ContextMenu_GarlicCataplasm   = function(item) return item:getType() == "WildGarlicCataplasm" end,
 }
 
-local checkCache = {}
-local function checkFor(key)
-    local f = C.CHECK[key]
-    if f then return f end
-    local c = checkCache[key]
-    if c == nil then
-        c = (CU and CU.itemCheck(key)) or false
-        checkCache[key] = c
-    end
-    return c or nil
-end
-
-local function matches(keys, item)
-    for key in pairs(keys) do
-        local f = checkFor(key)
-        if f then
-            local ok, res = pcall(f, item)
-            if ok and res then return true end
-        end
-    end
-    return false
-end
-C.matches = matches
-
 --- Does this treatment apply to the body part now (the handlers' addToMenu tests)?
 function C.applies(bp, key)
     local injured = (bp:HasInjury() or bp:stitched() or bp:getSplintFactor() > 0) and not bp:bandaged()
@@ -184,11 +165,11 @@ function C.keysFor(player, bp, kind)
     return keys
 end
 
---- Would this thing treat something on the body part now?
-function C.treats(player, bp, item)
-    if not H.damaged(bp) and bp:getBleedingTime() <= 0 then return false end
-    return matches(C.keysFor(player, bp, nil), item)
-end
+-- Author, 2026-12-30. These types and tags are the union of CHECK,
+-- except loose splint materials. Check each property only once per item.
+local kitTypes = {Needle=true, Thread=true, SutureNeedle=true, Tweezers=true,
+    SutureNeedleHolder=true, Splint=true, PlantainCataplasm=true,
+    ComfreyCataplasm=true, WildGarlicCataplasm=true}
 
 --- Is this a thing for the kit (anything that treats, pills, first aid)?
 function C.isMedical(item)
@@ -196,12 +177,9 @@ function C.isMedical(item)
     local dc = item:getDisplayCategory()
     if dc == "FirstAid" then return true end
     if CU and CU.isMedical(item) then return true end
-    for key, f in pairs(C.CHECK) do
-        local ok, res = pcall(f, item)
-        -- (planks and branches splint, but are not a kit's: only the ready splint)
-        if ok and res and (key ~= "ContextMenu_Splint" or item:getType() == "Splint") then return true end
-    end
-    return false
+    if kitTypes[item:getType()] or item:getBandagePower() > 0 or isDisinfectant(item) then return true end
+    return ItemTag ~= nil and (hasTag(item, ItemTag.SEWING_NEEDLE) or hasTag(item, ItemTag.THREAD)
+        or hasTag(item, ItemTag.REMOVE_GLASS) or hasTag(item, ItemTag.REMOVE_BULLET))
 end
 
 -- The kit ----------------------------------------------------------------------------
@@ -227,19 +205,54 @@ end
 --- {{type, item (the first), items, count, name, rank}}. (Cached a moment: the
 --- tab asks every frame.)
 local kitCache = {}
+local function searching(container)
+    return KnoxSearch and (KnoxSearch.container == container or KnoxSearch.needs(container))
+end
+
+local function available(item, checkSearch, pending)
+    return not (pending and pending[item]) and not item:getIsCraftingConsumed()
+        and not item:isHidden() and not (checkSearch and KnoxSearch.unseen(item))
+end
+
+-- Author, 2026-12-30. An item in the cached kit may still point at an
+-- old bag after MP replaces it. Check exact membership all the way up.
+function C.inKit(player, item)
+    local inv, pending = player:getInventory(), KnoxGrid and KnoxGrid.pending
+    for _ = 0, 12 do
+        local c = item and item:getContainer()
+        if not c or not available(item, KnoxSearch, pending) or not c:contains(item)
+                or not c:isRemoveItemAllowed(item) then return false end
+        if c == inv then return true end
+        item = c:getContainingItem()
+        if not item or not item:IsInventoryContainer() or item:getInventory() ~= c then return false end
+    end
+    return false
+end
+
+local function kitOrder(a, b)
+    if a.rank ~= b.rank then return a.rank < b.rank end
+    return a.name < b.name
+end
+
 function C.kit(player)
     local n = player:getPlayerNum()
     local now = getTimestampMs()
     local c = kitCache[n]
-    if c and now - c.ms < 250 then return c.list end
+    local epoch = KnoxGrid and KnoxGrid.pendingEpoch
+    if c and c.player == player and c.epoch == epoch and now >= c.ms and now - c.ms < 250 then return c.list end
+    local pending = KnoxGrid and KnoxGrid.pending
     local by, list = {}, {}
     local function scan(container, depth)
-        local items = container:getItems()
+        local items, checkSearch = container:getItems(), searching(container)
         for i = 0, items:size() - 1 do
             local it = items:get(i)
-            if instanceof(it, "InventoryContainer") then
-                if depth < 2 then scan(it:getInventory(), depth + 1) end
-            elseif C.isMedical(it) then
+            if it:IsInventoryContainer() then
+                if depth < 12 and it:getContainer() == container and available(it, checkSearch, pending)
+                        and container:isRemoveItemAllowed(it) then
+                    scan(it:getInventory(), depth + 1)
+                end
+            elseif C.isMedical(it) and it:getContainer() == container and available(it, checkSearch, pending)
+                    and container:isRemoveItemAllowed(it) then
                 local key = it:getFullType()
                 local g = by[key]
                 if not g then
@@ -253,11 +266,8 @@ function C.kit(player)
         end
     end
     scan(player:getInventory(), 0)
-    table.sort(list, function(a, b)
-        if a.rank ~= b.rank then return a.rank < b.rank end
-        return a.name < b.name
-    end)
-    kitCache[n] = {ms = now, list = list}
+    KnoxSort(list, kitOrder)
+    kitCache[n] = {player = player, ms = now, epoch = epoch, list = list}
     return list
 end
 
@@ -265,14 +275,11 @@ function C.dropKitCache(player)
     kitCache[player:getPlayerNum()] = nil
 end
 
---- The body parts (indices) this thing would treat now.
-function C.partsFor(player, item)
-    local out = {}
-    local bps = player:getBodyDamage():getBodyParts()
-    for i = 0, bps:size() - 1 do
-        if not H.missing(player, i) and C.treats(player, bps:get(i), item) then out[i] = true end
-    end
-    return out
+function C.forget(player)
+    local n = player:getPlayerNum()
+    if kitCache[n] and kitCache[n].player == player then kitCache[n] = nil end
+    if own[n] and own[n].character == player then own[n] = nil end
+    H.forget(player)
 end
 
 -- Menus ------------------------------------------------------------------------------
@@ -499,32 +506,70 @@ end
 -- thing to the main inventory first. With Casualties Undead every one of them is a
 -- minigame: only the first step goes (the next click does the next).
 
+-- The floor is a temporary list. After a pickup it may still show the old
+-- object; validate its real square as for transfers (author, 2026-12-30).
+local function canTake(player, c, item)
+    if not c:isRemoveItemAllowed(item) then return false end
+    return c:getType() ~= "floor" or (player and KnoxNestedTransfer.onGround(player, item))
+end
+
 local function reachableItems(player)
     local items = {}
     local containers = ISInventoryPaneContextMenu.getContainers(player)
     if not containers then return items end
     local done = {}
+    items.containers, items.player = done, player
+    local inv = player:getInventory()
+    local pending = KnoxGrid and KnoxGrid.pending
+    local n = 0
     local function scan(container, depth)
         if not container or done[container] then return end
         done[container] = true
-        local list = container:getItems()
+        local list, checkSearch = container:getItems(), searching(container)
         for i = 0, list:size() - 1 do
             local item = list:get(i)
-            if item:IsInventoryContainer() then
-                if depth == 0 then scan(item:getInventory(), 1) end
-            else
-                table.insert(items, item)
+            if available(item, checkSearch, pending) then
+                if item:IsInventoryContainer() then
+                    if depth > 0 and item:getContainer() == container and canTake(player, container, item) then
+                        scan(item:getInventory(), depth - 1)
+                    end
+                else
+                    n = n + 1
+                    items[n] = item
+                end
             end
         end
     end
-    for i = 0, containers:size() - 1 do scan(containers:get(i), 0) end
+    for i = 0, containers:size() - 1 do
+        local c = containers:get(i)
+        if c and not done[c] then
+            -- Worn and vehicle bags are also listed separately after their
+            -- root. Don't walk back into a hidden or replaced bag. Floor
+            -- bags can precede their root in the game's list.
+            local bag = c:getContainingItem()
+            if not bag then
+                scan(c, c == inv and 12 or 1)
+            elseif bag:getInventory() == c and not done[bag:getContainer()] then
+                if KnoxNestedTransfer.onGround(player, bag) and available(bag, KnoxSearch, pending) then scan(c, 1)
+                elseif C.inKit(player, bag) then scan(c, 1) end
+            end
+        end
+    end
     return items
 end
 
 local function bandageScore(item)
     if item:getBandagePower() <= 0 or isDirty(item) then return nil end
-    local ok, sterile = pcall(function() return item:isAlcoholic() end)
+    local ok, sterile = pcall(item.isAlcoholic, item)
     return ((ok and sterile) and 100 or 0) + item:getBandagePower()
+end
+
+-- Ask B42 about removal only for actual treatment candidates. Most of
+-- the nearby inventory has no medical use (author's audit, 2026-12-30).
+local function removable(items, item)
+    local c = item:getContainer()
+    -- B42 transferIfNeeded also requires the container on a floor item.
+    return c and (not items.containers or items.containers[c]) and c:contains(item) and canTake(items.player, c, item)
 end
 
 local function pick(items, used, score)
@@ -532,7 +577,7 @@ local function pick(items, used, score)
     for _, item in ipairs(items) do
         if not used[item] then
             local s = score(item)
-            if s and (not bestS or s > bestS) then best, bestS = item, s end
+            if s and (not bestS or s > bestS) and removable(items, item) then best, bestS = item, s end
         end
     end
     if best then used[best] = true end
@@ -547,13 +592,24 @@ function C.quickTreat(player, bp, dry)
     local doctor, patient = player, player
     local items = reachableItems(doctor)
     local used, steps = {}, {}
+    local requested
     local single = CU and CU.active()
     local function more() return not (single and #steps > 0) end
     local function step(key, make, ...)
         if not more() then return end
         table.insert(steps, T(key))
         if dry then return end
-        for _, it in ipairs({...}) do ISInventoryPaneContextMenu.transferIfNeeded(doctor, it) end
+        -- Audit, 2026-12-30. Tweezers can serve two steps. While building
+        -- the queue they're still in the bag; a second transfer would fail
+        -- after the first one and cancel all remaining treatment.
+        for i = 1, select("#", ...) do
+            local it = select(i, ...)
+            if it and not (requested and requested[it]) then
+                requested = requested or {}
+                requested[it] = true
+                ISInventoryPaneContextMenu.transferIfNeeded(doctor, it)
+            end
+        end
         ISTimedActionQueue.add(make())
     end
 
@@ -562,7 +618,10 @@ function C.quickTreat(player, bp, dry)
     if dirty then step("ContextMenu_Remove_Bandage", function() return ISApplyBandage:new(doctor, patient, nil, bp, false) end) end
     if open and bp:haveGlass() then
         local tool = pick(items, used, bool(isGlassTool))
-        if tool then step("ContextMenu_Remove_Glass", function() return ISRemoveGlass:new(doctor, patient, bp, false) end, tool) end
+        if tool then
+            step("ContextMenu_Remove_Glass", function() return ISRemoveGlass:new(doctor, patient, bp, false) end, tool)
+            used[tool] = nil -- B42 keeps the tweezers for the bullet.
+        end
     end
     if open and bp:haveBullet() then
         local tool = pick(items, used, bool(isBulletTool))
@@ -625,7 +684,7 @@ local STEP_SCORE = {
 
 --- The thing a step would use: an item, or nil (unb: always nil - by hand; tw: nil by hand too).
 --- For stitches with a needle and thread apart: the thread (the needle goes along).
-function C.stepItem(items, stepId, prefer)
+local function stepItem(items, stepId, prefer)
     local score = STEP_SCORE[stepId]
     if not score then return nil end
     if prefer then
@@ -648,12 +707,24 @@ function C.stepItem(items, stepId, prefer)
     return thread
 end
 
+-- Only within one panel refresh. Clicks always use a fresh inventory.
+function C.stepItem(items, stepId, prefer)
+    local best = items.choices
+    if not best or prefer then return stepItem(items, stepId, prefer) end
+    if best[stepId] == nil then best[stepId] = stepItem(items, stepId) or false end
+    return best[stepId] or nil
+end
+
 --- Can the step be done now with what is carried? (unb, glass by hand: always)
 function C.stepCan(items, bp, stepId)
     if stepId == "unb" then return bp:bandaged() end
     if stepId == "tw" then return bp:haveGlass() and not bp:bandaged() end
     if bp:bandaged() and stepId ~= "splint" then return false end
+    if stepId == "bullet" and not bp:haveBullet() then return false end
+    if stepId == "stitch" and (not bp:isDeepWounded() or bp:haveGlass() or bp:stitched()) then return false end
+    if stepId == "burn" and not bp:isNeedBurnWash() then return false end
     if stepId == "splint" then
+        if not C.applies(bp, "ContextMenu_Splint") then return false end
         if C.stepItem(items, "splint") then return true end
         local used = {}
         local plank = pick(items, used, function(i) return SPLINT_PLANKS[i:getType()] and 0 or nil end)
@@ -665,19 +736,22 @@ end
 --- Queues one step on the player's own body part; returns the step's timed action (nil: it
 --- could not be done). prefer: the kit's thing the player clicked.
 function C.doStep(player, bp, stepId, prefer)
+    if player:isDead() then return nil end
+    if string.sub(stepId, 1, 1) == "x" then
+        return C.undoStep(player, bp, string.sub(stepId, 2))
+    end
+    if prefer and not C.inKit(player, prefer) then return nil end
     local p = player
     local items = reachableItems(p)
+    items.choices = {}
+    if not C.stepCan(items, bp, stepId) then return nil end
     local function bring(...)
         for _, it in ipairs({...}) do
             if it then ISInventoryPaneContextMenu.transferIfNeeded(p, it) end
         end
     end
     local action
-    if string.sub(stepId, 1, 1) == "x" then
-        -- a done step taken back (its mini-game: KnoxHealthGames)
-        return C.undoStep(player, bp, string.sub(stepId, 2))
-    elseif stepId == "unb" then
-        if not bp:bandaged() then return nil end
+    if stepId == "unb" then
         action = ISApplyBandage:new(p, p, nil, bp, false)
     elseif stepId == "tw" then
         local tool = C.stepItem(items, "tw", prefer)
@@ -769,6 +843,7 @@ end
 
 --- Takes a pill or smokes (the kit's double click): the game's own ways.
 function C.take(player, item)
+    if not C.inKit(player, item) or player:isDead() then return false end
     local n = player:getPlayerNum()
     local t = item:getType() or ""
     if string.find(t, "Cigar") and ISInventoryPaneContextMenu.eatItem then
@@ -777,6 +852,7 @@ function C.take(player, item)
         ISInventoryPaneContextMenu.takePill(item, n)
     end
     C.dropKitCache(player)
+    return true
 end
 
 return KnoxHealthCare

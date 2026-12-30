@@ -191,6 +191,11 @@ do
     KnoxGrid.pendingOf = function(it) return (it == cap or it == scarf) and moving or nil end
     local shown = slot:contents()
     check("moving layers: filtered", #shown == 1 and shown[1] == hat and #panel.worn.head == 3)
+    panel.pendingNow, KnoxGrid.pendingEpoch = {epoch = 20, slots = {}}, 20
+    check("no moves: show the worn array", slot:contents() == panel.worn.head)
+    KnoxGrid.pendingEpoch = 21
+    check("move started since prerender: filter again", #slot:contents() == 1)
+    panel.pendingNow = {}
     KnoxGrid.pendingOf = saved
     shown = slot:contents()
     check("layers: restored in order", #shown == 3 and shown[2] == cap and shown[3] == scarf)
@@ -222,6 +227,27 @@ do
     w[1], w[2] = nil, nil
     local c = KnoxEquip.collect(PLAYER, b)
     check("worn: cleared", #c.face == 0 and #c.head == 0)
+
+    -- The panel keeps a reusable snapshot. It must see the real references,
+    -- locations and hidden changes even when no container count changed.
+    local cache = {}
+    w[1], w[2] = wear(cap, "Hat"), wear(hat, "Full_Hat")
+    KnoxEquip.collect(PLAYER, c, cache)
+    local revision = cache.revision
+    KnoxEquip.collect(PLAYER, c, cache)
+    check("unchanged: reuse sorted layers", revision == cache.revision and c.head[1] == hat)
+    w[1] = wear(cap, "Scarf")
+    KnoxEquip.collect(PLAYER, c, cache)
+    check("same item moved: change slots", #c.head == 1 and c.face[1] == cap)
+    w[1] = wear(scarf, "Scarf")
+    KnoxEquip.collect(PLAYER, c, cache)
+    check("same location: see new item", c.face[1] == scarf and not luaHolds(cache, cap))
+    function scarf:getDisplayCategory() return "Hidden" end
+    KnoxEquip.collect(PLAYER, c, cache)
+    check("same item became hidden", #c.face == 0)
+    w[1], w[2] = nil, nil
+    KnoxEquip.collect(PLAYER, c, cache)
+    check("empty: release old references", not luaHolds(cache, hat) and not luaHolds(cache, scarf))
 end
 
 -- Author 2026-12-29. Drive the real equipment refresh through a pooled
@@ -314,6 +340,28 @@ do
     frame(30)
     check("worn grid item skipped", normal == 2 and not panel.fitOnly)
     check("no click while hovering", clicks == 0)
+    KnoxTooltip = {}
+    local loc, draws = "BeltLeft", 0
+    local extra = {getItem = function() return spare end, getLocation = function() return loc end}
+    function player:getAttachedItems() return {size = function() return 1 end, get = function() return extra end} end
+    function panel.model:setCharacter() draws = draws + 1 end
+    frame(16)
+    frame(16)
+    check("same attachments: reuse the model", draws == 1)
+    loc = "BeltRight"
+    frame(16)
+    check("attachment changed location", draws == 2)
+    spare = garment(2)
+    frame(16)
+    check("new attachment with the same ID", draws == 3)
+    local cache = {count = 1, revision = 7, [1] = {item = worn}}
+    KnoxEquipmentPanel.updateModel(panel, player, cache)
+    KnoxEquipmentPanel.updateModel(panel, player, cache)
+    check("live clothing revision unchanged", draws == 4)
+    cache.revision = 8
+    KnoxEquipmentPanel.updateModel(panel, player, cache)
+    check("live clothing revision changed", draws == 5)
 end
 
 print("slot: " .. pass .. " pass, " .. fail .. " fail")
+if fail > 0 then error("equipment checks failed") end

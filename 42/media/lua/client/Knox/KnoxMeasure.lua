@@ -17,11 +17,13 @@ require "Knox/KnoxTheme"
 
 KnoxMeasure = KnoxMeasure or {}
 local M = KnoxMeasure
+if M.cancel then M.cancel() end  -- a DEV reload during a measurement
 
 local FILE = "knox_measure.txt"
 local ITEMS_PER_TICK = 60
 local MODELS_PER_TICK = 25      -- new meshes asked for per tick
 local MODEL_TIMEOUT_MS = 20000
+local EXPORT_PER_TICK = 120
 
 local run = nil
 
@@ -33,10 +35,10 @@ end
 function M.progress()
     if not run then return nil end
     if run.phase == "items" then
-        return math.floor(40 * (run.index - 1) / math.max(1, #run.scripts))
+        return math.floor(40 * (run.index - 1) / math.max(1, run.itemCount))
     end
-    local total = #run.modelList
-    return 40 + math.floor(60 * run.modelsDone / math.max(1, total))
+    if run.phase == "models" then return 40 + math.floor(50 * run.modelsDone / math.max(1, #run.modelList)) end
+    return 90 + math.floor(10 * (run.index - 1) / math.max(1, #run.records))
 end
 
 local function kind(item)
@@ -134,31 +136,45 @@ local function sizeOf(name)
     return ""
 end
 
-local function finish()
-    local w = KnoxStorage.writer(FILE)
-    if not w then
-        print("[Knox] MEASURE could not write " .. FILE)
-        run = nil
-        return
-    end
+local function writeReport(w)
     w:write("# Knox Inventory item measure, game " .. tostring(getCore():getVersion()) .. "\r\n")
     w:write(table.concat(FIELDS, "|") .. "\r\n")
-    local measured = 0
-    for _, r in ipairs(run.records) do
-        r.worldSize, r.staticSize, r.spriteSize = sizeOf(r.world), sizeOf(r.static), sizeOf(r.sprite)
-        if r.worldSize ~= "" or r.staticSize ~= "" or r.spriteSize ~= "" then measured = measured + 1 end
-        local parts = {}
-        for i, f in ipairs(FIELDS) do parts[i] = r[f] or "" end
-        w:write(table.concat(parts, "|") .. "\r\n")
-    end
-    w:write("# DONE items=" .. #run.records .. " measured=" .. measured .. " models=" .. #run.modelList
+    for _, chunk in ipairs(run.chunks) do w:write(chunk) end
+    w:write("# DONE items=" .. #run.records .. " measured=" .. run.measured .. " models=" .. #run.modelList
         .. " modelsFailed=" .. run.modelsFailed .. " itemsFailed=" .. run.failed .. "\r\n")
-    w:close()
-    local msg = "items " .. #run.records .. ", with a measured model " .. measured .. ", models " .. #run.modelList
+end
+
+local function finish()
+    -- Open only once all rows are ready. Never keep a writer over a tick.
+    local w = KnoxStorage.writer(FILE)
+    if not w then error("cannot write " .. FILE, 0) end
+    local ok, err = pcall(writeReport, w)
+    local closed = w:close()
+    if not ok then error(err, 0) end
+    if closed == false then error("cannot save " .. FILE, 0) end
+    local msg = "items " .. #run.records .. ", with a measured model " .. run.measured .. ", models " .. #run.modelList
         .. " (failed " .. run.modelsFailed .. ")"
     print("[Knox] MEASURE done: " .. msg .. " -> " .. KnoxStorage.folder() .. "/" .. FILE)
     M.last = msg
     run = nil
+end
+
+-- 30 Dec, author's audit. Formatting 5,092 records in the final tick
+-- cost 26 ms on Kahlua even without disk I/O. Bound that work as well.
+local function stepExport()
+    local last = math.min(#run.records, run.index + EXPORT_PER_TICK - 1)
+    local lines, parts = {}, run.parts
+    for index = run.index, last do
+        local r = run.records[index]
+        r.worldSize, r.staticSize, r.spriteSize = sizeOf(r.world), sizeOf(r.static), sizeOf(r.sprite)
+        if r.worldSize ~= "" or r.staticSize ~= "" or r.spriteSize ~= "" then run.measured = run.measured + 1 end
+        for i, f in ipairs(FIELDS) do parts[i] = r[f] or "" end
+        lines[#lines + 1] = table.concat(parts, "|")
+        run.records[index] = false  -- release the record without changing the count
+    end
+    if #lines > 0 then run.chunks[#run.chunks + 1] = table.concat(lines, "\r\n") .. "\r\n" end
+    run.index = last + 1
+    if run.index > #run.records then finish() end
 end
 
 local function stepModels()
@@ -172,11 +188,12 @@ local function stepModels()
         started = started + 1
     end
     -- look at the ones asked for
-    local still = {}
+    local still = 0
     for _, p in ipairs(run.pending) do
         local s = knoxMeasureModel(p.name)
-        if s == "loading" and now - p.since < MODEL_TIMEOUT_MS then
-            table.insert(still, p)
+        if s == "loading" and now >= p.since and now - p.since < MODEL_TIMEOUT_MS then
+            still = still + 1
+            run.pending[still] = p
         else
             if s == nil or s == "loading" then
                 run.models[p.name] = true     -- true: no size (not static, failed, or too slow)
@@ -187,45 +204,68 @@ local function stepModels()
             run.modelsDone = run.modelsDone + 1
         end
     end
-    run.pending = still
-    if run.nextModel > #run.modelList and #run.pending == 0 then finish() end
+    for i = #run.pending, still + 1, -1 do run.pending[i] = nil end
+    if run.nextModel > #run.modelList and still == 0 then
+        run.phase, run.index, run.measured = "export", 1, 0
+        run.chunks, run.parts = {}, {}
+    end
+end
+
+local function step()
+    if run.phase == "items" then
+        if run.scripts:size() ~= run.itemCount then error("item scripts changed, restart the measurement", 0) end
+        local last = math.min(run.itemCount, run.index + ITEMS_PER_TICK - 1)
+        for i = run.index, last do
+            local s = run.scripts:get(i - 1)
+            if not s:getObsolete() then readItem(s) end
+        end
+        run.index = last + 1
+        if run.index > run.itemCount then
+            run.phase, run.scripts = "models", nil
+            print("[Knox] MEASURE items read: " .. #run.records .. ", models to measure: " .. #run.modelList)
+        end
+    elseif run.phase == "models" then
+        stepModels()
+    else
+        stepExport()
+    end
+end
+
+local function failed(reason)
+    run, M.last, M.failed = nil, nil, true
+    print("[Knox] MEASURE failed: " .. tostring(reason))
 end
 
 local function onTick()
-    if not run then
+    if run then
+        local ok, err = pcall(step)
+        if not ok then failed(err) end
+    end
+    if not run then Events.OnTick.Remove(onTick) end
+end
+
+function M.cancel()
+    if run then
         Events.OnTick.Remove(onTick)
-        return
+        run = nil
     end
-    if run.phase == "items" then
-        local last = math.min(#run.scripts, run.index + ITEMS_PER_TICK - 1)
-        for i = run.index, last do readItem(run.scripts[i]) end
-        run.index = last + 1
-        if run.index > #run.scripts then
-            run.phase = "models"
-            print("[Knox] MEASURE items read: " .. #run.records .. ", models to measure: " .. #run.modelList)
-        end
-    else
-        stepModels()
-    end
+end
+
+local function prepare()
+    -- Skip obsolete entries in the bounded item pass, not in a second
+    -- synchronous scan over all scripts while the button is pressed.
+    local scripts = getScriptManager():getAllItems()
+    run = {phase = "items", scripts = scripts, itemCount = scripts:size(), index = 1, records = {}, failed = 0,
+           models = {}, modelList = {}, nextModel = 1, pending = {}, modelsDone = 0, modelsFailed = 0}
+    print("[Knox] MEASURE started: " .. run.itemCount .. " item scripts")
 end
 
 function M.run()
     if run then return end
-    if not knoxMeasureModel then
-        print("[Knox] MEASURE needs the Java part's knoxMeasureModel (restart the game after updating)")
-        M.last = "the Java part is too old: restart the game"
-        return
-    end
-    local scripts = {}
-    local all = getScriptManager():getAllItems()
-    for i = 0, all:size() - 1 do
-        local s = all:get(i)
-        if not s:getObsolete() then table.insert(scripts, s) end
-    end
-    run = {phase = "items", scripts = scripts, index = 1, records = {}, failed = 0,
-           models = {}, modelList = {}, nextModel = 1, pending = {}, modelsDone = 0, modelsFailed = 0}
-    M.last = nil
-    print("[Knox] MEASURE started: " .. #scripts .. " item scripts")
+    M.last, M.failed = nil, nil
+    if not knoxMeasureModel then return failed("needs the Java part's knoxMeasureModel (restart the game after updating)") end
+    local ok, err = pcall(prepare)
+    if not ok then return failed(err) end
     -- (on the event only while it runs: 2026-11-06)
     Events.OnTick.Remove(onTick)
     Events.OnTick.Add(onTick)

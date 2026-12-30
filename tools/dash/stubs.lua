@@ -46,6 +46,7 @@ local javaObject = {DrawTexture = function(self, t, x1, y1, x2, y2, x3, y3, x4, 
 end}
 mouse = nil   -- {x, y} on the panel, or nil
 ISPanel = {}
+ISBaseTimedAction = ISPanel
 ISPanel.__index = ISPanel
 function ISPanel:derive(name)
     local o = {}

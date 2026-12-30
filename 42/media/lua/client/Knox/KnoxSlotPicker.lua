@@ -47,6 +47,14 @@ local OFFER_FADE_MS = 200
 local LOAD_FRAME = 3
 P.dying = {}     -- closed panels still fading out
 
+-- Share the grid's pre-draw callback only while there is work. Requests
+-- made while drawing are applied before the next frame (audit, 2026-12-30).
+function P.wake()
+    if KnoxGrid and not (KnoxScreen and KnoxScreen.instance) and not (KnoxNewsLive and KnoxNewsLive.live) then
+        KnoxGrid.slotFrame = P.closedFrame
+    end
+end
+
 --- A slot under the mouse offers `items`; `pick(item)` runs on a click.
 --- `side`: where the panel opens - "right" (default, else left), "left" (else
 --- right), "below" or "above".
@@ -58,6 +66,7 @@ P.dying = {}     -- closed panels still fading out
 function P.want(owner, title, items, pick, side, playerNum, host, float)
     P.request = {owner = owner, title = title, items = items, pick = pick, side = side, playerNum = playerNum,
                  host = host, float = float}
+    if not host then P.wake() end
 end
 
 --- A stack under the mouse offers its kinds: `groups` = lists of its items,
@@ -68,6 +77,7 @@ function P.wantStack(owner, title, groups, act, playerNum)
     for i, g in ipairs(groups) do firsts[i] = g[1] end
     P.request = {owner = owner, title = title, items = firsts, groups = groups, act = act, side = "right",
                  playerNum = playerNum, float = true}
+    P.wake()
 end
 
 --- A thing with a battery under the mouse (a radio, a flashlight - the author,
@@ -79,6 +89,7 @@ end
 function P.wantBattery(owner, title, battery, playerNum)
     P.request = {owner = owner, title = title, items = {owner.item}, battery = battery, side = "right",
                  playerNum = playerNum, float = true}
+    P.wake()
 end
 
 --- A magazine or a gun under the mouse (the author, 2026-10-30; the mockup
@@ -88,6 +99,7 @@ end
 function P.wantLoad(owner, title, load, playerNum, side)
     P.request = {owner = owner, title = title, items = {owner.item}, load = load, side = side or "right",
                  playerNum = playerNum, float = true}
+    P.wake()
 end
 
 --- Is this item offered by the open panel? (its tile breathes)
@@ -110,30 +122,44 @@ end
 
 function P.close()
     local p = P.instance
-    if not p then return end
+    if not p then
+        if P.dying[1] and KnoxGrid then KnoxGrid.slotFrame = P.closedFrame end
+        return
+    end
     P.instance = nil
     P.offered = {}
     P.offerColor = nil
+    if type(p.owner) == "table" then p.owner.knoxCandidates = nil end
     if KnoxLoad then KnoxLoad.picking, KnoxLoad.panelFor = false, nil end
     -- it fades out first (it takes no clicks meanwhile); P.sweep takes it away
     p.closeMs = getTimestampMs()
     table.insert(P.dying, p)
+    -- The host may be closing too, even with the hotbar disabled.
+    if KnoxGrid then KnoxGrid.slotFrame = P.closedFrame end
 end
 
 --- Take away the closed panels that have faded out.
-function P.sweep()
+function P.sweep(force)
     if #P.dying == 0 then return end
     local now = getTimestampMs()
-    local keep = {}
-    for _, p in ipairs(P.dying) do
-        if T.anim((now - p.closeMs) / CLOSE_MS) >= 1 then
+    local keep = 0
+    for i = 1, #P.dying do
+        local p = P.dying[i]
+        if force or T.anim((now - p.closeMs) / CLOSE_MS) >= 1 then
             p:setVisible(false)
             if p.host and not p.float then p.host:removeChild(p) else p:removeFromUIManager() end
         else
-            table.insert(keep, p)
+            keep = keep + 1
+            P.dying[keep] = p
         end
     end
-    P.dying = keep
+    for i = keep + 1, #P.dying do P.dying[i] = nil end
+end
+
+function P.reset()
+    P.dismiss()
+    P.sweep(true)
+    if KnoxGrid then KnoxGrid.slotFrame = nil end
 end
 
 --- Called by the screen in its prerender (host = the screen), before the UI is
@@ -142,6 +168,7 @@ end
 --- the window). Each takes only the requests meant for it, and keeps only its
 --- own panel.
 function P.sync(host)
+    if not P.request and not P.instance and not P.dying[1] then return end
     local now = getTimestampMs()
     P.sweep()
     local req = P.request
@@ -840,18 +867,31 @@ function P:onMouseWheel(del) return true end
 -- (with nothing asked for, open or closing, and no thing hovered nor a tooltip
 -- up - most frames of a game - nothing is done: Viewpoint players count every
 -- frame, 2026-10-20)
-local function closedFrame()
+function P.closedFrame()
+    KnoxGrid.slotFrame = nil
     if KnoxScreen and KnoxScreen.instance then return end
     if KnoxNewsLive and KnoxNewsLive.live then return end   -- (the live grid of a news post keeps them itself)
     -- (a magazine's or gun's panel from the hotbar: its bar of rounds going in follows the action -
     -- the screen, which keeps it, is shut; it stood still - QA, 2026-11-04)
     local open = P.instance
-    if open and open.load and KnoxGrid then pcall(KnoxGrid.updateUse, getSpecificPlayer(open.playerNum or 0)) end
-    if T.on("hotbar") and (P.request or P.instance or #P.dying > 0) then P.sync(nil) end
+    if ((P.request and not P.request.host) or (open and not open.host)) and T.on("hotbar") then
+        if open and open.load then pcall(KnoxGrid.updateUse, getSpecificPlayer(open.playerNum or 0)) end
+        P.sync(nil)
+        if P.instance and not P.instance.host then KnoxGrid.slotFrame = P.closedFrame end
+    else
+        -- The module may have been switched off after requesting a pick.
+        -- Leave another window's request and panel in that window's care.
+        if P.request and not P.request.host then P.request = nil end
+        if open and not open.host then P.close() end
+        if P.dying[1] then P.sweep() end
+    end
+    if P.dying[1] then KnoxGrid.slotFrame = P.closedFrame end
     local K = KnoxTooltip
-    if T.on("tooltips") and (K.wanted or K.lastHover or K.fold or (K.tip and K.tip.knoxShown)) then K.apply() end
+    if K and (K.wanted or K.lastHover or K.fold or (K.tip and K.tip.knoxShown)) and T.on("tooltips") then
+        K.apply()
+        if K.lastHover or K.fold or (K.tip and K.tip.knoxShown) then KnoxGrid.slotFrame = P.closedFrame end
+    end
 end
-Events.OnPreUIDraw.Add(closedFrame)
-T.offInGame(Events.OnPreUIDraw, closedFrame, "inventory", "hotbar", "tooltips", "rmenu")
+if KnoxGrid and KnoxGrid.slotFrame then KnoxGrid.slotFrame = P.closedFrame end   -- existing DEV request
 
 return KnoxSlotPicker

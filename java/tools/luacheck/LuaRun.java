@@ -91,9 +91,14 @@ public class LuaRun {
             }
             return 0;
         });
-        // the game's print goes to its own log: ours writes to the console
+        // Keep the entire report on a failed check. The individual .ps1
+        // must fail too, even without checkall parsing the output.
+        boolean[] failed = {false};
         env.rawset("__out", (JavaFunction) (LuaCallFrame frame, int n) -> {
-            System.out.println(String.valueOf(frame.get(0)));
+            String line = String.valueOf(frame.get(0));
+            if (line.equals("FAIL") || line.startsWith("FAIL ") || line.startsWith("FAIL\t")
+                    || line.startsWith("FAIL:")) failed[0] = true;
+            System.out.println(line);
             return 0;
         });
         String prelude = "print = function(...) local t = {} for i = 1, select('#', ...) do t[i] = tostring(select(i, ...)) end __out(table.concat(t, '\\t')) end";
@@ -104,16 +109,18 @@ public class LuaRun {
         }
         for (String a : args) {
             if (a.matches("^[A-Za-z_]\\w+=.*")) continue;
-            // The suites stub require(). Load the same shared storage as the game before
+            // The suites stub require(). Load the same shared helpers as the game before
             // the first Knox file, including suites that only exercise a single client.
             Path script = Path.of(a).toAbsolutePath().normalize();
             Path folder = script.getParent();
-            if (env.rawget("KnoxStorage") == null && folder.endsWith("Knox") && !script.endsWith("KnoxStorage.lua")) {
-                Path storage = folder.resolve("../../shared/Knox/KnoxStorage.lua").normalize();
-                if (Files.isRegularFile(storage)) {
-                    var init = LuaCompiler.loadstring(Files.readString(storage), "KnoxStorage.lua", env);
+            if (folder.endsWith("Knox")) {
+                for (String helper : new String[]{"KnoxStorage", "KnoxSort"}) {
+                    if (env.rawget(helper) != null || script.endsWith(helper + ".lua")) continue;
+                    Path path = folder.resolve("../../shared/Knox/" + helper + ".lua").normalize();
+                    if (!Files.isRegularFile(path)) continue;
+                    var init = LuaCompiler.loadstring(Files.readString(path), helper + ".lua", env);
                     var result = thread.pcall(init, new Object[0]);
-                    if (!Boolean.TRUE.equals(result[0])) throw new IllegalStateException("KnoxStorage: " + result[1]);
+                    if (!Boolean.TRUE.equals(result[0])) throw new IllegalStateException(helper + ": " + result[1]);
                 }
             }
             String src = Files.readString(script, StandardCharsets.UTF_8);
@@ -126,5 +133,6 @@ public class LuaRun {
                 System.exit(1);
             }
         }
+        if (failed[0]) System.exit(1);
     }
 }

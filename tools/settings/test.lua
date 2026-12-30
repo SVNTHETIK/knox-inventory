@@ -305,7 +305,7 @@ end)
 run("detached inspect uses an independent 3D viewport and existing camera controls", function()
     local oldType, scripts, bounds = instanceof, getScriptManager, knoxModelBounds
     local footprint, weight, sceneAlpha = KnoxFootprint, KnoxGrid.weightOf, knoxInspectSceneAlpha
-    local keyDown, rightDown = isKeyDown, MOUSE.down[1]
+    local keyDown, leftDown, rightDown = isKeyDown, MOUSE.down[0], MOUSE.down[1]
     local gun = {getWorldStaticModel = function() return "Base.PistolModel" end, getMaxAmmo = function() return 15 end,
         getDisplayName = function() return "M9 Pistol" end, getDisplayCategory = function() return "Weapon" end,
         getFullType = function() return "Base.Pistol" end,
@@ -329,12 +329,16 @@ run("detached inspect uses an independent 3D viewport and existing camera contro
         check("native model and spacious viewport requested", scene.model == "Base.PistolModel" and scene.commands.createModel[2] == scene.model
             and panel.sceneH >= 90 and panel.infoY > scene:getY() + scene:getHeight() and panel:getHeight() <= 348)
         check("model bounds centered in all axes", shift[1] == -scale[1] and shift[2] == -2 * scale[2] and shift[3] == -3 * scale[3])
+        MOUSE.down[0] = true
         scene:onMouseDown(5, 5)
         scene:onMouseMove(12, 8)
         check("drag orbits the camera", scene.ry == 36 and scene.rx == 24)
         isKeyDown = function(key) return key == Keyboard.KEY_LSHIFT end
         scene:onMouseMove(16, 0)
         check("Shift drag rolls the camera", scene.rz == 8 and scene.ry == 36)
+        MOUSE.down[0] = false
+        scene:onMouseMoveOutside(12, 8)
+        check("lost release outside the scene ends rotation", not scene.dragging and scene.rz == 8)
         scene:onMouseUp(5, 5)
         MOUSE.down[1] = true
         scene:onRightMouseDown(5, 5)
@@ -357,7 +361,7 @@ run("detached inspect uses an independent 3D viewport and existing camera contro
     T.settingsWindowAlpha = nil
     instanceof, getScriptManager, knoxModelBounds = oldType, scripts, bounds
     KnoxFootprint, KnoxGrid.weightOf, knoxInspectSceneAlpha = footprint, weight, sceneAlpha
-    isKeyDown, MOUSE.down[1] = keyDown, rightDown
+    isKeyDown, MOUSE.down[0], MOUSE.down[1] = keyDown, leftDown, rightDown
     check("inspect fixture completed", ok, err)
 end)
 
@@ -1646,6 +1650,372 @@ run("setup wizard starts once over either main menu", function()
     T.active, T.modules.menu, T.settings.firstrun = active, module, finished
     MainScreen.instance, KnoxMenuScene = main, scene
     KnoxMenuPlace.current, KnoxMenuPlace.toggle = current, toggle
+end)
+
+run("the card layout does not measure discarded rows", function()
+    local name, text, names, obsolete = KnoxControls.name, getText, 0, 0
+    KnoxControls.name = function(key) names = names + 1 return name(key) end
+    getText = function(key, ...)
+        if key == "IGUI_Knox_Camp_Reset_Sure" then obsolete = obsolete + 1 end
+        return text(key, ...)
+    end
+    local ok, err = pcall(open)
+    KnoxControls.name, getText = name, text
+    check("one title per binding", ok and names == #KnoxControls.ACTIONS + #KnoxControls.VP_ACTIONS and obsolete == 0, err or names)
+end)
+
+run("server sizes cannot overwrite a personal scale across a press, drag or release", function()
+    local C, net, scale, save, down = KnoxSettingsCards, KnoxNet, T.settings["grid.scale"], T.saveSettings, MOUSE.down[0]
+    local saved = 0
+    T.saveSettings = function() saved = saved + 1 end
+    T.settings["grid.scale"] = "120"
+    KnoxNet = {mp = function() return true end}
+    run("size control", function()
+        page("game")
+        mouse(W.L.x0 + 10, W.L.viewY + 40)
+        local b
+        local function findSlider()
+            for y = 0, W:maxScroll() + 120, 120 do
+                W.scroll, W.target = y, y
+                frames()
+                b = C.boxOf("slider", "grid.scale")
+                if b and W:inView(b.x + 2, b.y + 2) then return b.x + 2, b.y + 2 end
+            end
+        end
+        local x, y = findSlider()
+        mouse(x, y)
+        MOUSE.down[0] = true
+        KnoxNet.scale = 180
+        W:onMouseDown(x, y)
+        check("server profile after draw invalidates a stale press", not C.drag and T.settings["grid.scale"] == "120")
+        W:onMouseUp(x, y)
+        KnoxNet.scale = nil
+        W:onMouseDown(x, y)
+        check("editable before the config arrives", C.drag and T.settings["grid.scale"] == "50")
+        KnoxNet.scale = 180
+        frames()
+        check("late config clears drag before next release", not C.drag and not C.boxOf("slider", "grid.scale")
+            and saved == 0 and T.settings["grid.scale"] == "120")
+        W:onMouseUp(x, y)
+        KnoxNet.scale, T.settings["grid.scale"] = nil, nil
+        x, y = findSlider()
+        W:onMouseDown(x, y)
+        check("press on a default setting", C.drag ~= nil)
+        KnoxNet.scale = 110
+        W:onMouseUp(x, y)
+        check("config on release preserves an absent preference", not C.drag and saved == 0 and T.settings["grid.scale"] == nil)
+        KnoxNet.mp = function() return false end
+        x, y = findSlider()
+        W:onMouseDown(x, y)
+        MOUSE.down[0] = false
+        W:onMouseUp(x, y)
+        check("single player saves the new scale once", not C.drag and saved == 1 and T.settings["grid.scale"] == "50")
+    end)
+    C.mouseUp()
+    KnoxNet, T.settings["grid.scale"], T.saveSettings, MOUSE.down[0] = net, scale, save, down
+end)
+
+run("resize and tab changes cancel stale presses", function()
+    local height = SCREEN.h
+    W.pressed, W.catDrag, W.thumbDrag, W.moduleMachineDrag = "reset", {i=1}, {}, {drag=true}
+    SCREEN.h = height + 1
+    frames()
+    check("resize drops presses against old geometry", not W.pressed and not W.catDrag and not W.thumbDrag and not W.moduleMachineDrag)
+    W:onMouseUp(1, 1)
+    SCREEN.h = height
+    frames()
+    page("modules")
+    W.moduleUnder, W.moduleSlotDrag = {key="rmenu"}, {sample={}}
+    page("look")
+    check("leaving modules releases sample input immediately", not W.moduleUnder and not W.moduleSlotDrag)
+end)
+
+run("module preferences stay separate from the current SP or MP session", function()
+    local core, reloads, writes, data = getCore(), 0, 0, ""
+    local player, client, started, pageWas = PLAYER, isClient, T.gameStarted, S.lastPage
+    local settings, modules, delay, writer = T.settings, T.modules, core.DelayResetLua, KnoxStorage.writer
+    T.settings = {["module.devices"]="0", ["grid.scale"]="140", ["addon.test"]="keep"}
+    T.modules = {}
+    for _, key in ipairs(T.MODULES) do T.modules[key] = T.moduleSaved(key) end
+    KnoxStorage.writer = function()
+        return {write = function(_, line) data = data .. line end, close = function() writes = writes + 1 end}
+    end
+    core.DelayResetLua = function() reloads = reloads + 1 end
+    run("module profile", function()
+        PLAYER, S.lastPage, T.gameStarted = nil, nil, nil
+        isClient = function() return true end
+        open()
+        check("client between characters still uses in-game defaults", W.page == "look")
+        W.want.inventory = false
+        finishClose(W)
+        check("close without Apply keeps the profile", writes == 0 and T.moduleSaved("inventory"))
+        open()
+        W.want.inventory = false
+        W:apply()
+        check("MP player missing: save only", writes == 1 and reloads == 0 and T.modules.inventory and not T.moduleSaved("inventory"))
+        check("hidden devices and unrelated fields survive", string.find(data, "module.devices=0", 1, true)
+            and string.find(data, "addon.test=keep", 1, true) and string.find(data, "grid.scale=140", 1, true))
+        isClient, T.gameStarted = function() return false end, true
+        open()
+        check("same session reads pending switches", not W.want.inventory and not W.want.devices)
+        W.want.menu = false
+        W:apply()
+        check("SP game with no current player waits too", writes == 2 and reloads == 0 and T.modules.menu)
+        T.gameStarted = nil
+        open()
+        W:apply()
+        check("main menu applies pending switches", writes == 3 and reloads == 1)
+        finishClose(W)
+    end)
+    PLAYER, isClient, T.gameStarted, S.lastPage = player, client, started, pageWas
+    T.settings, T.modules, core.DelayResetLua, KnoxStorage.writer = settings, modules, delay, writer
+end)
+
+run("thread uses current visible tiles and quietly ignores collapsed grids", function()
+    local actions, screen, windows = KnoxActions, KnoxScreen, KnoxContainerWindow
+    local rect = KnoxThread.sourceRect
+    local item, other = {}, {}
+    local function view(left)
+        local e = {item=item, items={item}, x=1, y=2}
+        local L = {placed={e}, tally={}, cellAt=function(self) return self.placed[1] end}
+        return {layout=L, container={}, left=left, shown={[item]={x=1,y=2}},
+            getAbsoluteX=function(self) return self.left end, getAbsoluteY=function() return 7 end,
+            getIsVisible=function() return true end, isReallyVisible=function(self) return not self.hidden end,
+            tileRect=function(_, a) return 1+a.x*20, 1+a.y*20, 19, 39 end,
+            rebuild=function() error("a collapsed inventory may not be rebuilt by a thread") end}
+    end
+    local pocket, bag, loot, nested = view(10), view(50), view(90), view(130)
+    local s = {inventory={sections={{view=pocket},{view=bag}}}, loot={view=loot}, player=function() return PLAYER end}
+    KnoxScreen, KnoxContainerWindow = {instance=s}, {list={{view=nested}}}
+    KnoxActions = {activeContainer=function() return bag.container end,
+        allViews=function() return {bag,pocket,loot,nested} end}
+    run("tile sources", function()
+        local x,y,w,h = rect(item)
+        check("active section first", x==70 and y==47 and w==20 and h==40)
+        check("skip own window", rect(item,bag)==30)
+        bag.left=60
+        check("fresh screen position on scroll", rect(item)==80)
+        bag.hidden, pocket.hidden = true,true
+        check("parent tab hidden", rect(item)==110)
+        loot.layout.placed[1].reserved = true
+        check("do not point to a reserved tile", rect(item)==150)
+        local stack = {item=other, items={other,item}, x=3, y=0}
+        nested.layout.placed[1], nested.shown[item], nested.layout.tally["stack"] = stack,nil,{n=2}
+        check("item joined a stack", rect(item)==190)
+        stack.items[2] = {}
+        check("same-sized stack with another item", rect(item)==nil)
+        s.quickSlots = {view(180)}
+        local slot = s.quickSlots[1]
+        slot.item,slot.getWidth,slot.getHeight = function() return item end,function() return 45 end,function() return 45 end
+        check("attached item", rect(item)==180)
+        KnoxActions.newsViews = {}
+        check("news cannot attach a thread to real gear", rect(item)==nil)
+        KnoxActions.newsViews,slot.hidden = nil,true
+        check("hidden quick slot", rect(item)==nil)
+        local hand, both = view(190), view(230)
+        hand.kind,hand.items,hand.liveItem = "hand",function() return {item} end,function() return nil end
+        both.kind,both.items = "both",hand.items
+        hand.getWidth, hand.getHeight, both.getWidth, both.getHeight = slot.getWidth,slot.getHeight,slot.getWidth,slot.getHeight
+        s.equipment={slots={hand,both}}
+        check("held in both hands", rect(item)==230)
+    end)
+    KnoxActions, KnoxScreen, KnoxContainerWindow = actions, screen, windows
+end)
+
+run("wizard releases hidden controls, drawings and clicks on close and DEV reload", function()
+    local F, B, P = KnoxFirstRun, KnoxFirstRunBye, KnoxFirstRunPics
+    local active, module, finished = T.active, T.modules.menu, T.settings.firstrun
+    local sw, sh, scene, main = SCREEN.w, SCREEN.h, KnoxMenuScene, MainScreen.instance
+    local blocked = KnoxStorage.blocked["knox_settings.txt"]
+    local tex, hint = P.tex, KnoxSettingsTab.showReturnHint
+    if S.instance then finishClose(S.instance) end
+    T.active, T.modules.menu, T.settings.firstrun = true, true, nil
+    MainScreen.instance = ISPanel:new(0,0,0,0)
+    KnoxMenuScene = {instance={mode="idle", startMs=clock-1600}}
+    local texture, requested = {}, {}
+    P.tex = function(path)
+        if path == "media/ui/firstrun/shadow.png" then return texture end
+        requested[path] = true
+    end
+    run("setup lifecycle", function()
+        local function watch() for _, fn in ipairs(Events.OnPreUIDraw.list) do fn() end end
+        KnoxStorage.blocked["knox_settings.txt"] = true
+        check("unavailable profile does not block the rest of the menu", not F.waits())
+        KnoxStorage.blocked["knox_settings.txt"] = nil
+        F.open()
+        check("menu hides for the wizard", F.hiding and KnoxMenuScene.uiHidden)
+        F.close(false)
+        check("cancel before opening releases the menu", not F.busy() and not KnoxMenuScene.uiHidden)
+        F.open()
+        KnoxMenuScene = nil
+        watch()
+        check("scene removed while waiting", not F.busy())
+        T.modules.menu = false
+        F.open()
+        local function near(x,y) return math.abs(x-y)<0.00001 end
+        for _, size in ipairs({{1920,1080},{1280,1024},{3440,1440}}) do
+            SCREEN.w, SCREEN.h = size[1],size[2]
+            local u, slices = F.instance, {}
+            u.javaObject.DrawSubTextureRGBA = function(_, image, sx, sy, _, _, x, y, w, h, r, g, b, a)
+                if image==texture then slices[sy*1000+sx]={x=x, y=y, w=w, h=h, alpha=a} end
+            end
+            clock=clock+400
+            u:update()
+            u:render()
+            local mid, right, bottom = slices[100100], slices[100156], slices[156100]
+            check("nine slices meet vertically and horizontally at " .. size[1],
+                mid.alpha==0.7 and near(mid.y+mid.h,bottom.y) and near(mid.x+mid.w,right.x)
+                and near(right.h,mid.h) and near(bottom.w,mid.w) and near(slices[0].w,225*u.L.z))
+            u:frost(1,10,10,20,20,true,false,1)
+            local x,y=SCREEN.w/2-60,SCREEN.h/2
+            check("visible menu choice", u:hitAt(x,y)=="card")
+            F.knoxHotReload()
+            check("new wizard ignores old hit boxes", F.instance ~= u and not F.instance:hitAt(x,y))
+            check("replaced wizard released", not luaHolds(T,u) and not luaHolds(KnoxFirstRunUI,u) and not luaHolds(P,u))
+        end
+        local u = F.instance
+        u.javaObject.DrawSubTextureRGBA=function() end
+        u:render()
+        local x,y=SCREEN.w/2-60,SCREEN.h/2
+        u:onMouseDown(x,y)
+        u:goStep("search")
+        clock=clock+330
+        u:update()
+        check("swapping step cancels an earlier press", not u.down and not u:hitAt(x,y))
+        u:frost(1,10,10,20,20,true,false,1)
+        F.close(false)
+        check("closed wizard released", not luaHolds(F,u) and not luaHolds(T,u)
+            and not luaHolds(KnoxFirstRunUI,u) and not luaHolds(P,u))
+        local hints=0
+        KnoxSettingsTab.showReturnHint=function() hints=hints+1 end
+        for _, place in ipairs({"camp","bar"}) do
+            requested={}
+            B.start(place)
+            clock=clock+1900
+            B.instance:render()
+            check("logo variant " .. place, requested["media/ui/firstrun/logo_k" .. (place=="bar" and "_w" or "") .. ".png"])
+            clock=clock+5299
+            B.instance:render()
+            check("logo still present before 7.2s", B.instance~=nil)
+            clock=clock+2
+            B.instance:render()
+            check("logo finishes after 7.2s", not F.busy())
+        end
+        check("one hint on each finish", hints==2)
+    end)
+    F.close(false)
+    B.stop()
+    P.tex, KnoxSettingsTab.showReturnHint = tex, hint
+    KnoxStorage.blocked["knox_settings.txt"] = blocked
+    SCREEN.w, SCREEN.h, KnoxMenuScene, MainScreen.instance = sw, sh, scene, main
+    T.active, T.modules.menu, T.settings.firstrun = active, module, finished
+end)
+
+run("DEV filming panel: scenes, marks, player ownership and live settings tabs", function()
+    local R, oldKnox, oldScreen = KnoxStudio, Knox, KnoxScreen
+    local oldReader, read, write = getModFileReader, KnoxStorage.reader, KnoxStorage.writer
+    local getPlayerAt, oldSearch, oldLoot, client = getSpecificPlayer, KnoxSearch, KnoxLootPanel, isClient
+    local function reader(text)
+        local lines, i = {}, 0
+        for line in string.gmatch(text .. "\n", "([^\n]*)\n") do table.insert(lines, line) end
+        return {readLine = function() i = i + 1 return lines[i] end, close = function() end}
+    end
+    local marks = "1.1|1\r\n1.2|10\n1.3|1bad"
+    function getModFileReader(_, path) return reader(readfile(root .. "/42/" .. path)) end
+    function KnoxStorage.reader() return reader(marks) end
+    function KnoxStorage.writer()
+        marks = ""
+        return {write = function(_, s) marks = marks .. s end, close = function() end}
+    end
+    local function player(god)
+        return {god = god, isGodMod = function(p) return p.god end,
+                setGodMod = function(p, on) p.god = on end}
+    end
+    local p0, p1 = player(true), player(false)
+    function getSpecificPlayer(n) if n == 1 then return p1 end return p0 end
+    Knox, KnoxScreen = {open = function() end}, nil
+    R.start(1)
+    local p = R.instance
+    check("actual filming file", #R.scenes >= 20)
+    check("first unfinished valid scene", p.sel == 2 and not R.done["1.2"] and not R.done["1.3"])
+    for _, scene in ipairs(R.scenes) do
+        for _, name in ipairs(scene.actions) do check("action " .. name, type(R.ACTIONS[name]) == "function") end
+    end
+    p:go(1)
+    p:prerender()
+    local buttons, tools, nav = p.btns, p.tools, p.nav
+    p:prerender()
+    check("still frame uses existing layout", buttons == p.btns and tools == p.tools and nav == p.nav)
+    local old = p.btns[1]
+    local pressed
+    p.run = function(_, id) pressed = id end
+    p:go(2)
+    p:onMouseDown(old[1]+1, old[2]+1)
+    check("no previous action between frames", not pressed)
+    p.run = nil
+    p:prerender()
+    local done = p.nav[2]
+    p:onMouseDown(done[1]+1, done[2]+1)
+    check("only valid scenes saved and next selected", marks == "1.1|1\r\n1.2|1\r\n" and p.sel == 3)
+    p:prerender()
+    local nextPage = p.nav[3]
+    p.btns = {{nextPage[1], nextPage[2], nextPage[3], nextPage[4], "setup", id = "God"}}
+    p:onMouseDown(nextPage[1]+1, nextPage[2]+1)
+    check("visible navigation wins over a long setup button", p.sel == 4 and not R.god and not p1.god)
+    R.knoxHotReload()
+    check("reloaded scene keeps the same window and selection", p == R.instance and p.sel == 4)
+    p:prerender()
+    local oldTools = p.tools
+    T.refresh()
+    p:prerender()
+    check("theme change refreshes geometry", p.tools ~= oldTools and p.stencils == 0)
+    p:run("God")
+    p:prerender()
+    check("toolbar reflects temporary state", string.find(p.tools[4][5], ": +", 1, true))
+    check("temporary god mode applied to the second player", p1.god and R.god)
+    R.stop()
+    check("only the correct player restored", not p1.god and p0.god)
+    R.start(0)
+    p = R.instance
+    p:run("God")
+    p:run("God")
+    check("pre-existing god mode survives the toggle", p0.god)
+    R.start(0)
+    check("restart removes previous window", not p.inUIManager and R.instance ~= p)
+    p0.god = false
+    R.instance:run("God")
+    local other = player(true)
+    p0 = other
+    R.stop()
+    check("replacement player untouched", p0.god and not R.god)
+    if S.instance then finishClose(S.instance) end
+    R.ACTIONS.SetModules()
+    local w = S.instance
+    check("modules opened", w.page == "modules")
+    w.target, w.scroll = 72, 72
+    R.ACTIONS.SetOrder()
+    check("existing window switches page", w == S.instance and not w.closing and w.page == "order" and w.target == 0)
+    w:close()
+    R.ACTIONS.SetControls()
+    check("closing window switches page", w == S.instance and not w.closing and w.page == "controls")
+    finishClose(w)
+    local item = {hasModData = function() return true end, getModData = function(it) return it.md end, md = {knoxK = true}}
+    local list = {size = function() return 1 end, get = function() return item end}
+    local box = {getType = function() return "crate" end, getItems = function() return list end}
+    local invalidated = 0
+    KnoxSearch = {known = {[item] = true}, contentsChanged = function() invalidated = invalidated + 1 end}
+    KnoxScreen = {instance = {loot = {containers = {{container = box}}}, close = function() end}}
+    KnoxLootPanel = {unmarkSeen = function() end}
+    isClient = function() return true end
+    R.ACTIONS.Research(p0, 0)
+    check("MP character marks remain separate from world items", item.md.knoxK == true)
+    isClient = function() return false end
+    invalidated = 0
+    R.ACTIONS.Research(p0, 0)
+    check("SP search and cached count reset", not item.md.knoxK and not KnoxSearch.known[item] and invalidated == 1)
+    getSpecificPlayer, KnoxSearch, KnoxLootPanel, isClient = getPlayerAt, oldSearch, oldLoot, client
+    getModFileReader, KnoxStorage.reader, KnoxStorage.writer = oldReader, read, write
+    Knox, KnoxScreen = oldKnox, oldScreen
 end)
 
 print(string.format("settings: %d pass, %d FAIL", pass, fail))

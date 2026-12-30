@@ -15,10 +15,12 @@ local carried = {}
 local PLAYER
 local INV = {getCountType = function(_, key) return carried[key] or 0 end}
 PLAYER = {getInventory = function() return INV end}
+local extended = {}
 local AMMO = {
     ItemAmmoFamily = {["Base.9mmClip"] = "fam9", ["Base.Pistol"] = "fam9", ["Base.Revolver"] = "fam9"},
     GetFamilyForItem = function(item) return item.family or (item.ft == "Base.9mmClip" and "fam9") or nil end,
     GetBulletTypesForFamily = function(family)
+        if extended[family] then return extended[family] end
         if family == "fam9" then return {"Base.Bullets9mm", "Base.308Bullets"} end
         return family == "TW:ammo:556" and {PLAIN, HOLLOW} or nil
     end,
@@ -29,6 +31,17 @@ local AMMO = {
         return nil
     end,
 }
+local calls = 0
+AMMO.RegisterAmmoFamily = function(family, list, ...)
+    if not family then error("test registration failed") end
+    extended[family] = list
+    calls = calls + 1
+    return family, nil, ...
+end
+AMMO.RegisterItemWithFamily = function(family, ft)
+    AMMO.ItemAmmoFamily[ft] = family
+    return ft
+end
 AMMO_ORDER = {PLAIN, HOLLOW}
 getActivatedMods = function() return {contains = function(_, id) return id == "SWMG" end} end
 local asked
@@ -192,5 +205,58 @@ do
 end
 
 check("the panel gone: no more", L.opened == false and not L.counting(clip), tostring(L.opened))
+
+-- A content pack adds its rounds after the first panel (author, 2026-12-30).
+do
+    local ft, added = "Base.9mmClip", "EFZ.LateAmmo"
+    local function fits() return L.fitsOf(ft)[added] end
+    local before, old = L.index(), L.sample(ft)
+    check("round not yet registered", not fits() and not C.roundFits(clip, added))
+    local a, b, d, e = AMMO.RegisterAmmoFamily("fam9", {"Base.Bullets9mm", added}, "extra", 12)
+    check("registration arguments and returns stay intact", a == "fam9" and b == nil and d == "extra" and e == 12 and calls == 1)
+    check("old samples released", not luaHolds(before, old))
+    check("both fit directions and drag refreshed", fits() and L.fitsOf(added)[ft] and C.roundFits(clip, added))
+    check("new samples", L.index() ~= before and L.sample(ft) ~= old)
+    local second = L.index()
+    check("stable queries reuse index", fits() and L.index() == second)
+    check("registration errors still propagate", not pcall(AMMO.RegisterAmmoFamily, false, {}))
+    check("failed registration keeps the good index", L.index() == second)
+    AMMO.RegisterAmmoFamily("late", {"EFZ.Other"})
+    check("item registration return", AMMO.RegisterItemWithFamily("late", ft) == ft)
+    check("item remapped", not fits() and L.fitsOf(ft)["EFZ.Other"] and not L.fitsOf(added)[ft])
+    local outer = AMMO.RegisterAmmoFamily
+    local called = 0
+    AMMO.RegisterAmmoFamily = function(...)
+        called = called + 1
+        return outer(...)
+    end
+    local wrapper = AMMO.RegisterAmmoFamily
+    C.knoxHotReload()
+    C.roundFits(clip, added)
+    check("reload preserves other mods' wrappers", wrapper == AMMO.RegisterAmmoFamily)
+    AMMO.RegisterAmmoFamily("late", {"EFZ.AfterReload"})
+    check("late pack after reload", L.fitsOf(ft)["EFZ.AfterReload"] and called == 1)
+    local real = instanceItem
+    local inside, partial
+    instanceItem = function(name)
+        if not inside then
+            inside = true
+            AMMO.RegisterItemWithFamily("fam9", ft)
+            partial = L.index()
+        end
+        return real(name)
+    end
+    L.invalidateAmmo()
+    local current = L.index()
+    instanceItem = real
+    check("registration during construction does not recurse", inside and partial == current and current.mag[ft] ~= nil)
+    check("next lookup refreshes once", L.index() ~= current and fits() and L.index() == L.index())
+    local manager = getScriptManager
+    getScriptManager = function() error("manager not ready") end
+    L.invalidateAmmo()
+    check("failed index build is observable", not pcall(L.index))
+    getScriptManager = manager
+    check("retry starts with a clean index", L.index().mag[ft] and fits())
+end
 
 print(string.format("gunworks: %d pass, %d fail", pass, fail))

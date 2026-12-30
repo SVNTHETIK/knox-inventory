@@ -3,6 +3,7 @@
 -- can be kept (`markable`) and whether they were looked into (`seen`).
 
 require = function() end
+ISPanel = {derive = function() return {} end}
 clock = 1000
 paused = false
 function getTimestampMs() return clock end
@@ -167,3 +168,4 @@ function layoutOf(c)
     end
     return L
 end
+KnoxGrid.build = layoutOf

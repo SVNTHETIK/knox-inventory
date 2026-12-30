@@ -16,6 +16,10 @@ local REFRESH_MS = 500
 local HEADER_FRAME = 3
 local HEADER_BUTTON_INSET = HEADER_FRAME + 3
 local HEADER_BUTTON_STYLE = {thickness = 3, centreY = true, turnAngle = -math.pi / 2}
+local HEADER_TEXT_STYLE = {align = "right"}
+local HEADER_TEXT_RECT = {0, 0, 0, 0}
+local EMPTY = {}
+local buttonLists = {}
 
 local function headerHeight()
     return T.sectionH + 4
@@ -388,8 +392,10 @@ end
 local function shownLit(st, key, lit)
     local now = getTimestampMs()
     local was = st[key]
-    local ms = st[key .. "Ms"] or now
-    st[key .. "Ms"] = now
+    local msKey = key == "w" and "wMs" or (key == "c" and "cMs" or key .. "Ms")
+    local ms = st[msKey] or now
+    st[msKey] = now
+    if was == lit then return lit end
     if not T.animOn("anim.bars") then
         st[key] = lit
         return lit
@@ -490,7 +496,14 @@ function KnoxInventoryPanel.capacityMeters(ui, st, L, player, right, y, n, h, us
     local frac = cap > 0 and wt / cap or 0
     local c = frac >= 0.8 and T.color.bad or (frac >= 0.5 and T.color.capacityMid or T.color.good)
     if ink then c = ink == T.color.badText and T.color.bad or ink end
-    local text = round1(wt) .. "/" .. round1(cap) .. " " .. T.upper(getText("IGUI_Knox_Kg"))
+    -- Both the measuring and the drawing pass need this same string. Read
+    -- the live weight for each, format only on a change (author, 2026-12-30).
+    local unit = getText("IGUI_Knox_Kg")
+    if st.weight ~= wt or st.capacity ~= cap or st.unit ~= unit then
+        st.weight, st.capacity, st.unit = wt, cap, unit
+        st.weightLabel = round1(wt) .. "/" .. round1(cap) .. " " .. T.upper(unit)
+    end
+    local text = st.weightLabel
     local weightUI = ui
     -- Author, 2026-12-26: draw only the forecast over the dimmed header.
     -- Leaving a hole in the mask also lit up the background and the frame.
@@ -504,7 +517,11 @@ function KnoxInventoryPanel.capacityMeters(ui, st, L, player, right, y, n, h, us
     if L.free then return x end
     x = x - 12
     local total = math.max(1, totalCells(L))
-    return meter(ui, x, y, used / total, used .. "/" .. total, T.color.accent, n, st, "c", h)
+    if st.used ~= used or st.total ~= total then
+        st.used, st.total = used, total
+        st.cellLabel = used .. "/" .. total
+    end
+    return meter(ui, x, y, used / total, st.cellLabel, T.color.accent, n, st, "c", h)
 end
 
 local function meters(ui, s, L, player, right, y, n)
@@ -531,9 +548,16 @@ local function drawMeters(ui, s, L, player, right, y)
             end
             s.countedLayout, s.cellsUsed = L, used
         end
-        local text = (s.cellsUsed or 0) .. "/" .. (ui.pocketsCountText or tostring(totalCells(L)))
+        local count = ui.pocketsCountText or totalCells(L)
+        if s.pocketTotal ~= count or s.pocketUsed ~= s.cellsUsed then
+            s.pocketTotal, s.pocketUsed = count, s.cellsUsed
+            s.pocketText = (s.cellsUsed or 0) .. "/" .. count
+        end
+        local text = s.pocketText
         local font, h = T.fontText, headerHeight()
-        local width = T.label(ui, text, {right, y, 0, h}, T.color.dim, {font = font, align = "right"})
+        HEADER_TEXT_STYLE.font = font
+        HEADER_TEXT_RECT[1], HEADER_TEXT_RECT[2], HEADER_TEXT_RECT[4] = right, y, h
+        local width = T.label(ui, text, HEADER_TEXT_RECT, T.color.dim, HEADER_TEXT_STYLE)
         local x = right - width
         if ui:isMouseOver() then
             local mx, my = ui:getMouseX(), ui:getMouseY()
@@ -547,7 +571,10 @@ local function drawMeters(ui, s, L, player, right, y)
         return x
     end
     -- Read the live grid when visible, or refresh the count periodically when folded.
-    if now - (s.view.prerenderMs or 0) <= 250 then
+    if L.free then
+        -- No cells meter. Recheck the count if the limit is enabled again.
+        s.cellsMs = nil
+    elseif now - (s.view.prerenderMs or 0) <= 250 then
         s.cellsUsed = KnoxGrid.cellsOf(L)
     elseif not s.cellsMs or now - s.cellsMs > 250 then
         s.cellsMs = now
@@ -590,7 +617,53 @@ local function drawFoldingGrid(panel, view, height)
     element:setVisible(false)
 end
 
-local function drawSectionHeader(self, s, headerH, player, isActive, hover, box, now, transitioning)
+-- The stationary buttons are the same for many frames. During a transition
+-- they must stay inside the section's own transform (author, 2026-12-30).
+local function headerButtons(self, s, now, index)
+    local b = self:collapseRect(s)
+    local sr = self:sortRect(s, b)
+    local cr = self:compactRect(s, b)
+    local er = self:eyeRect(s, cr or sr)
+    local hot = nil
+    if index and self:isMouseOver() then
+        local mx, my = self:getMouseX(), self:getMouseY()
+        if T.inRect(mx, my, b) then hot = b
+        elseif T.inRect(mx, my, sr) then hot = sr
+        elseif cr and T.inRect(mx, my, cr) then hot = cr
+        elseif er and T.inRect(mx, my, er) then hot = er end
+    end
+    local turn, eye = foldChevron(s, now), er and KnoxOrder.ghostK()
+    local right = (er or cr or sr)[1] - 6
+    local buttons
+    if index and not s.chevronMs and (not eye or eye == 1 or eye == 0) then
+        buttons = buttonLists[index]
+        if not buttons then
+            buttons = T.newList()
+            buttonLists[index] = buttons
+        end
+        if T.listDraw(self, buttons, b[1], b[2], b[3], turn, cr ~= nil, eye, hot) then return right end
+    end
+    HEADER_BUTTON_STYLE.turn = turn
+    T.iconButton(self, b, turn >= 0.5 and "right" or "down", hot == b, HEADER_BUTTON_STYLE)
+    T.tileFrame(self, sr[1], sr[2], sr[3], sr[4], hot == sr and T.color.accent or T.color.tileEdge, 1, HEADER_BUTTON_STYLE.thickness)
+    if KnoxLootPanel and KnoxLootPanel.drawIcon then
+        KnoxLootPanel.drawIcon(self, sr, "sort", hot == sr and T.color.accent or T.color.text, 1, true)
+    end
+    if cr then
+        T.tileFrame(self, cr[1], cr[2], cr[3], cr[4], hot == cr and T.color.accent or T.color.tileEdge, 1, HEADER_BUTTON_STYLE.thickness)
+        if KnoxLootPanel and KnoxLootPanel.drawIcon then
+            KnoxLootPanel.drawIcon(self, cr, "compact", hot == cr and T.color.accent or T.color.text)
+        end
+    end
+    if er then
+        T.tileFrame(self, er[1], er[2], er[3], er[4], hot == er and T.color.accent or T.color.tileEdge, 1, HEADER_BUTTON_STYLE.thickness)
+        KnoxOrder.drawEye(self, er, hot == er and T.color.accent or T.color.text, eye, 1, true)
+    end
+    if buttons then T.listEnd(buttons) end
+    return right
+end
+
+local function drawSectionHeader(self, s, headerH, player, isActive, hover, box, now, transitioning, index)
     local L = s.view.layout
     local hx, vw = KnoxInventoryPanel.headerX(), KnoxInventoryPanel.headerW()
     local sy = s.y
@@ -613,34 +686,7 @@ local function drawSectionHeader(self, s, headerH, player, isActive, hover, box,
         info = getText("IGUI_Knox_Overflow", #L.overflow)
     end
     -- collapse button at the right end, the info left of it
-    local b = self:collapseRect(s)
-    local bHover = not transitioning and self:isMouseOver() and T.inRect(self:getMouseX(), self:getMouseY(), b)
-    local turn = foldChevron(s, now)
-    HEADER_BUTTON_STYLE.turn = turn
-    T.iconButton(self, b, turn >= 0.5 and "right" or "down", bHover, HEADER_BUTTON_STYLE)
-    -- Sort (KnoxOrder): the same picture as the surroundings' header has
-    local sr = self:sortRect(s)
-    local sHover = not transitioning and self:isMouseOver() and T.inRect(self:getMouseX(), self:getMouseY(), sr)
-    T.tileFrame(self, sr[1], sr[2], sr[3], sr[4], sHover and T.color.accent or T.color.tileEdge, 1, HEADER_BUTTON_STYLE.thickness)
-    if KnoxLootPanel and KnoxLootPanel.drawIcon then
-        KnoxLootPanel.drawIcon(self, sr, "sort", sHover and T.color.accent or T.color.text, 1, true)
-    end
-    -- Compact (no limit only: KnoxOrder.compact), left of Sort
-    local cr = self:compactRect(s)
-    if cr then
-        local cHover = not transitioning and self:isMouseOver() and T.inRect(self:getMouseX(), self:getMouseY(), cr)
-        T.tileFrame(self, cr[1], cr[2], cr[3], cr[4], cHover and T.color.accent or T.color.tileEdge, 1, HEADER_BUTTON_STYLE.thickness)
-        if KnoxLootPanel and KnoxLootPanel.drawIcon then
-            KnoxLootPanel.drawIcon(self, cr, "compact", cHover and T.color.accent or T.color.text)
-        end
-    end
-    local er = self:eyeRect(s)
-    if er then
-        local eHover = not transitioning and self:isMouseOver() and T.inRect(self:getMouseX(), self:getMouseY(), er)
-        T.tileFrame(self, er[1], er[2], er[3], er[4], eHover and T.color.accent or T.color.tileEdge, 1, HEADER_BUTTON_STYLE.thickness)
-        KnoxOrder.drawEye(self, er, eHover and T.color.accent or T.color.text, KnoxOrder.ghostK(), 1, true)
-    end
-    local infoRight = (er or cr or sr)[1] - 6
+    local infoRight = headerButtons(self, s, now, index)
     if not s.pockets then
         s.meterSt = s.meterSt or {}
         s.meterSt.previewInk, s.meterSt.deferWeight = nil, not transitioning
@@ -650,8 +696,9 @@ local function drawSectionHeader(self, s, headerH, player, isActive, hover, box,
     end
     local infoW = 0
     if info then
-        infoW = T.label(self, info, {infoRight, sy, 0, headerH}, searching and T.color.dim or T.color.bad,
-            {font = T.fontText, align = "right"})
+        HEADER_TEXT_STYLE.font = T.fontText
+        HEADER_TEXT_RECT[1], HEADER_TEXT_RECT[2], HEADER_TEXT_RECT[4] = infoRight, sy, headerH
+        infoW = T.label(self, info, HEADER_TEXT_RECT, searching and T.color.dim or T.color.bad, HEADER_TEXT_STYLE)
     end
     -- (a long container's name slides instead of being cut with a dot - the author,
     -- 2026-10-21; on the height the layout kit would put it at)
@@ -731,19 +778,19 @@ function KnoxInventoryPanel:prerender()
     local active = KnoxActions.activeContainer(player)
     local hover = self:isMouseOver() and self:sectionAtHeader(self:getMouseX(), self:getMouseY())
     self.pocketsSizeHover = nil
-    for _, g in ipairs(self.ghosts or {}) do
+    for _, g in ipairs(self.ghosts or EMPTY) do
         if g.shown and g.shown > 0 then
             drawSectionTransition(self, g, g.k, headerH, player, g.wasActive, now)
         end
     end
-    for _, s in ipairs(self.sections) do
+    for i, s in ipairs(self.sections) do
         local isActive = s.view.container == active
         s.wasActive = isActive
         if s.appearK then
             drawSectionTransition(self, s, s.appearK, headerH, player, isActive, now)
         else
             if s.foldMs then drawFoldingGrid(self, s.view, s.shown - headerH - GRID_TOP) end
-            drawSectionHeader(self, s, headerH, player, isActive, hover, box, now, false)
+            drawSectionHeader(self, s, headerH, player, isActive, hover, box, now, false, i)
         end
     end
 end
@@ -752,20 +799,28 @@ end
 function KnoxInventoryPanel:collapseRect(s)
     local inset = HEADER_BUTTON_INSET
     local bs = headerHeight() - 2 * inset
-    return {KnoxInventoryPanel.headerX() + KnoxInventoryPanel.headerW() - bs - inset, s.y + inset, bs, bs}
+    local r = s.collapseR or {}
+    s.collapseR = r
+    r[1], r[2], r[3], r[4] = KnoxInventoryPanel.headerX() + KnoxInventoryPanel.headerW() - bs - inset, s.y + inset, bs, bs
+    return r
+end
+
+local function previousButton(r, b)
+    r[1], r[2], r[3], r[4] = b[1] - b[3] - 4, b[2], b[3], b[4]
+    return r
 end
 
 --- The Sort button, left of the collapse button.
-function KnoxInventoryPanel:sortRect(s)
-    local b = self:collapseRect(s)
-    return {b[1] - b[3] - 4, b[2], b[3], b[4]}
+function KnoxInventoryPanel:sortRect(s, b)
+    s.sortR = s.sortR or {}
+    return previousButton(s.sortR, b or self:collapseRect(s))
 end
 
 --- The Compact button (KnoxOrder.compact) left of Sort - only with no limit (KnoxGrid.free),
 --- else nil. (Kept on the section: asked every frame.)
-function KnoxInventoryPanel:compactRect(s)
+function KnoxInventoryPanel:compactRect(s, b)
     if not (s.view.layout and s.view.layout.free) then return nil end
-    local b = self:collapseRect(s)
+    b = b or self:collapseRect(s)
     local r = s.compactR or {}
     s.compactR = r
     r[1], r[2], r[3], r[4] = b[1] - (b[3] + 4) * 2, b[2], b[3], b[4]
@@ -774,7 +829,7 @@ end
 
 --- The eye (the layout's silhouettes shown or hidden) left of Sort (of Compact), or nil
 --- when the container has no layout.
-function KnoxInventoryPanel:eyeRect(s)
+function KnoxInventoryPanel:eyeRect(s, previous)
     -- (whether there is a layout, asked of the container's holder a few times a
     -- second, not every frame for every header; at once when one is saved or forgotten)
     local now = getTimestampMs()
@@ -783,8 +838,8 @@ function KnoxInventoryPanel:eyeRect(s)
         s.hasLayout = KnoxOrder.layoutOf(s.view.container) ~= nil
     end
     if not s.hasLayout then return nil end
-    local b = self:compactRect(s) or self:sortRect(s)
-    return {b[1] - b[3] - 4, b[2], b[3], b[4]}
+    s.eyeR = s.eyeR or {}
+    return previousButton(s.eyeR, previous or self:compactRect(s) or self:sortRect(s))
 end
 
 --- Section whose header is at x,y: content coordinates, as the game gives them to
@@ -934,6 +989,7 @@ function KnoxInventoryPanel:onMouseUp(x, y)
     end
     local item = self:wearableDragged()
     if item then
+        if not KnoxDrag.canEquip(self:player()) then KnoxDrag.cancel() return true end
         local over = self:mouseInWearZone(self:wearZone())
         local source = KnoxDrag.sourceInfo()
         KnoxDrag.cancel()

@@ -17,6 +17,9 @@ if not STAGE then
     TICKS = {}
     Events = {OnTickEvenPaused = {Add = function(f) table.insert(TICKS, f) end}}
     KnoxTheme = {active = true, settings = {}, saveSettings = function() end}
+    function KnoxTheme.offInGame(event, fn, mod)
+        assert(event == Events.OnTickEvenPaused and fn == TICKS[1] and mod == "dashboard")
+    end
 
     -- the Java part: the player's track and the parked one
     JM = {main = nil, parked = nil, parkedEnded = false, swaps = 0, pVol = nil, pDark = nil}
@@ -95,6 +98,17 @@ local function tick(n)
         ADVANCE(50)
         for _, f in ipairs(TICKS) do f() end
     end
+end
+
+do
+    local seen = 0
+    local open = {isOpen=function() return true end}
+    local part = {getWindow=function() end, getDoor=function() return open end, getId=function() return "TrunkDoor" end}
+    local v = {getPartCount=function() return 55 end, getPartByIndex=function() seen=seen+1; return part end}
+    check("two half openings already saturate the effect", R.openness(v) == 1 and seen == 2)
+    part.getId = function() return "DoorFrontLeft" end
+    seen = 0
+    check("one open door saturates the effect", R.openness(v) == 1 and seen == 1)
 end
 
 -- in car 1, own music on
@@ -199,6 +213,22 @@ check("paused: parked waits", JM.pPaused == true and R.parked ~= nil)
 GAME_SPEED = 1
 tick(1)
 check("unpaused: parked on", JM.pPaused == false)
+
+-- A stopped second car must not orphan the first car's Java channel.
+R.leave(true)
+R.enter(PL, CAR2)
+check("re-enter quiet second car: still parked", R.parked and R.parked.vehicle == CAR1 and JM.parked ~= nil)
+R.leave(true)
+PL.veh = CAR3
+R.enter(PL, CAR3)
+check("third car: quiet second car still releases the first", not R.parked and not JM.parked and CAR1.dd.vol == 0.6)
+MM.play(1)
+PL.veh = nil
+R.leave()
+tick(1)
+PL.veh = CAR2
+R.enter(PL, CAR2)
+check("another parked car before death", R.parked and JM.parked)
 
 -- the player dead: off
 PL.dead = true

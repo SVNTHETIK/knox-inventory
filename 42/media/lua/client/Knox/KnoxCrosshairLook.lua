@@ -361,6 +361,25 @@ local function keys(ui, p, z, x, y, now, a, animated)
     local C, n, used = T.color, p.hintCount, 0
     if n < 1 then return end
     local waiting = p.L.searchHints
+    local r = p.pick[p.sel]
+    local risk = not p.expanded and r and (r.danger or r.locked) and n == 1
+    -- Author, 2026-12-30. The same three hints cost 89 us/frame at a
+    -- dresser. Record only the settled HUD strip. A new target owns new
+    -- hit rectangles. Never reuse these inside a preview's own recording.
+    local list
+    if ui == p.layer and p.src == p.LIVE and knoxListDraw then
+        if a == 1 and n <= 3 and not (animated and p.pressAt and now - p.pressAt < 145) then
+            list = M.keysList
+            if not list then list = T.newList() M.keysList = list end
+            if list.at ~= p.hintAt or list.scale ~= z.scale or list.waiting ~= waiting or list.risk ~= risk then
+                list.ok, list.at, list.scale, list.waiting, list.risk = false, p.hintAt, z.scale, waiting, risk
+            end
+            local k, l = p.shownKeys, p.shownLabels
+            if T.listDraw(ui, list, x, y, k[1], l[1], k[2], l[2], k[3], l[3]) then return end
+        elseif M.keysList then
+            M.keysList.ok = false
+        end
+    end
     if waiting then a, animated = a * 0.55, false end
     local free = z.width - z.dot * (n - 1) - n * z.space
     for i = 1, n do
@@ -389,12 +408,11 @@ local function keys(ui, p, z, x, y, now, a, animated)
         T.rect(ui, x + z.two, ky, kw - 2 * z.two, 1, C.bright, a * 0.6)
         label(ui, key, x, ky, kw, z.cap, C.ink, z.key, a, "centre", key)
         local tx = x + kw + z.space
-        local r = p.pick[p.sel]
-        local risk = not p.expanded and r and (r.danger or r.locked) and n == 1
         label(ui, T.fit(p.shownLabels[i], z.verb, w), tx, y, w, z.line, risk and C.badText or C.bright, z.verb, a, "left")
         p.hintAt[i * 2 - 1], p.hintAt[i * 2] = not waiting and x or nil, tx + w
         x = tx + w + z.dot
     end
+    if list then T.listEnd(list) end
 end
 
 local fallback, haze

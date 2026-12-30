@@ -19,15 +19,35 @@ $outputFiles = @(
 )
 $id = [DateTime]::UtcNow.Ticks.ToString()
 $utf8 = New-Object Text.UTF8Encoding($false)
-[IO.File]::WriteAllText($in, "-- knox remote $id`n$code`n", $utf8)
+# The game reads a request ID just once. Publish the entire body with it.
+$pending = "$in.$id.pending"
+try {
+    [IO.File]::WriteAllText($pending, "-- knox remote $id`n$code`n", $utf8)
+    if ([IO.File]::Exists($in)) {
+        [IO.File]::Replace($pending, $in, [System.Management.Automation.Language.NullString]::Value)
+    } else {
+        [IO.File]::Move($pending, $in)
+    }
+} finally {
+    if ([IO.File]::Exists($pending)) { [IO.File]::Delete($pending) }
+}
 $until = (Get-Date).AddSeconds($timeout)
 while ((Get-Date) -lt $until) {
     Start-Sleep -Milliseconds 150
     foreach ($out in $outputFiles) {
         if (-not (Test-Path $out)) { continue }
-        try { $text = [IO.File]::ReadAllText($out, [Text.Encoding]::UTF8) } catch { continue }
+        # Windows must allow ModStorage to replace the previous reply while
+        # this poll is reading it (real two-client test, 2026-12-30).
+        try {
+            $stream = [IO.File]::Open($out, [IO.FileMode]::Open, [IO.FileAccess]::Read,
+                ([IO.FileShare]::ReadWrite -bor [IO.FileShare]::Delete))
+            try {
+                $reader = [IO.StreamReader]::new($stream, [Text.Encoding]::UTF8)
+                try { $text = $reader.ReadToEnd() } finally { $reader.Dispose() }
+            } finally { $stream.Dispose() }
+        } catch { continue }
         $lines = $text -split "`r?`n"
-        if ($lines[0] -ne "id $id") { continue }
+        if ($lines.Count -lt 2 -or $lines[0] -ne "id $id" -or $lines[1] -eq '') { continue }
         $lines[1..($lines.Count - 1)] | Where-Object { $_ -ne '' } | Write-Output
         if ($lines[1] -eq 'ok') { exit 0 } else { exit 1 }
     }

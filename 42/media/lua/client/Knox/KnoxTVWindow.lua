@@ -14,6 +14,7 @@ require "ISUI/ISPanel"
 require "Knox/KnoxTheme"
 require "Knox/KnoxWindowDrag"
 require "Knox/KnoxSlotPicker"
+require "Knox/KnoxBattery"
 
 KnoxTVWindow = ISPanel:derive("KnoxTVWindow")
 local W = KnoxTVWindow
@@ -30,6 +31,7 @@ local CABINET_EDGE = {r = 0x3e / 255, g = 0x39 / 255, b = 0x33 / 255}
 local GLASS = {r = 0.035, g = 0.045, b = 0.045}
 local GLASS_ON = {r = 0.05, g = 0.075, b = 0.08}
 local KNOB = {r = 0x24 / 255, g = 0x28 / 255, b = 0x28 / 255}
+local KNOB_FACE = {r = KNOB.r + 0.03, g = KNOB.g + 0.03, b = KNOB.b + 0.03}
 local LED_ON = {r = 0.45, g = 0.85, b = 0.35}
 local LED_OFF = {r = 0.45, g = 0.12, b = 0.1}
 
@@ -54,7 +56,7 @@ end
 local function knob(ui, cx, cy, r, angle, hot)
     disc(ui, cx, cy, r, hot and T.color.accent or T.color.tileEdge)
     disc(ui, cx, cy, r - 2, KNOB)
-    disc(ui, cx, cy - 1, r - 6, {r = KNOB.r + 0.03, g = KNOB.g + 0.03, b = KNOB.b + 0.03})
+    disc(ui, cx, cy - 1, r - 6, KNOB_FACE)
     local c = hot and T.color.accent or T.color.text
     local sx, sy = math.sin(angle), -math.cos(angle)
     for t = math.floor(r * 0.25), r - 5, 2 do
@@ -114,24 +116,25 @@ local function subFont()
     return UIFont.Medium
 end
 
---- Carried tapes that this set plays (pockets, bags, hands).
-local function carriedMedia(player, mediaType)
+-- Author, 2026-12-30. Share the radio and TV picker. A transfer or a
+-- search can change a slot's contents between hovering and pressing it.
+function W.canPick(win, it)
+    return not win.foldMs and win:inReach() and KnoxBattery.available(win.player, it)
+end
+
+function W.slotItems(ref, test, sort)
+    local now, epoch = getTimestampMs(), KnoxGrid and KnoxGrid.pendingEpoch
+    local inv = ref.win.player:getInventory()
+    if ref.items and ref.inventory == inv and ref.epoch == epoch and now - ref.at < 100 then return ref.items end
     local out = {}
-    local function walk(c, depth)
-        local items = c:getItems()
-        for i = 0, items:size() - 1 do
-            local it = items:get(i)
-            -- (not what a bag not searched yet still hides: KnoxSearch)
-            if it:isRecordedMedia() and it:getMediaType() == mediaType and not (KnoxSearch and KnoxSearch.unseen(it)) then
-                table.insert(out, it)
-            end
-            if depth < 3 and instanceof(it, "InventoryContainer") and it:getInventory() then
-                walk(it:getInventory(), depth + 1)
-            end
-        end
-    end
-    walk(player:getInventory(), 0)
+    KnoxBattery.collect(inv, 0, out, test, ref.win, ref.key)
+    if sort then KnoxSort(out, sort) end
+    ref.items, ref.inventory, ref.epoch, ref.at = out, inv, epoch, now
     return out
+end
+
+local function tape(win, _, it)
+    return it:isRecordedMedia() and it:getMediaType() == win.data:getMediaType()
 end
 
 local tapeTex
@@ -174,6 +177,7 @@ function KnoxTVWindow:new(player, device)
     o.background = false
     o.moveWithMouse = false
     o.slotRef = setmetatable({win = o}, SlotRef)
+    o.slotRef.pick = function(it) if W.canPick(o, it) then o:insert(it) end end
     return o
 end
 
@@ -216,6 +220,7 @@ function KnoxTVWindow:layout()
     R.chanBtns = {}
     local presets = self:presets()
     local shown = math.min(#presets, 9)
+    R.shown, R.deckFor = shown, self:hasDeck()
     for i = 1, shown do
         local col, row = (i - 1) % cols, math.floor((i - 1) / cols)
         table.insert(R.chanBtns, {px + col * (bs + gap), y + row * (math.floor(bs * 0.75) + gap), bs, math.floor(bs * 0.75), i})
@@ -313,7 +318,7 @@ function KnoxTVWindow:inReach()
     local sq = d and d:getSquare()
     if not sq or d:getObjectIndex() < 0 then return false end
     local p = self.player
-    if p:isDead() or math.abs(p:getX() - d:getX()) > WALK_DIST or math.abs(p:getY() - d:getY()) > WALK_DIST then
+    if not T.windowPlayer(p, self.playerNum) or math.abs(p:getX() - d:getX()) > WALK_DIST or math.abs(p:getY() - d:getY()) > WALK_DIST then
         return false
     end
     self.data = d:getDeviceData()
@@ -351,25 +356,36 @@ function KnoxTVWindow:pollLines()
     end
 end
 
+-- Audit, 2026-12-30. Apply the last dial position even when it returns
+-- to the current reading while an older change is queued or in progress.
+-- Only the head has begun; its secondaryItem is the value we will inherit.
+function W.setControl(win, mode, target, current)
+    local q = ISTimedActionQueue.getTimedActionQueue(win.player)
+    local queue = q and q.queue
+    if queue then
+        for i = #queue, 1, -1 do
+            local a = queue[i]
+            if a and a.Type == "ISRadioAction" and a.mode == mode and a.device == win.device then
+                if i == 1 then
+                    if type(a.secondaryItem) == "number" then current = a.secondaryItem end
+                else
+                    table.remove(queue, i)
+                end
+            end
+        end
+    end
+    if math.abs(target - current) > 0.001 then return win:act(mode, target) end
+    return true
+end
+
 --- Volume set with the wheel goes to the set once the wheel rests.
 function KnoxTVWindow:flushVolume()
     if self.pendingVol and getTimestampMs() - self.pendingVolMs > 350 then
         local v = self.pendingVol
         self.pendingVol = nil
-        if math.abs(v - self.data:getDeviceVolume()) > 0.001 then
-            -- one action for the new value: the ones still waiting in the queue go
-            local q = ISTimedActionQueue.getTimedActionQueue(self.player)
-            if q and q.queue then
-                for i = #q.queue, 2, -1 do
-                    local a = q.queue[i]
-                    if a and a.Type == "ISRadioAction" and a.mode == "SetVolume" and a.device == self.device then
-                        table.remove(q.queue, i)
-                    end
-                end
-            end
+        if W.setControl(self, "SetVolume", v, self.data:getDeviceVolume()) then
             self.askedVol, self.askedVolMs = v, getTimestampMs()
-            self:act("SetVolume", v)
-        end
+        else self.askedVol = nil end
     end
 end
 
@@ -382,9 +398,12 @@ end
 
 --- One of the game's radio actions; a remote in hand works from afar (as the game).
 function KnoxTVWindow:act(mode, arg)
+    if self.foldMs or not T.windowPlayer(self.player, self.playerNum) then return false end
     if self.data:canPlayerRemoteInteract(self.player) or self:walkTo() then
         ISTimedActionQueue.add(ISRadioAction:new(mode, self.player, self.device, arg))
+        return true
     end
+    return false
 end
 
 function KnoxTVWindow:togglePower()
@@ -415,16 +434,7 @@ function KnoxTVWindow:flushChannel(now)
     if not self.pendingChan or (not now and getTimestampMs() - self.pendingChanMs < 300) then return end
     local freq = self.pendingChan
     self.pendingChan = nil
-    local q = ISTimedActionQueue.getTimedActionQueue(self.player)
-    if q and q.queue then
-        for i = #q.queue, 2, -1 do
-            local a = q.queue[i]
-            if a and a.Type == "ISRadioAction" and a.mode == "SetChannel" and a.device == self.device then
-                table.remove(q.queue, i)
-            end
-        end
-    end
-    if freq ~= self.data:getChannel() then self:act("SetChannel", freq) end
+    if not W.setControl(self, "SetChannel", freq, self.data:getChannel()) then self.tuning = nil end
 end
 
 function KnoxTVWindow:step(dir)
@@ -451,6 +461,7 @@ function KnoxTVWindow:accepts(item)
 end
 
 function KnoxTVWindow:insert(item)
+    if self.foldMs or not T.windowPlayer(self.player, self.playerNum) then return end
     if not self:accepts(item) then return end
     if item:getWorldItem() and not luautils.walkAdj(self.player, item:getWorldItem():getSquare(), true) then return end
     ISInventoryPaneContextMenu.transferIfNeeded(self.player, item)
@@ -473,9 +484,7 @@ end
 
 -- Drawing -----------------------------------------------------------------------------
 
--- (the snow takes some eight hundred random numbers a frame for as long as there
--- is no signal: ZombRand is a call into the game each, these are plain Lua;
--- the game's Lua has no math.random)
+-- The same generator without the Java part, including after a DEV reload.
 local seed = getTimestampMs() % 2147483646 + 1
 local function noise(n)
     seed = (seed * 16807) % 2147483647
@@ -485,6 +494,10 @@ end
 function KnoxTVWindow:drawSnow(x, y, w, h, n, a)
     local s = math.max(2, math.floor(T.cell / 24))
     local rw, rh = math.max(1, w - s), math.max(1, h - s)
+    if knoxTVSnow and self.javaObject and not self.isCollapsed then
+        seed = knoxTVSnow(self.javaObject, x, y, rw, rh, s, n, a, seed)
+        return
+    end
     for _ = 1, n do
         local v = 0.35 + noise(60) / 100
         self:drawRect(x + noise(rw), y + noise(rh), s, s, a, v, v, v)
@@ -505,7 +518,6 @@ function KnoxTVWindow:drawScreen(mx, my)
             self:drawRect(x + math.floor(w * 0.08) + i * 3, y + math.floor(h * 0.1), 2, math.floor(h * 0.45), 0.025, 1, 1, 1)
         end
         if self.noPowerMs and now - self.noPowerMs < 2500 then
-            local f = osdFont()
             local text = getText("IGUI_RadioRequiresPowerNearby")
             T.textCentre(self, T.fit(text, T.fontText, w - pad * 2), x + math.floor(w / 2),
                 y + math.floor((h - T.fontH(T.fontText)) / 2), T.color.bad, T.fontText)
@@ -723,12 +735,11 @@ function KnoxTVWindow:drawDeck(mx, my)
         T.rect(self, s[1] + math.floor(s[3] * 0.15), s[2] + math.floor(s[4] / 2) - 1, math.floor(s[3] * 0.7), 3, T.color.line)
         local open = KnoxSlotPicker.isOpenFor(self.slotRef)
         if not KnoxDrag.isActive() and (hot or open) then
-            local cands = carriedMedia(self.player, self.data:getMediaType())
+            local cands = W.slotItems(self.slotRef, tape)
             offered = #cands
             if hot and offered > 0 then
-                local win = self
                 KnoxSlotPicker.want(self.slotRef, getText("IGUI_Knox_TVTape"), cands,
-                    function(it) win:insert(it) end, "above", self.playerNum, self, true)
+                    self.slotRef.pick, "above", self.playerNum, self, true)
             end
         end
     end
@@ -797,7 +808,7 @@ function KnoxTVWindow:prerender()
     self:pollLines()
     self:flushVolume()
     self:flushChannel()
-    if self.R.deckFor ~= self:hasDeck() then self:layout() self.R.deckFor = self:hasDeck() end
+    if self.R.deckFor ~= self:hasDeck() or self.R.shown ~= math.min(#self:presets(), 9) then self:layout() end
     local R = self.R
     local w, h = self:getWidth(), self:getHeight()
     local mx, my = self:getMouseX(), self:getMouseY()
@@ -834,7 +845,7 @@ local function inKnob(x, y, k)
 end
 
 function KnoxTVWindow:onMouseDown(x, y)
-    if self.foldMs then return true end
+    if self.foldMs or not T.windowPlayer(self.player, self.playerNum) then return true end
     self:bringToTop()
     local R = self.R
     if inRect(x, y, R.x) then self:close() return true end
@@ -859,6 +870,7 @@ local dragStop = KnoxTVWindow.onMouseUp
 function KnoxTVWindow:onMouseUp(x, y)
     -- a tape dropped on the slot from a Knox grid
     if KnoxDrag and KnoxDrag.isActive() and self:hasDeck() and inRect(x, y, self.R.slot) then
+        if not KnoxDrag.canEquip(self.player) then KnoxDrag.cancel() return true end
         local item = KnoxDrag.entity.item
         KnoxDrag.cancel()
         self:insert(item)
@@ -868,6 +880,7 @@ function KnoxTVWindow:onMouseUp(x, y)
 end
 
 function KnoxTVWindow:onRightMouseUp(x, y)
+    if self.foldMs or not T.windowPlayer(self.player, self.playerNum) then return true end
     if KnoxDrag and KnoxDrag.isActive() then return true end   -- (an item is held: the button may turn it, see KnoxDragLayer)
     local R = self.R
     if inKnob(x, y, R.chanKnob) then self:step(-1) return true end
@@ -952,14 +965,13 @@ W.hookHalo = hookHalo
 function W.open(player, device)
     hookHalo()
     if W.instance then
-        if W.instance.device == device then W.instance:bringToTop() return W.instance end
-        W.instance:close()
+        if W.instance.player == player and W.instance.device == device then W.instance:bringToTop() return W.instance end
+        W.instance:close(W.instance.player ~= player)
     end
     local w = W:new(player, device)
     w:initialise()
     w:instantiate()
     w:setWantKeyEvents(true)
-    w.R.deckFor = w:hasDeck()
     local sw, sh = getCore():getScreenWidth(), getCore():getScreenHeight()
     local x = W.lastX or math.floor((sw - w:getWidth()) / 2)
     local y = W.lastY or math.floor((sh - w:getHeight()) / 2)

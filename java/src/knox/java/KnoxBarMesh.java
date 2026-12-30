@@ -5,9 +5,6 @@ import java.io.IOException;
 import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
-import java.util.ArrayList;
-import java.util.Arrays;
-import java.util.HashMap;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.Future;
 import java.util.concurrent.LinkedBlockingQueue;
@@ -24,9 +21,6 @@ import org.lwjgl.stb.STBImage;
  * runs without the game too (tools\barframe).
  */
 public final class KnoxBarMesh {
-    // faces meeting at less than this are one smooth surface, where a file has no normals
-    private static final float SMOOTH_COS = 0.766f;
-
     /** x y z, normal, u v of each vertex */
     public final float[] vertices;
     public final int[] indices;
@@ -275,62 +269,5 @@ public final class KnoxBarMesh {
                 throw error("invalid coordinate");
             }
         }
-    }
-
-
-    /**
-     * Normals smooth over shallow edges for a mesh whose faces come apart (the drifts, the
-     * blanket: facets of a generated surface are not what's meant; sharp edges stay sharp).
-     */
-    public static KnoxBarMesh smoothed(KnoxBarMesh mesh) {
-        float[] v = mesh.vertices;
-        int count = v.length / 8;
-        int tris = mesh.indices.length / 3;
-        float[][] faces = new float[tris][];
-        HashMap<Long, ArrayList<Integer>> around = new HashMap<>();
-        int[] owner = new int[count];
-        Arrays.fill(owner, -1);
-        for (int t = 0; t < tris; t++) {
-            int a = mesh.indices[t * 3], b = mesh.indices[t * 3 + 1], c = mesh.indices[t * 3 + 2];
-            faces[t] = faceNormal(new float[] {v[a * 8], v[a * 8 + 1], v[a * 8 + 2]},
-                new float[] {v[b * 8], v[b * 8 + 1], v[b * 8 + 2]}, new float[] {v[c * 8], v[c * 8 + 1], v[c * 8 + 2]});
-            for (int k = 0; k < 3; k++) {
-                int i = mesh.indices[t * 3 + k];
-                around.computeIfAbsent(place(v, i), key -> new ArrayList<>()).add(t);
-                owner[i] = t;
-            }
-        }
-        float[] out = v.clone();
-        for (int i = 0; i < count; i++) {
-            if (owner[i] < 0) continue;
-            float[] own = faces[owner[i]];
-            float x = 0, y = 0, z = 0;
-            for (int other : around.get(place(v, i))) {
-                float[] f = faces[other];
-                if (f[0] * own[0] + f[1] * own[1] + f[2] * own[2] < SMOOTH_COS) continue;
-                x += f[0];
-                y += f[1];
-                z += f[2];
-            }
-            float l = (float) Math.sqrt(x * x + y * y + z * z);
-            if (l <= 0) continue;
-            out[i * 8 + 3] = x / l;
-            out[i * 8 + 4] = y / l;
-            out[i * 8 + 5] = z / l;
-        }
-        return new KnoxBarMesh(out, mesh.indices);
-    }
-
-    private static long place(float[] v, int i) {
-        long x = Math.round(v[i * 8] * 2000f) & 0x1FFFFF, y = Math.round(v[i * 8 + 1] * 2000f) & 0x1FFFFF, z = Math.round(v[i * 8 + 2] * 2000f) & 0x1FFFFF;
-        return x << 42 | y << 21 | z;
-    }
-
-    private static float[] faceNormal(float[] a, float[] b, float[] c) {
-        float ux = b[0] - a[0], uy = b[1] - a[1], uz = b[2] - a[2];
-        float vx = c[0] - a[0], vy = c[1] - a[1], vz = c[2] - a[2];
-        float x = uy * vz - uz * vy, y = uz * vx - ux * vz, z = ux * vy - uy * vx;
-        float l = (float) Math.sqrt(x * x + y * y + z * z);
-        return l > 0 ? new float[] {x / l, y / l, z / l} : new float[] {0, 0, 1};
     }
 }

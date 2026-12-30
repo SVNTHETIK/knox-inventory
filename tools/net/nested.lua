@@ -167,7 +167,7 @@ local function running(action)
     action.action = {setActionAnim = noop, setAnimVariable = noop, setOverrideHandModelsObject = noop,
         isStarted = function() return true end, getJobDelta = function() return 0.5 end}
 end
-X.begin = running
+ISBaseTimedAction.begin = running
 getText = function(k) return k end
 local function enqueue(item, dest, x, y)
     local src = item:getContainer()
@@ -744,6 +744,29 @@ for _, tile in ipairs(items.layout.placed) do
     if tile.item:getID() == 7101 then one = tile end
 end
 check(one and #items.layout.placed == 3, "actual grid and stack")
+-- Actual InventoryItem and ArrayList inputs must update in place as a
+-- recipe changes, and leave no progress behind (audit, 2026-12-30).
+do
+    local action = {action = {}, maxTime = 20, item = one.item, inputs = {drawer:getItems()},
+        character = owner, getJobDelta = function() return 0.4 end}
+    local container = drawer:getItemWithID(-8100)
+    check(not q.queue[1], "the recipe test needs an empty queue")
+    q.queue[1] = action
+    KnoxGrid.updateUse(owner)
+    local inputs = KnoxGrid.useNow
+    check(inputs[one.item] == 0.4 and inputs[container] == 0.4, "recipe and single item")
+    action.inputs = nil
+    KnoxGrid.updateUse(owner)
+    check(KnoxGrid.useNow == inputs and not inputs[container] and inputs[one.item] == 0.4, "changed recipe inputs")
+    q.queue[1] = nil
+    KnoxGrid.updateUse(owner)
+    check(not inputs[one.item] and not KnoxGrid.useNow[one.item], "action ended, inputs released")
+    q.queue[1] = action
+    KnoxGrid.updateUse(owner)
+    KnoxGrid.releaseHover()
+    check(not inputs[one.item] and not KnoxGrid.useNow[one.item], "closed screen, inputs released")
+    q.queue[1] = nil
+end
 KnoxActions.quickTransfer(one, items, owner)
 check(#q.queue == 1, "Shift+click enqueued")
 local function runQueued()

@@ -11,5 +11,6 @@ try {
         (Join-Path $root "42\media\lua\shared\Knox\KnoxSoundLevelData.lua") `
         (Join-Path $root "42\media\lua\client\Knox\KnoxSearchSound.lua") `
         (Join-Path $root "42\media\lua\client\Knox\KnoxUISound.lua") `
-        (Join-Path $root "42\media\lua\client\Knox\KnoxSearch.lua") (Join-Path $PSScriptRoot "test.lua")
+        (Join-Path $root "42\media\lua\client\Knox\KnoxSearch.lua") (Join-Path $PSScriptRoot "test.lua") `
+        (Join-Path $root "42\media\lua\client\Knox\KnoxLootPanel.lua") (Join-Path $PSScriptRoot "holders.lua")
 } finally { Pop-Location }

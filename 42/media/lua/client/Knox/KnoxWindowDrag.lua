@@ -7,7 +7,7 @@ local W = KnoxWindowDrag
 
 --- Start moving `win` if the press at local x,y is on its header.
 function W.begin(win, x, y, headerH)
-    if y < 0 or y >= headerH then return false end
+    if x < 0 or x >= win:getWidth() or y < 0 or y >= headerH then return false end
     win.knoxMove = {mx = getMouseX(), my = getMouseY(), x = win:getX(), y = win:getY()}
     return true
 end

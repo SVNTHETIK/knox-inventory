@@ -47,7 +47,7 @@ local function live()
     T.mixInto(LIVE.card, c.window, c.header, 0.5)
     return LIVE
 end
-local M1, M2, M3, M4 = {r = 0, g = 0, b = 0}, {r = 0, g = 0, b = 0}, {r = 0, g = 0, b = 0}, {r = 0, g = 0, b = 0}
+local M1, M2, M3 = {r = 0, g = 0, b = 0}, {r = 0, g = 0, b = 0}, {r = 0, g = 0, b = 0}
 local function mix(out, a, b, k)
     out.r, out.g, out.b = a.r + (b.r - a.r) * k, a.g + (b.g - a.g) * k, a.b + (b.b - a.b) * k
     return out
@@ -236,28 +236,6 @@ local function say(s, x, y, h, px, weight, c, a, em, align)
     return w / Z
 end
 
--- A blurred box for shadows and glows (media/ui/firstrun/shadow.png: the box at 60..196 of 256, blurred with sigma
--- 20 - a CSS blur of 40 px), in nine parts round the box x, y, w, h (screen), `k` screen pixels to one of its own
-local function shadow(ui, x, y, w, h, k, c, a)
-    local t = P.tex("media/ui/firstrun/shadow.png")
-    if not t or a <= 0.003 then return end
-    local jo = ui.javaObject
-    local o, cw = 60 * k, 100 * k   -- (the corner's part: 60 outside the box, 40 inside)
-    local mw, mh = w + 2 * o - 2 * cw, h + 2 * o - 2 * cw
-    if mw < 0 or mh < 0 then return end
-    local x0, y0 = x - o, y - o
-    local xs = {x0, x0 + cw, x0 + cw + mw}
-    local ys = {y0, y0 + cw, y0 + cw + mh}
-    local ws = {cw, mw, cw}
-    local us = {0, 100, 156}
-    local uw = {100, 56, 100}
-    for i = 1, 3 do
-        for j = 1, 3 do
-            jo:DrawSubTextureRGBA(t, us[i], us[j], uw[i], uw[j], xs[i], ys[j], ws[i], ws[j], c.r, c.g, c.b, a)
-        end
-    end
-end
-
 -- Layout ------------------------------------------------------------------------------------------------------------
 -- (the mockup's: a window 1300 px wide with a 1 px frame; the head 22/40/20 padded; the cards' row 22/40 padded, the
 -- cards 596 wide 28 apart; the foot 46 high with 21 below. Every step's cards as tall as the tallest step's)
@@ -270,13 +248,24 @@ local BOX_H = 455
 local function layout(self, z)
     Z = z
     local L = {z = z}
-    L.sub, L.head = {}, {}
+    -- Author, 2026-12-30. These labels only change with the layout.
+    -- Preserve the space at the end of the footer's first half (17.11).
+    L.sub, L.head, L.leadW = {}, {}, {}
+    local tail = width("H", 17, 500)
     for _, st in ipairs(self.flow) do
         local lines = T.wrap(W.sub[st], font(500, 19), 1120 * z)
         L.sub[st] = lines
         L.head[st] = 120 + #lines * SUB_LH
+        L.leadW[st] = width(W.foot[st][1] .. "H", 17, 500) - tail
     end
-    L.cards, L.body = {}, {}
+    L.buttonW, L.keyW, L.cards = {}, {}, {}
+    for _, s in ipairs({W.later, W.back, W.play}) do
+        L.buttonW[s] = width(s, 20, 700, 0.14) + 2 + 26 * 2 + 0.14 * 20
+    end
+    for i, k in ipairs(W.keys) do L.keyW[i] = math.max(112, width(k[1], 15, 600, 0.04) + 22) end
+    L.changeW = width(W.change, 13, 600, 0.12) + 18 + 2 + 0.12 * 13
+    L.tagW = {width(W.tagDef, 13, 600, 0.12) + 16 + 2 + 0.24 * 13,
+        width(W.tagAlt, 13, 600, 0.12) + 16 + 2 + 0.24 * 13}
     local inner = 0
     for _, st in ipairs(self.flow) do
         local S = STEPS[st]
@@ -350,8 +339,6 @@ function U:initialise()
     local win = self
     local function proxy() return {drawRect = function(_, x, y, w, h, a, r, g, b) win:drawRect(x, y, w, h, a, r, g, b) end} end
     self.frostUi = {proxy(), proxy(), proxy()}
-    self.hit = nil
-    self.hitSkin = nil
 end
 
 function U:stepIndex(st)
@@ -447,6 +434,7 @@ local function hitBox(id, x, y, w, h, arg)
     b.id, b.x, b.y, b.w, b.h, b.arg = id, sx(x), sy(y), sx(x + w) - sx(x), sy(y + h) - sy(y), arg
 end
 function U:hitAt(mx, my)
+    if self ~= F.instance then return end
     for i = HITN, 1, -1 do
         local b = HIT[i]
         if mx >= b.x and mx < b.x + b.w and my >= b.y and my < b.y + b.h then return b.id, b.arg end
@@ -551,6 +539,8 @@ function U:update()
         local d = t - tr.t0
         if not tr.swapped and d >= 0.32 then
             tr.swapped = true
+            -- The last painting's buttons belong to the previous step.
+            HITN, self.down = 0, nil
             self.step = tr.to
             self.picked = nil
             self.lit[1].a, self.lit[1].b, self.lit[2].a, self.lit[2].b = 0, 0, 0, 0
@@ -584,7 +574,7 @@ function U:cardBody(c, i, x, y, h, cp, kb, a, go)
     local bx = x + 27
     -- the tag: the default filled
     local tag = i == 1 and W.tagDef or W.tagAlt
-    local tw = width(tag, 13, 600, 0.12) + 16 + 2 + 0.24 * 13
+    local tw = self.L.tagW[i]
     if i == 1 then rect(bx, by + 18, tw, 22, cp.accent, a)
     else
         rect(bx, by + 18, tw, 22, cp.header, a)
@@ -654,8 +644,8 @@ function U:drawCards(st, top, H, a, t, dt)
         local cp = c.pal or live()
         -- the hover's shadow and glow, the 1 px ring round the frame
         if ka > 0 then
-            shadow(self, sx(x), sy(y + 16), sx(x + CARD_W) - sx(x), sy(y + 16 + H) - sy(y + 16), Z, BLACK, 0.55 * ka * a)
-            shadow(self, sx(x), sy(y), sx(x + CARD_W) - sx(x), sy(y + H) - sy(y), Z, cp.accent, 0.12 * ka * a)
+            P.shadow(self, sx(x), sy(y + 16), sx(x + CARD_W) - sx(x), sy(y + 16 + H) - sy(y + 16), Z, BLACK, 0.55 * ka * a)
+            P.shadow(self, sx(x), sy(y), sx(x + CARD_W) - sx(x), sy(y + H) - sy(y), Z, cp.accent, 0.12 * ka * a)
             edge(x - 1, y - 1, CARD_W + 2, H + 2, cp.accent, ka * a, 1)
         end
         rect(x, y, CARD_W, H, cp.card, a)
@@ -768,7 +758,7 @@ function U:drawDone(top, H, a, t)
                     local rowY = n > 0 and ry + 1 or ry
                     say(W.sum[st], cx, rowY, 46, 18, 500, cp.dim, a)
                     -- "Изменить" at the right end, the value before it
-                    local cw = width(W.change, 13, 600, 0.12) + 18 + 2 + 0.12 * 13
+                    local cw = self.L.changeW
                     local ux = cr - cw
                     local uy = rowY + 11
                     local hot = active and mx >= sx(ux) and mx < sx(cr) and my >= sy(uy) and my < sy(uy + 24)
@@ -793,7 +783,7 @@ function U:drawDone(top, H, a, t)
                 if i > 1 then rect(cx, ry, cr - cx, 1, T.color.line, a) end
                 local rowY = i > 1 and ry + 1 or ry
                 local k = W.keys[i]
-                local kw = math.max(112, width(k[1], 15, 600, 0.04) + 22)
+                local kw = self.L.keyW[i]
                 rect(cx, rowY + 9, kw, 28, cp.header, a)
                 edge(cx, rowY + 9, kw, 28, T.color.tileEdge, a, 2)
                 say(k[1], cx + kw / 2, rowY + 9, 28, 15, 600, cp.text, a, 0.04, "centre")
@@ -807,7 +797,7 @@ end
 --- One of the foot's buttons (the mockup's .later): its right edge at `right`. Returns its left edge.
 function U:footButton(id, s, right, y, dt, back, a)
     local cp = live()
-    local w = width(s, 20, 700, 0.14) + 2 + 26 * 2 + 0.14 * 20
+    local w = self.L.buttonW[s]
     local x = right - w
     local mx, my = getMouseX(), getMouseY()
     local hot = not self.closing and not self.trans and mx >= sx(x) and mx < sx(right) and my >= sy(y) and my < sy(y + 46)
@@ -838,6 +828,7 @@ function U:render()
     if self.width ~= sw or self.height ~= sh then self:setWidth(sw) self:setHeight(sh) end
     -- the scale: the window whole on the screen, 1300 wide in 1340, the tallest step in the height
     if not self.L or self.L.sw ~= sw or self.L.sh ~= sh then
+        self.down = nil
         local z = math.min(sw / 1340, sh / 1110)
         self.L = layout(self, z)
         local hmax = 0
@@ -885,7 +876,7 @@ function U:render()
     if knoxUiPartAlpha then knoxUiPartAlpha(winA) end
     local cp = live()
     -- the window's shadow (0 30 px, a blur of 90), its body and frame
-    shadow(self, OX, OY + 30 * Z, sx(DW) - OX, sy(H) - OY, 2.25 * Z, BLACK, 0.7)
+    P.shadow(self, OX, OY + 30 * Z, sx(DW) - OX, sy(H) - OY, 2.25 * Z, BLACK, 0.7)
     rect(0, 0, DW, H, cp.window)
     edge(0, 0, DW, H, cp.border)
     -- the head: the main colour's gradient, its moving grid, the words, the steps' cubes
@@ -930,10 +921,7 @@ function U:render()
     if knoxUiPartAlpha then knoxUiPartAlpha(winA * txtA) end
     local ft = W.foot[shown]
     say(ft[1], 41, fy, 46, 17, 500, cp.dim)
-    -- (the bold part after the plain one's space: measured to the last letter's ink, the space was lost - the author
-    -- 17.11, in game: "TAB стоит слишком близко")
-    local fw = width(ft[1] .. "H", 17, 500) - width("H", 17, 500)
-    say(ft[2], 41 + fw, fy, 46, 17, 600, cp.text)
+    say(ft[2], 41 + L.leadW[shown], fy, 46, 17, 600, cp.text)
     if knoxUiPartAlpha then knoxUiPartAlpha(winA) end
     local lx = self:footButton("later", shown == "done" and W.play or W.later, 1261, fy, dt, false, 1)
     if si > 1 then self:footButton("back", W.back, lx - 14, fy, dt, true, 1) end
@@ -941,6 +929,7 @@ function U:render()
     -- the bursts out of the menus' pictures, over everything
     P.fxDraw(self, dt, sw, sh, winA)
     if knoxMenuUiSkip then knoxMenuUiSkip(false) end
+    UI = nil
 end
 
 -- Opening and closing -----------------------------------------------------------------------------------------------
@@ -969,12 +958,28 @@ function F.mine(el)
     local b = KnoxFirstRunBye and KnoxFirstRunBye.instance
     return b ~= nil and b.javaObject == el
 end
+
+-- Author, 2026-12-30. Frost remembers each button proxy, whose draw
+-- function captures the whole wizard. Release those three proxies only.
+local function detach(o)
+    F.instance, HITN, UI = nil, 0, nil
+    o:removeFromUIManager()
+    P.releaseWindow(o)
+    if T.releaseFrost then
+        for i = 1, #o.frostUi do T.releaseFrost(o.frostUi[i]) end
+    end
+end
+
+local function cancelHide()
+    F.hiding = nil
+    if KnoxMenuScene then KnoxMenuScene.uiHidden = false end
+end
+
 function F.close(finished)
+    if F.hiding then cancelHide() end
     local o = F.instance
-    F.instance = nil
     if o then
-        o:removeFromUIManager()
-        P.releaseWindow(o)
+        detach(o)
         if T.on("menu") and KnoxMenuScene and (not finished or not KnoxFirstRunBye or not KnoxFirstRunBye.instance) then
             -- (closed some other way: the menu's items back now; the skin the place's)
             KnoxMenuScene.uiHidden = false
@@ -990,6 +995,7 @@ function F.close(finished)
 end
 
 local function show()
+    HITN = 0
     local o = U:new()
     o:initialise()
     o:instantiate()
@@ -1045,9 +1051,8 @@ local waitFonts, plainReadyAt
 local function watch()
     if F.hiding then
         local scene = KnoxMenuScene and KnoxMenuScene.instance
-        if not scene then
-            F.hiding = nil
-            KnoxMenuScene.uiHidden = false
+        if not scene or not T.on("menu") or (MainScreen.instance and MainScreen.instance.inGame) then
+            cancelHide()
             return
         end
         -- (the menu's items gone: the window up)
@@ -1074,8 +1079,7 @@ end
 Events.OnPreUIDraw.Add(watch)
 T.offInGame(Events.OnPreUIDraw, watch)
 Events.OnGameStart.Add(function()
-    F.hiding = nil
-    if F.instance then F.close(false) end
+    if F.hiding or F.instance then F.close(false) end
 end)
 
 -- DEV (where Zomboid/Lua/knox_dev.txt is - the author's computer): F8 in the main menu shows the window again, seen
@@ -1104,9 +1108,7 @@ end)
 --- (DEV: the file saved again in a running game - the window built anew.)
 function F.knoxHotReload()
     if F.instance then
-        F.instance:removeFromUIManager()
-        P.releaseWindow(F.instance)
-        F.instance = nil
+        detach(F.instance)
         show()
     end
 end

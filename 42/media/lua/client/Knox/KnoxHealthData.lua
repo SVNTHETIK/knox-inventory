@@ -38,14 +38,6 @@ for i, z in ipairs(H.ZONES) do
     for _, p in ipairs(z.parts) do H.zoneOfPart[p] = z end
 end
 
-function H.zoneName(z)
-    return getText("IGUI_KnoxHP_Zone_" .. z.id)
-end
-
-function H.bodyParts(player)
-    return player:getBodyDamage():getBodyParts()
-end
-
 function H.part(player, index)
     return player:getBodyDamage():getBodyParts():get(index)
 end
@@ -252,7 +244,7 @@ end
 -- bar), in the patient's mod data so a loaded save goes on from there.
 local function startStore(patient)
     local md = patient:getModData()
-    md.KnoxHeal = md.KnoxHeal or {}
+    if type(md.KnoxHeal) ~= "table" then md.KnoxHeal = {} end
     return md.KnoxHeal
 end
 
@@ -260,7 +252,8 @@ local function seriesStart(patient, i, kind, v, treat, fresh)
     local store = startStore(patient)
     local key = i .. ":" .. kind
     local e = store[key]
-    if fresh and e and e.t == treat and tonumber(e.v0) and e.v0 >= v then return e.v0 end
+    local start = type(e) == "table" and tonumber(e.v0)
+    if fresh and start and e.t == treat and start >= v then return start end
     store[key] = {v0 = v, t = treat}
     return v
 end
@@ -612,15 +605,6 @@ function H.zoneSev(patient, z)
     return sev
 end
 
---- Is something in the zone bleeding (its plate pulses)?
-function H.zoneBleeding(patient, z)
-    local bps = patient:getBodyDamage():getBodyParts()
-    for _, i in ipairs(z.parts) do
-        if bps:get(i):bleeding() then return true end
-    end
-    return false
-end
-
 -- The most damaging wound of a part, those under a bandage too (for the model).
 function H.hiddenWoundKind(bp)
     local found = {
@@ -649,6 +633,13 @@ end
 local TREND_WINDOW_H = 1.0
 local TREND_MIN_H = 3 / 60
 local trends = {}
+
+-- Author, 2026-12-30. Samples are indexed by character and can otherwise
+-- keep the previous survivor alive across a respawn.
+function H.forget(patient)
+    history[patient], trends[patient] = nil, nil
+    infoCache, infoCacheT = {}, -1
+end
 
 local function sampleTrend(patient)
     local now = worldHours()
@@ -863,7 +854,11 @@ end
 function H.temperature(player)
     local v = stat(player, "TEMPERATURE")
     if not v then
-        local ok, t = pcall(function() return player:getBodyDamage():getTemperature() end)
+        -- B42.23 exposes temperature through CharacterStat only (audit, 30 Dec 2026).
+        local ok, t = pcall(function()
+            local damage = player:getBodyDamage()
+            return damage and damage.getTemperature and damage:getTemperature()
+        end)
         v = ok and tonumber(t) or nil
     end
     if not v then return nil end

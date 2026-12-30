@@ -9,6 +9,15 @@
 
 require "TimedActions/ISReloadWeaponAction"
 
+-- B42.23 checks the strap before both reads. Leave the game's function
+-- (and any other mod's changes to it) intact there (audit, 2026-12-30).
+local core = getCore and getCore()
+local version = core and core.getVersionNumber and core:getVersionNumber()
+if type(version) == "string" then
+    local major, minor = string.match(version, "^(%d+)%.(%d+)")
+    if major and (tonumber(major) > 42 or tonumber(major) == 42 and tonumber(minor) >= 23) then return end
+end
+
 KnoxReloadFix = KnoxReloadFix or {}
 local F = KnoxReloadFix
 
@@ -31,7 +40,7 @@ function F.speed(character, rack)
         local fast
         if gun:getAmmoType() == AmmoType.SHOTGUN_SHELLS then
             fast = has(ItemTag.RELOAD_FAST_SHELLS)
-        elseif gun:getMagazineType() then
+        elseif gun.getMagazineType and gun:getMagazineType() then
             fast = has(ItemTag.RELOAD_FAST_MAGAZINES)
         else
             fast = has(ItemTag.RELOAD_FAST_BULLETS)

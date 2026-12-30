@@ -12,14 +12,13 @@
 -- (KnoxMenuScene: "Keepsakes").
 
 if not KnoxStorage then require "Knox/KnoxStorage" end
-KnoxMenuKeep = {}
+KnoxMenuKeep = KnoxMenuKeep or {}
 local K = KnoxMenuKeep
 
 K.FILE = "knox_camp_keepsakes.txt"
 K.MAX = 30          -- things in the camp at most (each is a model the scene draws)
 
-K.list = nil        -- {type, x, z, yaw, hero, save, name}
-K.drag = nil        -- a thing on its way from a bag's card to the ground
+-- Keep the live entries (including model handles) and any drag on a DEV reload.
 
 local function clean(s)
     return (string.gsub(tostring(s or ""), "[\t\r\n]", " "))
@@ -46,13 +45,16 @@ function K.load()
     if not r then return K.list end
     local first = r:readLine()
     if first == "KK1" then
-        while true do
+        while #K.list < K.MAX do
             local line = r:readLine()
             if not line then break end
             local f = split(line)
-            if f[1] and f[1] ~= "" and #K.list < K.MAX then
-                table.insert(K.list, {type = f[1], x = tonumber(f[2]) or 0, z = tonumber(f[3]) or 0,
-                    yaw = tonumber(f[4]) or 0, hero = f[5] or "", save = f[6] or "", name = f[7] or f[1]})
+            local x, z, yaw = tonumber(f[2]), tonumber(f[3]), tonumber(f[4])
+            -- Non-finite values in a damaged line must never reach 3D transforms.
+            if f[1] and f[1] ~= "" and x and z and yaw
+                    and math.abs(x) < 1e6 and math.abs(z) < 1e6 and math.abs(yaw) < 1e6 then
+                table.insert(K.list, {type = f[1], x = x, z = z,
+                    yaw = yaw, hero = f[5] or "", save = f[6] or "", name = f[7] or f[1]})
             end
         end
     end
@@ -105,6 +107,7 @@ end
 function K.reset()
     local scene = KnoxMenuScene and KnoxMenuScene.instance
     if scene and scene.removeKeepModel then
+        if K.drag and K.drag.ghost then scene:removeKeepModel({obj = K.drag.ghost}) end
         for _, k in ipairs(K.load()) do scene:removeKeepModel(k) end
     end
     K.list = {}

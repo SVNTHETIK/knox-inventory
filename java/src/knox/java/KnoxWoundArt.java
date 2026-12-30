@@ -88,14 +88,15 @@ public final class KnoxWoundArt {
         }
 
         public long sig() {
-            long s = kind;
-            s = s * 31 + (bleed ? 1 : 0) + (wetBand ? 2 : 0) + (dirt ? 4 : 0) + (infected ? 8 : 0) + (cleaned ? 16 : 0)
+            // Audit, 30 Dec 2026. A stitch (32) used to alias the next
+            // kind plus bleeding (31 + 1). Keep each field in its own bits.
+            long s = ((long) kind << 12) + (bleed ? 1 : 0) + (wetBand ? 2 : 0) + (dirt ? 4 : 0) + (infected ? 8 : 0) + (cleaned ? 16 : 0)
                     + (stitched ? 32 : 0) + (band ? 64 : 0) + (dirtyBand ? 128 : 0) + (splinted ? 256 : 0) + (glassOut ? 512 : 0)
                     + (bullet ? 1024 : 0) + (noNotes ? 2048 : 0);
-            s = s * 31 + Math.round(progress * 100);
-            s = s * 31 + lookRgb;
-            s = s * 31 + hide;
-            s = s * 31 + view;
+            s = (s << 7) + Math.round(progress * 100);
+            s = (s << 24) + (lookRgb & 0xffffff);
+            s = (s << 6) + hide;
+            s = (s << 2) + view;
             return s;
         }
 
@@ -242,10 +243,6 @@ public final class KnoxWoundArt {
         p.moveTo(x0, y0);
         p.quadTo(cx, cy, x1, y1);
         return p;
-    }
-
-    static double clamp(double v, double a, double b) {
-        return Math.max(a, Math.min(b, v));
     }
 
     // mockup top.js: hash

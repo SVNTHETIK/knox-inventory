@@ -50,10 +50,9 @@ public class KnoxDrawList {
 
     static final ArrayList<KnoxDrawList> LISTS = new ArrayList<>();
 
-    final int id;
     KnoxDrawList parent;   // (a list written inside another: its draws go to that one too)
     UIElement owner;       // Knox's text is kept relative to it
-    int n;
+    int n, previous;
     int[] op = new int[64];
     UIElement[] ui = new UIElement[64];
     Object[] obj = new Object[64];
@@ -61,16 +60,75 @@ public class KnoxDrawList {
     double[] num = new double[64 * STRIDE];
     long spriteStart, spritesWritten;
     boolean ready, checked, broken, told;
+    private boolean fromLua;
 
-    KnoxDrawList(int id) {
-        this.id = id;
+    private static boolean inLua() {
+        var t = zombie.ui.UIManager.defaultthread;
+        if (t == null) t = zombie.Lua.LuaManager.thread;
+        return t != null && t.currentCoroutine != null && t.currentCoroutine.currentCallFrame() != null;
     }
 
-    // (ZombieBuddy hands the @LuaMethod globals to Lua through an instance made with a
-    // public constructor without arguments - none, and knoxList* never reach Lua:
-    // the author's run 2026-10-28, "Cannot expose global Lua functions"; not a list)
-    public KnoxDrawList() {
-        this.id = -1;
+    // A real child rendered from Lua still runs inside its parent's
+    // callback. A child B42 renders after a failed prerender does not.
+    // The patches only need to check while a list is open (30 Dec 2026).
+    public static void boundary(UIElement leaving) {
+        if (rec == null) return;
+        if (rec.fromLua && !inLua()) {
+            abandon();
+        } else if (leaving != null) {
+            for (KnoxDrawList p = rec; p != null; p = p.parent)
+                if (p.owner == leaving) { abandon(); break; }
+        }
+    }
+
+    private void discard() {
+        parent = null;
+        ready = false;
+        owner = null;
+        int used = Math.max(previous, n);
+        java.util.Arrays.fill(ui, 0, used, null);
+        java.util.Arrays.fill(obj, 0, used, null);
+        java.util.Arrays.fill(obj2, 0, used, null);
+        n = previous = 0;
+    }
+
+    // A protected Lua callback can return without listEnd. Discard only
+    // interrupted recordings. Other windows can still replay their lists.
+    private static void abandon() {
+        while (rec != null) {
+            KnoxDrawList l = rec;
+            rec = l.parent;
+            l.discard();
+        }
+        skip = 0;
+        counting = false;
+    }
+
+    @Patch(className = "zombie.ui.UIElement", methodName = "render")
+    public static class UI {
+        @Patch.OnEnter public static void enter() {
+            if (KnoxDrawList.rec != null) KnoxDrawList.boundary(null);
+        }
+        @Patch.OnExit(onThrowable = Throwable.class)
+        public static void exit(@Patch.This UIElement self) {
+            if (KnoxDrawList.rec != null) KnoxDrawList.boundary(self);
+        }
+    }
+
+    public static void resetUI() {
+        knoxListClear();
+        LISTS.clear();
+        KnoxInput.resetUI();
+        KnoxDeviceText.hidden = KnoxDeviceText.hiddenTV = null;
+        KnoxDeviceText.suppress = false;
+        KnoxHot.knoxHotStop();
+    }
+
+    // UIManager.init also runs inside the same session. Only B42's Lua
+    // reset discards the old environment (quit, load failure, full reset).
+    @Patch(className = "zombie.Lua.LuaEventManager", methodName = "Reset")
+    public static class ResetUI {
+        @Patch.OnEnter public static void enter() { KnoxDrawList.resetUI(); }
     }
 
     static KnoxDrawList get(int id) {
@@ -78,7 +136,7 @@ public class KnoxDrawList {
         while (LISTS.size() <= id) LISTS.add(null);
         KnoxDrawList l = LISTS.get(id);
         if (l == null) {
-            l = new KnoxDrawList(id);
+            l = new KnoxDrawList();
             LISTS.set(id, l);
         }
         return l;
@@ -196,6 +254,10 @@ public class KnoxDrawList {
                     KahluaTable c = (KahluaTable) obj2[i];
                     u.DrawSubTextureRGBA(t, 0, num[k], t.getWidth(), num[k + 1], num[k + 2], num[k + 3], num[k + 4],
                         num[k + 5], KnoxTiles.num(c, "r", 0), KnoxTiles.num(c, "g", 0), KnoxTiles.num(c, "b", 0), num[k + 6]);
+                    // This call has no patch. Its glow belongs to an outer
+                    // recording just as on the first draw (30 Dec 2026).
+                    if (rec != null) addSub(u, t, c, num[k], num[k + 1], num[k + 2], num[k + 3],
+                        num[k + 4], num[k + 5], num[k + 6]);
                     break;
                 }
                 case ITEM_ICON:
@@ -217,26 +279,30 @@ public class KnoxDrawList {
         rec = null;
         counting = false;
         skip = 0;
-        for (KnoxDrawList l : LISTS) {
-            if (l == null) continue;
-            l.owner = null;
-            l.parent = null;
-            l.ready = false;
-            l.n = 0;
-            java.util.Arrays.fill(l.ui, null);
-            java.util.Arrays.fill(l.obj, null);
-            java.util.Arrays.fill(l.obj2, null);
-        }
+        for (KnoxDrawList l : LISTS) if (l != null) l.discard();
     }
 
     /** Start writing list `id` of window `owner` (what is drawn now is written down). */
     @LuaMethod(name = "knoxListBegin", global = true)
     public static void knoxListBegin(UIElement owner, double id) {
         KnoxDrawList l = get((int) id);
-        if (l == null) return;
-        if (rec == null) skip = 0;   // (an icon's end missed: not left skipping)
-        l.parent = rec == l ? null : rec;
+        if (l == null) {
+            abandon();
+            return;
+        }
+        // Reopening an ancestor after two interrupted recordings used to
+        // form a cycle and replay a list back into its own buffer.
+        for (KnoxDrawList p = rec; p != null; p = p.parent) {
+            if (p == l) {
+                abandon();
+                break;
+            }
+        }
+        if (rec == null) skip = 0;
+        l.fromLua = inLua();
+        l.parent = rec;
         l.owner = owner;
+        l.previous = Math.max(l.previous, l.n);
         l.n = 0;
         l.ready = false;
         l.checked = false;
@@ -244,6 +310,19 @@ public class KnoxDrawList {
         l.spriteStart = sprites;
         rec = l;
         counting = true;
+    }
+
+    // A delayed end from a failed list (e.g. the hotbar on hover) must
+    // not publish the incomplete list of a different window.
+    @LuaMethod(name = "knoxListEndFor", global = true)
+    public static boolean knoxListEndFor(double id) {
+        int i = (int) id;
+        if (rec == null || i != id || i < 0 || i >= LISTS.size()) return false;
+        KnoxDrawList l = LISTS.get(i);
+        if (l == rec) return knoxListEnd();
+        for (KnoxDrawList p = rec.parent; p != null; p = p.parent)
+            if (p == l) { abandon(); break; }
+        return false;
     }
 
     /** The list written: true when it can be played back. */
@@ -254,10 +333,18 @@ public class KnoxDrawList {
         rec = l.parent;
         counting = rec != null;
         l.spritesWritten = sprites - l.spriteStart;
+        // A shorter grid must not retain removed items until Tab is closed.
+        if (l.previous > l.n) {
+            java.util.Arrays.fill(l.ui, l.n, l.previous, null);
+            java.util.Arrays.fill(l.obj, l.n, l.previous, null);
+            java.util.Arrays.fill(l.obj2, l.n, l.previous, null);
+        }
+        l.previous = 0;
         // (a list inside another: the other one draws all of it too)
         KnoxDrawList p = l.parent;
         l.parent = null;
         if (p != null) {
+            if (l.broken) p.broken = true;
             for (int i = 0; i < l.n; i++) {
                 int k = i * STRIDE;
                 double dx = 0, dy = 0;
@@ -424,7 +511,7 @@ public class KnoxDrawList {
             }
         }
 
-        @Patch.OnExit
+        @Patch.OnExit(onThrowable = Throwable.class)
         public static void exit(@Patch.Argument(0) InventoryItem item,
                                 @Patch.Argument(1) double x, @Patch.Argument(2) double y,
                                 @Patch.Argument(3) double a, @Patch.Argument(4) double w,

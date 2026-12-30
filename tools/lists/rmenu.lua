@@ -192,6 +192,7 @@ M.lmb() M.wheel(1) M.rmb()
 check("closed: the mouse does nothing", #QUEUE == 1 and M.armed == nil)
 bump(500) frame()
 check("folded away", M.state == nil)
+check("folded: no old gun or rows", M.gun == nil and M.strip == nil and M.allMags == nil and #M.rows == 0)
 
 -- the key: short and long --------------------------------------------------------------
 clearAll()
@@ -701,11 +702,41 @@ local hollow = mag(0)
 ISUnloadBulletsFromMagazine.start({magazine = hollow, character = PLAYER})
 check("unloading an empty one: over at once, known", K.is(hollow))
 -- out of a gun: known as it is made
-local ej = {}
+local ej = {gun = newItem("Base.Pistol")}
 local realMake = instanceItem
-ISEjectMagazine.unloadAmmo(ej)
+local result = ISEjectMagazine.unloadAmmo(ej, "Base.Bullets9mm")
 check("out of a gun: known as it is made", ej.made and K.is(ej.made))
+check("other item made by an addon is untouched", ej.other and not K.is(ej.other) and result == ej.made)
 check("the game's instanceItem back", instanceItem == realMake)
+do
+    local priorClient, priorServer, priorSync, priorSend = isClient, isServer, syncItemModData, sendServerCommand
+    local m, synced = mag(2), 0
+    local action = {magazine = m, character = PLAYER, loadedThisLoop = true}
+    ISLoadBulletsInMagazine.animEvent(action, "InsertBullet")
+    check("ignored animation tells nothing", not K.is(m))
+    action.loadedThisLoop = false
+    isClient = function() return true end
+    ISLoadBulletsInMagazine.animEvent(action, "InsertBullet")
+    check("MP: prediction waits for the real round", not K.is(m))
+    isClient, isServer = function() return false end, function() return true end
+    local message
+    syncItemModData = function() error("private magazine broadcast") end
+    sendServerCommand = function(p, mod, command, args)
+        if p == PLAYER and mod == "Knox" and command == "magKnown" and args.id == m:getID() then
+            synced, message = synced + 1, args
+        end
+    end
+    ISLoadBulletsInMagazine.animEvent(action, "InsertBullet")
+    ISLoadBulletsInMagazine.animEvent(action, "InsertBullet")
+    check("MP: actual rounds mark and sync only once", K.is(m) and synced == 1)
+    isClient, isServer = function() return true end, function() return false end
+    m.md.knoxMag = nil
+    K.confirm(PLAYER, {id = m:getID(), kind = "OtherKind"})
+    check("MP: late mark for another item ignored", not K.is(m))
+    K.confirm(PLAYER, message)
+    check("MP: private mark delivered", K.is(m) and synced == 1)
+    isClient, isServer, syncItemModData, sendServerCommand = priorClient, priorServer, priorSync, priorSend
+end
 -- the hidden rounds (stage 3, the author, 2026-10-31) ------------------------------------
 clearAll()
 K.hide = false
@@ -1064,4 +1095,217 @@ local got = queued("ISLoadBulletsInMagazine")
 check("R: the family's rounds go in, named to the action", fromFamily == true and got ~= nil, tostring(fromFamily))
 FAMILY_MAG, FAMILY_ROUND = nil, nil
 
+-- Closing before the double-click window must keep a requested reload, but
+-- aborting the overlay must not keep references to a player or their items.
+clearAll()
+PLAYER.primary = newItem("Base.Pistol", INV, {n = 7, clip = true})
+mag(3, true)
+rounds(8)
+open()
+M.rmb()
+M.close()
+bump(130)
+frame()
+bump(500)
+frame()
+check("a pending single click survives the fold", queued("ISLoadBulletsInMagazine") ~= nil)
+M.abort()
+check("abort drops player, magazine and rows", M.player == nil and M.gun == nil and M.job == nil
+    and M.allMags == nil and #M.rows == 0 and M.armedItem == nil)
+clearAll()
+check("empty open keeps no player", not open() and M.player == nil)
+
+-- A swap first ejects the old magazine. B42 creates the replacement on
+-- the server, including when another magazine of the same kind is present.
+do
+    fresh2()
+    local oldClient, oldServer = isClient, isServer
+    local oldSend, oldReply = sendClientCommand, sendServerCommand
+    local oldHand = PLAYER.getPrimaryHandItem
+    local first, nextBag = wearing("back", "old"), wearing("belt", "next")
+    ROOM[first], ROOM[nextBag] = 4, 4
+    local gun = newItem("Base.Pistol", INV, {clip = true})
+    local prior = newItem("Base.9mmClip", INV, {n = 8})
+    local swap = newItem("Base.9mmClip", nextBag, {n = 5})
+    local md = gun:getModData()
+    md.knoxMagFrom = first.holder.id
+    local put = ISInsertMagazine:new(PLAYER, gun, swap)
+    put.character, put.magazine = PLAYER, swap
+    check("queued or cancelled insert leaves the old origin", md.knoxMagFrom == first.holder.id
+        and put.knoxMagFrom == nextBag.holder.id)
+    local out = {gun = gun, character = PLAYER}
+    ISEjectMagazine.unloadAmmo(out)
+    looks()
+    check("solo, only the old magazine goes back", out.made.container == first and prior.container == INV)
+    INV:add(swap)
+    ISInsertMagazine.loadAmmo(put)
+    check("solo, the new origin commits on insert", md.knoxMagFrom == nextBag.holder.id)
+
+    local client, sent, reply = false
+    isClient = function() return client end
+    isServer = function() return not client end
+    PLAYER.getPrimaryHandItem = function() return gun end
+    sendClientCommand = function(p, m, c, data)
+        if p == PLAYER and m == "Knox" and c == "magBag" then sent = data end
+    end
+    sendServerCommand = function(p, m, c, data)
+        if p == PLAYER and m == "Knox" and c == "magOut" then reply = data end
+    end
+    put.knoxMagFrom, gun.clip = nil, false
+    INV:add(swap)
+    ISInsertMagazine.loadAmmo(put)
+    client, put.knoxMagFrom = true, nextBag.holder.id
+    check("the client preserves the original action result", ISInsertMagazine.perform(put) == true)
+    check("insert sends a destination only", sent and sent.gun == gun.id and sent.mag == swap.id and sent.bag == nextBag.holder.id)
+    client = false
+    K.serverBag(PLAYER, {gun = gun.id, mag = prior.id, bag = first.holder.id})
+    K.serverBag(PLAYER, {gun = gun.id, mag = swap.id, bag = prior.id})
+    K.serverBag(PLAYER, {gun = gun.id, mag = swap.id, bag = -1})
+    check("old magazine and non-bags cannot set an origin", md.knoxMagFrom == nil)
+    K.serverBag(PLAYER, sent)
+    K.serverBag(PLAYER, {gun = gun.id, mag = swap.id, bag = first.holder.id})
+    check("a confirmed insert has exactly one origin", md.knoxMagFrom == nextBag.holder.id)
+    ISEjectMagazine.unloadAmmo(out)
+    check("server identifies the exact magazine", reply and reply.id == out.made.id and reply.bag == nextBag.holder.id)
+    check("eject consumes the origin", not md.knoxMagFrom and not md.knoxMagIn)
+    client = true
+    INV:remove(out.made)
+    out.made.container = nil
+    L.serverMagOut(reply)
+    looks()
+    check("notification before item leaves its neighbour alone", prior.container == INV)
+    local copy = newItem("Base.9mmClip", INV, {id = out.made.id})
+    QUEUE[1] = {Type = "ISEjectMagazine"}
+    looks()
+    check("the return waits for the real queue", copy.container == INV)
+    QUEUE[1] = nil
+    looks()
+    check("B42 replacement goes to the right bag", copy.container == nextBag and prior.container == INV)
+    L.serverMagOut({id = 711, kind = "Base.9mmClip", bag = nextBag.holder.id})
+    bump(3100)
+    looks()
+    local late = newItem("Base.9mmClip", INV, {id = 711})
+    looks()
+    check("late ID reuse cannot move an item", late.container == INV)
+    local queued = loaded(first)
+    first:remove(queued)
+    queued.container = nil
+    local moved = newItem("Base.9mmClip", INV, {id = queued.id})
+    looks()
+    check("loading a magazine can replace the object too", moved.container == first)
+    isClient, isServer = oldClient, oldServer
+    sendClientCommand, sendServerCommand = oldSend, oldReply
+    PLAYER.getPrimaryHandItem = oldHand
+end
+
+-- Manual moves and changes of owner during a return (MP audit, 2026-12-30).
+do
+    local oldClient, oldPlayer = isClient, getSpecificPlayer
+    for _, client in ipairs({false, true}) do
+        fresh2()
+        isClient = function() return client end
+        local side = client and "MP" or "solo"
+        local first, second = wearing("back", "first"), wearing("belt", "second")
+        ROOM[first], ROOM[second] = 8, 8
+        local transfer = {Type = "ISInventoryTransferAction"}
+        local m = loaded(first)
+        QUEUE[1] = transfer
+        second:add(m)
+        looks()
+        INV:add(m)
+        QUEUE[1] = nil
+        looks()
+        check(side .. ": a manual move to another bag stops the return", m.container == INV)
+
+        m = loaded(first)
+        second:add(m)
+        ISLoadBulletsInMagazine:new(PLAYER, m, 1)
+        INV:add(m)
+        looks()
+        check(side .. ": reloading before the next tick follows the new bag", m.container == second)
+        ISLoadBulletsInMagazine:new(PLAYER, m, 1)
+        QUEUE[1] = transfer
+        looks()
+        INV:add(m)
+        QUEUE[1] = nil
+        looks()
+        check(side .. ": a second load from the same bag gets a new return", m.container == second)
+        looks()
+
+        local other = newContainer("Beta")
+        m = loaded(first)
+        INV:add(m)
+        QUEUE[1] = transfer
+        looks()
+        other:add(m)
+        looks()
+        check(side .. ": a magazine handed over stays with its new owner", m.container == other)
+        INV:add(m)
+        QUEUE[1] = nil
+        looks()
+        check(side .. ": getting it back cannot revive an old request", m.container == INV)
+
+        m = loaded(first)
+        INV:add(m)
+        getSpecificPlayer = function() return {} end
+        looks()
+        getSpecificPlayer = oldPlayer
+        looks()
+        check(side .. ": a replaced living character stops returning magazines", m.container == INV)
+        m = loaded(first)
+        INV:add(m)
+        Dead = true
+        looks()
+        Dead = false
+        looks()
+        check(side .. ": a dead character stops returning magazines", m.container == INV)
+
+        if client then
+            m = loaded(first)
+            QUEUE[1] = transfer
+            first:remove(m)
+            m.container = nil
+            looks()
+            local replacement = newItem("Base.9mmClip", INV, {id = m.id})
+            QUEUE[1] = nil
+            looks()
+            check("MP: a gap in a queued transfer still allows the replacement", replacement.container == first)
+            looks()
+
+            m = loaded(first)
+            QUEUE[1] = transfer
+            local copy = wearing("back", "same ID")
+            copy.holder.id, ROOM[copy] = first.holder.id, 4
+            other:add(first.holder)
+            copy:add(m)
+            looks()
+            INV:add(m)
+            QUEUE[1] = nil
+            looks()
+            check("MP: replaced bag, same ID and current owner", m.container == copy)
+            looks()
+
+            m = newItem("Base.9mmClip", INV)
+            L.serverMagOut({id = m.id, kind = m.ft, bag = second.holder.id})
+            looks()
+            check("MP: item before ejection details goes back too", m.container == second)
+            looks()
+
+            m = loaded(INV)
+            L.serverMagOut({id = m.id, kind = m.ft, bag = second.holder.id})
+            looks()
+            check("MP: late details after loading starts in the pockets", m.container == second)
+            looks()
+            m = loaded(second)
+            L.serverMagOut({id = m.id, kind = m.ft, bag = copy.holder.id})
+            INV:add(m)
+            looks()
+            check("MP: late details cannot override the latest explicit bag", m.container == second)
+            looks()
+        end
+    end
+    isClient = oldClient
+end
+
 print(string.format("rmenu: %d pass, %d fail", pass, fail))
+if fail > 0 then error("magazine checks failed") end

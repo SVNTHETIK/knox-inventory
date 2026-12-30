@@ -38,90 +38,27 @@ local C = KnoxControls
 local EMPTY = {}
 local inRect = T.inRect
 
---- A slider the server sets in a game with others (the size of bags and pockets:
---- the same for every player, KnoxNet): its value, or nil when it is the player's.
-local function serverValue(spec)
-    if spec.key == "grid.scale" and KnoxNet and KnoxNet.mp() and KnoxNet.scale then return KnoxNet.scale end
-    return nil
-end
-
 local DOUBLE_MS = 400              -- two clicks this close are a double click
 local SCROLL_MS, FADE_MS = 70, 120 -- the page glides to where the wheel sent it; its edges' fades come and go
 
 KnoxSettings.PAGES = {"modules", "look", "game", "order", "sound", "controls", "menu"}
 
--- What a page holds, top down: {kind, key, mark}. The sliders, switches and
--- choices are T.LOOK's, T.SWITCHES' and T.CHOICES'; one not listed here goes to
--- the end of the page it names (see pageItems). The modules and the controls
--- are made from T.MODULE_GROUPS and KnoxControls.ACTIONS.
-local PAGE_ITEMS = {
-    look = {{"sec", "Skin", "beta"}, {"skins"}, {"slider", "skin.hue"}, {"slider", "skin.sat"}, {"slider", "skin.val"},
-            {"sec", "Sec_look_screen"}, {"slider", "look.all"}, {"slider", "look.bg"}, {"slider", "look.grid"},
-            {"slider", "look.line"}, {"slider", "look.slot"}, {"slider", "look.model"}, {"switch", "anim"},
-            {"sec", "Sec_look_hotbar"}, {"slider", "hotbar.alpha"}, {"switch", "hotbar.hide"}, {"slider", "hotbar.hideTime"}},
-    game = {{"sec", "Sec_game_search"}, {"switch", "search"}, {"slider", "search.time"}, {"switch", "scatter"},
-            {"choice", "loot.scope"}, {"switch", "vp.panel"}, {"slider", "vp.scale"}, {"switch", "vp.classic"},
-            {"sec", "Sec_game_bags"}, {"switch", "home"}, {"switch", "tryOn"}, {"slider", "grid.scale"}, {"switch", "grid.free"}},
-    order = {},
-    sound = {{"sec", "Sec_sound_ui"}, {"slider", "search.sound"}, {"slider", "ui.sound"},
-             {"sec", "Sec_sound_music"}, {"switch", "musicShare"}, {"switch", "musicHear"}, {"slider", "music.others"}},
-    menu = {{"sec", "Camp_Title"}, {"camp"},
-            {"sec", "Sec_menu_bar"}, {"switch", "barHigh"}},
-}
-
-local function specOf(list, key)
-    for _, s in ipairs(list) do
-        if s.key == key then return s end
-    end
-    return nil
+-- Author, 2026-12-30. SettingsCards owns the five card pages. Don't
+-- build and discard the pre-card layout or wrap each binding twice.
+local function controlItems()
+    local items = {{kind="sec", key="Controls_Title", reset=true}}
+    for _, action in ipairs(C.ACTIONS) do items[#items + 1] = {kind="bind", key=action.id} end
+    items[#items + 1] = {kind="help"}
+    items[#items + 1] = {kind="sec", key="Controls_VP", reset=true, vp=true}
+    for _, action in ipairs(C.VP_ACTIONS) do items[#items + 1] = {kind="bind", key=action.id} end
+    items[#items + 1] = {kind="help", key="vp"}
+    return items
 end
 
---- A switch shown here (only = "viewpoint": only where Viewpoint has the part it needs - 2026-10-25;
---- only = "health": only with the health module on - its mini-games, 2026-11-10).
-local function listed(s)
-    if s.only == "health" then return T.on("health") end
-    return s.only ~= "viewpoint" or (KnoxCompat ~= nil and KnoxCompat.vpHas("panel") == true)
-end
-
---- The items of a page, in order.
-local function pageItems(page)
-    local out = {}
-    if page == "modules" then
-        for _, g in ipairs(Modules.groups) do
-            table.insert(out, {"sec", "Modules_Group_" .. g.id})
-            for _, name in ipairs(g.list) do table.insert(out, {"mod", name}) end
-        end
-        -- (its note is the foot's line now - the frame of settings_v2, the author 2026-11-17)
-        return out
-    end
-    if page == "controls" then
-        table.insert(out, {"sec", "Controls_Title", "reset"})
-        for _, a in ipairs(C.ACTIONS) do table.insert(out, {"bind", a.id}) end
-        table.insert(out, {"help"})
-        table.insert(out, {"sec", "Controls_VP", "vpreset"})
-        for _, a in ipairs(C.VP_ACTIONS) do table.insert(out, {"bind", a.id}) end
-        table.insert(out, {"help", "vp"})
-        return out
-    end
-    local seen = {}
-    for _, items in pairs(PAGE_ITEMS) do
-        for _, it in ipairs(items) do
-            if it[2] then seen[it[1] .. ":" .. it[2]] = true end
-        end
-    end
-    for _, it in ipairs(PAGE_ITEMS[page]) do table.insert(out, it) end
-    -- (one added to the theme later and not placed above: at the end of its page)
-    local function rest(kind, list)
-        for _, s in ipairs(list) do
-            local p = s.page or "look"
-            if p == "skin" then p = "look" end
-            if p == page and not seen[kind .. ":" .. s.key] then table.insert(out, {kind, s.key}) end
-        end
-    end
-    rest("slider", T.LOOK)
-    rest("switch", T.SWITCHES)
-    rest("choice", T.CHOICES)
-    return out
+-- Author, 2026-12-30. A client between characters can have no player
+-- object. Reloading all Lua there would also reset the running game.
+local function inGame()
+    return T.gameStarted or getPlayer() or (isClient and isClient())
 end
 
 function KnoxSettings:new()
@@ -133,7 +70,7 @@ function KnoxSettings:new()
     o.want = {}
     for _, name in ipairs(T.MODULES) do o.want[name] = T.moduleSaved(name) end
     -- the page it was left on; the first time: the modules in the menu, the look in a game
-    o.page = KnoxSettings.lastPage or (getPlayer() and "look" or "modules")
+    o.page = KnoxSettings.lastPage or (inGame() and "look" or "modules")
     o.scroll, o.target, o.fadeTop, o.fadeBottom = 0, 0, 0, 0
     return o
 end
@@ -263,119 +200,38 @@ function KnoxSettings:layout()
     L.x0 = px(1 + SIDE_W + 1 + 34)      -- the page's left
     L.x1 = px(WIN_W - 1 - 30)           -- and right
     local wide = L.x1 - L.x0
-    L.box = math.floor(c * 0.5)
-    L.textX = L.x0 + L.box + pad
-    L.textW = L.x1 - L.textX
-    L.sliderH = math.floor(c * 0.5)
-    L.sliderX = L.x0 + math.floor(c * 5.2)
-    L.sliderW = L.x1 - L.sliderX - math.floor(c * 1.3)
-    L.choiceH = math.floor(c * 0.6)
-    L.skinBtnH = math.floor(c * 0.6)
     L.catRowH = math.floor(c * 0.55)
     L.bindH = math.floor(c * 0.72)
-    L.plateW = math.floor(c * 4.6)
-    L.footH = math.floor(c * 0.7)
-    -- (a text line keeps a little under its letters: a hard edge - a slider, a row of
-    -- buttons - gets as much after it, so every gap between two items looks the same)
-    local _, _, _, hb = T.inkBox(T.fontText, "H")
-    L.tail = math.max(0, ft + 2 - hb)
-    local rp = math.floor(pad * 0.6)
     L.pages = {}
     for _, p in ipairs(KnoxSettings.PAGES) do
-        local y = pad * 2   -- (in the page's own coordinates; drawn moved by the scroll)
-        local items = {}
-        for idx, it in ipairs(pageItems(p)) do
-            local kind, key = it[1], it[2]
-            local e = {kind = kind, key = key, y = y}
-            local keep = true
-            if kind == "sec" then
-                -- (a line over a section, but not over the modules' groups: their rows have lines of their own)
-                if idx > 1 then
-                    y = y + pad * 2
-                    e.y, e.line = y, p ~= "modules"
-                end
-                e.text = T.upper(getText("IGUI_Knox_" .. key))
-                e.beta, e.reset, e.vp = it[3] == "beta", it[3] == "reset" or it[3] == "vpreset", it[3] == "vpreset"
+        if S.has(p) then
+            -- The wheel and the thumb can be used before the first frame.
+            L.pages[p] = {items = {}, h = S.height(p, L.z, nil, self), cards = true}
+        elseif p == "controls" then
+            local items = controlItems()
+            local cards, h = controlsLayout(L, items, pad, ft, fc)
+            L.pages[p] = {items = items, h = h, controlCards = cards}
+        elseif p == "modules" then
+            local items, y = {}, pad * 2
+            local off = T.upper(getText("IGUI_KnoxSC_ModuleOff"))
+            for i, group in ipairs(Modules.groups) do
+                if i > 1 then y = y + pad * 2 end
+                local key = "Modules_Group_" .. group.id
+                items[#items + 1] = {kind="sec", key=key, text=T.upper(getText("IGUI_Knox_" .. key)), y=y}
                 y = y + fc + pad
-            elseif kind == "mod" then
-                e.name = T.upper(getText("IGUI_Knox_Module_" .. key))
-                e.lines = T.wrap(getText("IGUI_Knox_Module_" .. key .. "_Info"), S.font(500,15), wide-px(46))
-                e.picH = D.ready and (key=="menu" and math.floor((wide-2)*9/16+.5) or px(Modules.height(key))) or 0
-                e.switchY = e.picH+px(16+24+6+#e.lines*20+16)
-                e.h = e.switchY+px(26+18)+2
-                e.sample = {}
-                e.off = T.upper(getText("IGUI_KnoxSC_ModuleOff"))
-                y = y+e.h+px(22)
-            elseif kind == "note" then
-                y = y + math.floor(pad / 2)
-                e.y = y
-                e.lines = T.wrap(getText(getPlayer() and "IGUI_Knox_Modules_NoteGame" or "IGUI_Knox_Modules_NoteMenu"), body, wide)
-                y = y + #e.lines * (ft + 2)
-            elseif kind == "slider" then
-                e.spec = specOf(T.LOOK, key)
-                keep = e.spec ~= nil and listed(e.spec)
-                if keep then
-                    e.name, e.new = getText("IGUI_Knox_" .. (string.gsub(key, "%.", "_"))), e.spec.new
-                    y = y + L.sliderH + pad + L.tail
+                for _, name in ipairs(group.list) do
+                    local e = {kind="mod", key=name, y=y, sample={}, off=off}
+                    e.name = T.upper(getText("IGUI_Knox_Module_" .. name))
+                    e.lines = T.wrap(getText("IGUI_Knox_Module_" .. name .. "_Info"), S.font(500,15), wide-px(46))
+                    e.picH = D.ready and (name == "menu" and math.floor((wide-2)*9/16+.5) or px(Modules.height(name))) or 0
+                    e.switchY = e.picH + px(16+24+6+#e.lines*20+16)
+                    e.h = e.switchY + px(26+18) + 2
+                    items[#items + 1] = e
+                    y = y + e.h + px(22)
                 end
-            elseif kind == "switch" then
-                e.spec = specOf(T.SWITCHES, key)
-                keep = e.spec ~= nil and listed(e.spec)
-                if keep then
-                    e.name, e.new = getText("IGUI_Knox_Switch_" .. key), e.spec.new
-                    e.lines = T.wrap(getText("IGUI_Knox_Switch_" .. key .. "_Info"), T.fontText, L.textW)
-                    e.h = math.max(L.box, ft) + 2 + #e.lines * (ft + 2)
-                    y = y + e.h + pad
-                end
-            elseif kind == "choice" then
-                e.spec = specOf(T.CHOICES, key)
-                keep = e.spec ~= nil
-                if keep then
-                    local nm = (string.gsub(key, "%.", "_"))
-                    e.name, e.new = getText("IGUI_Knox_Choice_" .. nm), e.spec.new
-                    e.lines = T.wrap(getText("IGUI_Knox_Choice_" .. nm .. "_Info"), T.fontText, wide)
-                    e.labels = {}
-                    for i, v in ipairs(e.spec.values) do e.labels[i] = getText("IGUI_Knox_Choice_" .. nm .. "_" .. v) end
-                    e.by = y + ft + 2 + #e.lines * (ft + 2) + 4
-                    y = e.by + L.choiceH + pad + L.tail
-                end
-            elseif kind == "skins" then
-                e.lines = T.wrap(getText("IGUI_Knox_Skin_Info"), T.fontText, wide)
-                e.labels = {}
-                for i, sk in ipairs(T.SKINS) do e.labels[i] = getText("IGUI_Knox_Skin_" .. sk.id) end
-                e.sy = y + #e.lines * (ft + 2) + 6
-                y = e.sy + math.ceil(#T.SKINS / 4) * (L.skinBtnH + 6) - 6 + pad + L.tail
-            elseif kind == "cathelp" then
-                e.lines = T.wrap(getText("IGUI_Knox_Order_Cats_Info"), T.fontText, wide)
-                y = y + #e.lines * (ft + 2) + 4
-            elseif kind == "cats" then
-                L.cats = e
-                y = y + #KnoxOrder.CATS * (L.catRowH + 2) + pad
-            elseif kind == "bind" then
-                -- (a long name goes on two lines rather than under its plate)
-                e.lines = T.wrap(C.name(key), T.fontText, wide - L.plateW - pad)
-                e.h = math.max(L.bindH, #e.lines * (ft + 2) + 4)
-                y = y + e.h + 4
-            elseif kind == "help" then
-                y = y + math.floor(pad / 2)
-                e.y = y
-                e.lines = T.wrap(key == "vp" and getText("IGUI_Knox_Controls_VPHelp")
-                    or (getText("IGUI_Knox_Controls_Help") .. " " .. getText("IGUI_Knox_Controls_HelpMore")), T.fontText, wide)
-                y = y + #e.lines * (ft + 2)
-            elseif kind == "camp" then
-                e.lines = T.wrap(getText("IGUI_Knox_Camp_Reset_Info"), T.fontText, wide)
-                e.by = y + #e.lines * (ft + 2) + 6
-                y = e.by + L.footH
             end
-            if keep then table.insert(items, e) end
+            L.pages[p] = {items = items, h = y + pad * 2}
         end
-        y = y + pad * 2
-        local controlCards
-        if p == "controls" then controlCards, y = controlsLayout(L, items, pad, ft, fc) end
-        L.pages[p] = {items = items, h = y, controlCards = controlCards}
-        -- (a page in the new look: its cards, KnoxSettingsCards - its height as they are now, each frame)
-        -- (and at once: the wheel or the bar before its first frame)
-        if S.has(p) then L.pages[p] = {items = {}, h = S.height(p, L.z, nil, self), cards = true} end
     end
     -- the page scrolls between the head and the foot
     L.viewY = px(1 + HEAD_H)
@@ -384,11 +240,9 @@ function KnoxSettings:layout()
     L.footZone = L.h - L.footLine
     -- the strings and buttons of the frame (made once)
     L.kicker, L.title = "KNOX INVENTORY", T.upper(getText("IGUI_Knox_SettingsTitle"))
-    L.newMark, L.betaMark = T.upper(getText("IGUI_Knox_New")), T.upper(getText("IGUI_Knox_Beta"))
-    L.pendingMark, L.serverMark = T.upper(getText("IGUI_Knox_Modules_Pending")), T.upper(getText("IGUI_Knox_SetByServer"))
+    L.pendingMark = T.upper(getText("IGUI_Knox_Modules_Pending"))
     L.applyText, L.closeText = T.upper(getText("IGUI_Knox_Apply")), T.upper(getText("IGUI_Knox_Close"))
     L.resetText = getText("IGUI_Knox_Controls_Reset")
-    L.campText, L.campSure = getText("IGUI_Knox_Camp_Reset"), getText("IGUI_Knox_Camp_Reset_Sure")
     -- the foot's buttons (the mockup's .btn: 46 high, 30 each side, bold 20 spaced .14 em): Close at the right, Apply
     -- left of it while a module waits; in the mockup's pixels and on the screen
     local function btnW(s) return math.ceil(S.width(s, 20, 700, 0.14) + 2 + 60 + 0.14 * 20) end
@@ -400,9 +254,7 @@ function KnoxSettings:layout()
     local fw = math.min(900, L.applyM[1] - 20 - 41) * z
     local f17 = S.font(500, 17)
     L.footAll = T.wrap(getText("IGUI_Knox_FootAll"), f17, fw)
-    L.footModules = T.wrap(getText(getPlayer() and "IGUI_Knox_Modules_NoteGame" or "IGUI_Knox_Modules_NoteMenu"), f17, fw)
-    L.resetW = T.buttonW(L.resetText, T.fontTile) + pad * 2
-    L.campW = math.max(T.buttonW(L.campText, T.fontTile), T.buttonW(L.campSure, T.fontTile)) + pad * 2
+    L.footModules = T.wrap(getText(inGame() and "IGUI_Knox_Modules_NoteGame" or "IGUI_Knox_Modules_NoteMenu"), f17, fw)
     return L
 end
 
@@ -416,7 +268,7 @@ end
 
 -- Rects, filled in, not made anew (the window is drawn every frame) --------------------
 
-local R1, R2, R3 = {0, 0, 0, 0}, {0, 0, 0, 0}, {0, 0, 0, 0}
+local R1 = {0, 0, 0, 0}
 local function set(r, x, y, w, h)
     r[1], r[2], r[3], r[4] = x, y, w, h
     return r
@@ -465,38 +317,6 @@ function KnoxSettings:bar()
     return L.pageR - math.floor(9 * L.z + 0.5), top, track, box, top + math.floor((track - box) * pos + 0.5)
 end
 
---- A slider's value under the mouse on its track, in the slider's own steps.
-function KnoxSettings:sliderValue(e, mx)
-    local L, spec = self.L, e.spec
-    local f = math.max(0, math.min(1, (mx - L.sliderX) / math.max(1, L.sliderW)))
-    local steps = (spec.max - spec.min) / spec.step
-    return spec.min + math.floor(f * steps + 0.5) * spec.step
-end
-
-function KnoxSettings:sliderRect(e, oy)
-    local L = self.L
-    return set(R1, L.sliderX - L.sliderH, oy + e.y, L.sliderW + L.sliderH * 2, L.sliderH)
-end
-
---- A choice's i-th button: side by side across the page, the last one to its edge.
-function KnoxSettings:choiceRect(e, i, oy)
-    local L = self.L
-    local n, gap = #e.spec.values, 4
-    local bw = math.floor((L.x1 - L.x0 - gap * (n - 1)) / n)
-    local x = L.x0 + (i - 1) * (bw + gap)
-    return set(R1, x, oy + e.by, i == n and (L.x1 - x) or bw, L.choiceH)
-end
-
---- The skins' i-th button, four a row (the last of a row to the page's edge).
-function KnoxSettings:skinRect(e, i, oy)
-    local L = self.L
-    local gap, n = 6, 4
-    local bw = math.floor((L.x1 - L.x0 - gap * (n - 1)) / n)
-    local col, row = (i - 1) % n, math.floor((i - 1) / n)
-    local x = L.x0 + col * (bw + gap)
-    return set(R1, x, oy + e.sy + row * (L.skinBtnH + gap), col == n - 1 and (L.x1 - x) or bw, L.skinBtnH)
-end
-
 --- A category plate at its current position, in rows from the start of the list.
 function KnoxSettings:catRect(i, oy)
     local L = self.L
@@ -528,20 +348,12 @@ end
 
 function KnoxSettings:plateRect(e, oy)
     local L = self.L
-    local w = e.plateW or L.plateW
-    return set(R1, (e.x1 or L.x1) - w, oy + e.y + math.floor((e.h - L.bindH) / 2), w, L.bindH)
-end
-
-function KnoxSettings:campRect(e, oy)
-    local L = self.L
-    return set(R1, L.x0, oy + e.by, L.campW, L.footH)
+    return set(R1, e.x1 - e.plateW, oy + e.y + math.floor((e.h - L.bindH) / 2), e.plateW, L.bindH)
 end
 
 function KnoxSettings:resetRect(e, oy)
     local L = self.L
-    if e.resetY then return set(R1, e.resetX, oy + e.resetY, L.controlResetW, L.controlResetH) end
-    local fc = T.fontH(T.fontCaps)
-    return set(R1, (e.x1 or L.x1) - L.resetW, oy + e.y - 4, L.resetW, fc + 8)
+    return set(R1, e.resetX, oy + e.resetY, L.controlResetW, L.controlResetH)
 end
 
 --- The head's X (the mockup's: 40 x 40, 28 from the top and the right).
@@ -549,22 +361,6 @@ function KnoxSettings:closeRect()
     local z = self.L.z
     local x, y = math.floor((WIN_W - 1 - 28 - 40) * z + 0.5), math.floor((1 + 28) * z + 0.5)
     return x, y, math.floor((WIN_W - 1 - 28) * z + 0.5) - x
-end
-
---- The colours a skin's button shows: its window and its main colour (kept: drawn each frame).
-local swatches = {}
-local function skinSwatch(sk)
-    if sk.id == "custom" then return T.color.window, T.customAccent() end
-    local sw = swatches[sk.id]
-    if not sw then
-        local function hx(s, base)
-            if not s then return base end
-            return {r = tonumber(s:sub(2, 3), 16) / 255, g = tonumber(s:sub(4, 5), 16) / 255, b = tonumber(s:sub(6, 7), 16) / 255}
-        end
-        sw = {hx(sk.window, {r = 0.07, g = 0.078, b = 0.078}), hx(sk.accent, {r = 0.831, g = 0.765, b = 0.541})}
-        swatches[sk.id] = sw
-    end
-    return sw[1], sw[2]
 end
 
 -- Drawing helpers (the kit's, with their options filled in, not made anew) -------------
@@ -576,14 +372,6 @@ local function label(ui, s, x, y, w, h, c, font, align)
     return T.label(ui, s, band, c, labelOpts)
 end
 
-local markRect, markOpts = {0, 0, 0, 0}, {}
---- The small NEW / BETA plate after a name; y its top.
-local function plateMark(ui, s, x, y, col)
-    local mw = T.measure(T.fontTile, s) + 10
-    markOpts.fill, markOpts.color, markOpts.font = col, T.color.ink, T.fontTile
-    T.plate(ui, set(markRect, x, y, mw, T.fontTileH + 4), s, markOpts)
-end
-
 local buttonOpts = {}
 local function button(ui, r, s, hover, primary, disabled, font)
     buttonOpts.hover, buttonOpts.primary, buttonOpts.disabled, buttonOpts.font = hover, primary, disabled, font
@@ -591,7 +379,6 @@ local function button(ui, r, s, hover, primary, disabled, font)
     T.button(ui, r, s, buttonOpts)
 end
 
-local serverOpts = {}
 --- Lines of text one under another from y.
 local function lines(ui, list, x, y, c, font)
     font = font or T.fontText
@@ -695,38 +482,13 @@ end
 -- Drawing -------------------------------------------------------------------------------
 
 --- One item of the page; oy the page's top on the window, hot: the mouse may light things.
--- Settings toggles, 2026-11-23: the square form keeps the same off-state marker.
-local function squareSwitch(ui, x, y, side, on, hot)
-    local c = T.color
-    T.rect(ui, x, y, side, side, c.cell)
-    if hot then T.rect(ui, x, y, side, side, c.accent, 0.15) end
-    local edge = hot and c.bright or (on and c.accent or c.tileEdge)
-    T.tileFrame(ui, x, y, side, side, edge)
-    T.border(ui, x + 2, y + 2, side - 4, side - 4, edge)
-    local mark = math.max(2, math.floor(side * 6 / 26 + 0.5))
-    local mid = math.floor((side - mark) / 2)
-    T.rect(ui, x + mid, y + mid, mark, mark, hot and c.bright or c.tileEdge)
-    local pad = math.min(math.floor((side - 2) / 2), math.max(5, math.floor(side * 7 / 26 + 0.5)))
-    if on then T.rect(ui, x + pad, y + pad, side - 2 * pad, side - 2 * pad, hot and c.bright or c.accent) end
-end
-
 function KnoxSettings:drawItem(e, oy, mx, my, hot, now)
     local L = self.L
-    local pad = L.pad
-    local ft, fc = T.fontH(L.bodyFont), T.fontH(L.capsFont)
     local y = oy + e.y
     local kind = e.kind
     local cap = self.capture
     if kind == "sec" then
-        if e.line then T.rect(self, L.x0, y - pad, L.x1 - L.x0, 1, T.color.line) end
-        local w = label(self, e.text, L.x0, y, 0, fc, T.color.accent, L.capsFont)
-        -- the skin (beta): a BETA plate after its name
-        if e.beta then plateMark(self, L.betaMark, L.x0 + math.floor(w + 0.5) + pad, y + math.floor((fc - T.fontTileH - 4) / 2), T.color.warn) end
-        if e.reset then
-            local r = self:resetRect(e, oy)
-            local same = (e.vp and C.vpIsDefault()) or (not e.vp and C.isDefault())
-            button(self, r, L.resetText, hot and inRect(mx, my, r), false, same, T.fontTile)
-        end
+        label(self, e.text, L.x0, y, 0, T.fontH(L.capsFont), T.color.accent, L.capsFont)
     elseif kind == "mod" then
         local on, z, c = self.want[e.key], L.z, T.color
         local w=L.x1-L.x0
@@ -746,70 +508,6 @@ function KnoxSettings:drawItem(e, oy, mx, my, hot, now)
         local cy=e.switchY/z
         S.moduleSwitch(e.key,on,23,cy,e.sample.dt or 0,mx,my,hot)
         if on~=(T.modules[e.key]==true) then S.say(L.pendingMark,165,cy,26,15,600,c.accent) end
-    elseif kind == "note" or kind == "help" or kind == "cathelp" then
-        lines(self, e.lines, L.x0, y, T.color.dim, L.bodyFont)
-    elseif kind == "slider" then
-        local spec, sh = e.spec, L.sliderH
-        local nw = label(self, e.name, L.x0, y, 0, sh, T.color.text, T.fontText)
-        -- (a new one: the same sand plate as a switch's, after its name)
-        if e.new then plateMark(self, L.newMark, L.x0 + math.floor(nw + 0.5) + pad, y + math.floor((sh - T.fontTileH - 4) / 2), T.color.accent) end
-        local fixed = serverValue(spec)
-        local v = fixed or T.look(spec.key)
-        local mid = y + math.floor(sh / 2)
-        T.rect(self, L.sliderX, mid - 1, L.sliderW, 3, T.color.line)
-        local fill = math.floor(L.sliderW * (v - spec.min) / (spec.max - spec.min))
-        T.rect(self, L.sliderX, mid - 1, fill, 3, fixed and T.color.tileEdge or T.color.accent)
-        if fixed then
-            -- (the server's: no knob, a plate saying so in the middle of the track)
-            local pw = T.plateW(L.serverMark, T.fontTile)
-            serverOpts.fill, serverOpts.edge, serverOpts.color, serverOpts.font = T.color.window, T.color.tileEdge, T.color.dim, T.fontTile
-            T.plate(self, set(R1, L.sliderX + math.floor((L.sliderW - pw) / 2), y, pw, sh), L.serverMark, serverOpts)
-        else
-            local kx = L.sliderX + fill - math.floor(sh / 2)
-            local lit = self.sliding == e or (hot and not self.sliding and inRect(mx, my, self:sliderRect(e, oy)))
-            S.sliderKnob(self, kx, y, sh, sh, lit)
-        end
-        -- (its value's text made again only when the value changes)
-        if e.vWas ~= v then e.vWas, e.vText = v, tostring(v) .. spec.unit end
-        label(self, e.vText, L.x0, y, L.x1 - L.x0, sh, fixed and T.color.dim or T.color.bright, T.fontText, "right")
-    elseif kind == "switch" then
-        local on = T.switch(e.key)
-        local lit = hot and not self.sliding and inRect(mx, my, set(R1, L.x0, y, L.x1 - L.x0, e.h))
-        squareSwitch(self, L.x0, y, L.box, on, lit)
-        -- its name on the square's axis; a new one: a small sand plate with "NEW" after it
-        local w = label(self, e.name, L.textX, y, 0, L.box, on and T.color.bright or T.color.text, T.fontText)
-        if e.new then plateMark(self, L.newMark, L.textX + math.floor(w + 0.5) + pad, y + math.floor((L.box - T.fontTileH - 4) / 2), T.color.accent) end
-        lines(self, e.lines, L.textX, y + math.max(L.box, ft) + 2, T.color.dim)
-    elseif kind == "choice" then
-        -- name, what it does, a row of buttons with the chosen one lit
-        T.text(self, e.name, L.x0, y, T.color.bright, T.fontText)
-        if e.new then plateMark(self, L.newMark, L.x0 + T.measure(T.fontText, e.name) + pad, y + math.floor((ft - T.fontTileH - 4) / 2), T.color.accent) end
-        lines(self, e.lines, L.x0, y + ft + 2, T.color.dim)
-        local cur = T.choice(e.spec.key)
-        for i, v in ipairs(e.spec.values) do
-            local r = self:choiceRect(e, i, oy)
-            button(self, r, e.labels[i], hot and not self.sliding and inRect(mx, my, r), cur == v, false, T.fontTile)
-        end
-    elseif kind == "skins" then
-        lines(self, e.lines, L.x0, y, T.color.dim)
-        local cur = T.skinChosen()
-        for i, sk in ipairs(T.SKINS) do
-            local r = self:skinRect(e, i, oy)
-            local on = sk.id == cur
-            local lit = hot and not self.sliding and inRect(mx, my, r)
-            T.rect(self, r[1], r[2], r[3], r[4], T.color.buttonBg)
-            if on then T.tileFrame(self, r[1], r[2], r[3], r[4], T.color.accent)
-            elseif lit then T.tileFrame(self, r[1], r[2], r[3], r[4], T.color.tileHover)
-            else T.border(self, r[1], r[2], r[3], r[4], T.color.tileEdge) end
-            -- the swatch: the skin's window with its main colour on it
-            local win, acc = skinSwatch(sk)
-            local s = r[4] - 12
-            T.rect(self, r[1] + 6, r[2] + 6, s, s, win)
-            T.rect(self, r[1] + 6 + math.floor(s / 4), r[2] + 6 + math.floor(s / 4), math.ceil(s / 2), math.ceil(s / 2), acc)
-            T.border(self, r[1] + 6, r[2] + 6, s, s, T.color.tileEdge)
-            label(self, T.fit(e.labels[i], T.fontText, r[3] - s - 24), r[1] + s + 16, r[2], 0, r[4],
-                on and T.color.bright or T.color.text, T.fontText)
-        end
     elseif kind == "cats" then
         -- The held row tracks the pointer, and the rest slide into the proposed order (2026-12-10).
         local preview = self:categoryDragOrder(my)
@@ -842,7 +540,8 @@ function KnoxSettings:drawItem(e, oy, mx, my, hot, now)
         if #e.lines == 1 then
             label(self, e.lines[1], e.x0 or L.x0, r[2], 0, r[4], T.color.text, T.fontText)
         else
-            lines(self, e.lines, e.x0 or L.x0, r[2] + math.floor((r[4] - (#e.lines * (ft + 2) - 2)) / 2), T.color.text)
+            local ft = T.fontH(L.bodyFont)
+            lines(self, e.lines, e.x0, r[2] + math.floor((r[4] - (#e.lines * (ft + 2) - 2)) / 2), T.color.text)
         end
         local catching = cap and cap.id == e.key
         local hover = not cap and hot and inRect(mx, my, r)
@@ -869,13 +568,6 @@ function KnoxSettings:drawItem(e, oy, mx, my, hot, now)
             text, color = T.upper(getText(key)), T.color.accent
         end
         label(self, text, r[1], r[2], r[3], r[4], color, T.fontCaps, "centre")
-    elseif kind == "camp" then
-        -- the camp: put back as it was (the keepsakes taken away: KnoxMenuKeep)
-        lines(self, e.lines, L.x0, y, T.color.text)
-        local r = self:campRect(e, oy)
-        local sure = self.campSureAt and now - self.campSureAt < 4000
-        local none = not KnoxMenuKeep or #KnoxMenuKeep.load() == 0
-        button(self, r, sure and L.campSure or L.campText, hot and inRect(mx, my, r), sure, none, T.fontTile)
     end
 end
 
@@ -953,6 +645,28 @@ function KnoxSettings:drawControlCards(pg, oy, mx, my, hot, now)
     end
 end
 
+-- Author, 2026-12-30. A release must never target a row or a
+-- demonstration from another page or the previous screen geometry.
+local function releaseInputs(self)
+    KnoxWindowDrag.stop(self)
+    S.clearHits()
+    S.mouseUp()
+    Modules.input(self, "release")
+    self.pressed, self.catDrag, self.thumbDrag, self.moduleUnder = nil, nil, nil, nil
+end
+
+-- A tab click and the DEV filming shortcuts share the same transition.
+function KnoxSettings:selectPage(page)
+    if not self.L.pages[page] then return end
+    if self.page ~= page then
+        releaseInputs(self)
+        self.capture, self.L.cats = nil, nil
+        self.page = page
+        self.scroll, self.target, self.fadeTop, self.fadeBottom = 0, 0, 0, 0
+    end
+    KnoxSettings.lastPage = page
+end
+
 function KnoxSettings:prerender()
     if self.previewFade then self.previewFade.a = 0 end
     self.previewCursor = nil
@@ -960,8 +674,7 @@ function KnoxSettings:prerender()
     -- (the screen changed: the window laid out again at its new scale, in the middle)
     local sw, sh = getCore():getScreenWidth(), getCore():getScreenHeight()
     if not self.previewScale and (self.L.sw ~= sw or self.L.sh ~= sh) then
-        S.clearHits()
-        S.mouseUp()
+        releaseInputs(self)
         self.L = self:layout()
         self.L.sw, self.L.sh = sw, sh
         self:setWidth(self.L.w)
@@ -1001,27 +714,6 @@ function KnoxSettings:prerender()
             cap.plain = now
         end
         cap = self.capture
-    end
-
-    -- a slider being moved: seen at once on the screen behind
-    if self.sliding then
-        if isMouseButtonDown(0) then
-            local key = self.sliding.spec.key
-            local was = T.settings[key]
-            T.settings[key] = tostring(self:sliderValue(self.sliding, mx))
-            -- the grids behind follow the size of bags and pockets at once
-            if key == "grid.scale" and was ~= T.settings[key] and KnoxScreen and KnoxScreen.instance then
-                KnoxScreen.instance:markAllDirty()
-            end
-            -- (the custom skin's colour: moving it picks that skin, and it shows at once)
-            if string.sub(key, 1, 5) == "skin." then
-                T.settings["skin"] = "custom"
-                T.applySkin()
-            end
-        else
-            self.sliding = nil
-            T.saveSettings()
-        end
     end
 
     -- (a card page: as tall as its cards are now - its pictures grow with their sliders)
@@ -1325,43 +1017,6 @@ function KnoxSettings:clickItem(e, x, y, oy)
     elseif kind == "mod" and inRect(x, y, set(R1, L.x0 + 23*L.z, ey+e.switchY, 50*L.z, 26*L.z)) then
         self.want[e.key] = not self.want[e.key]
         return true
-    elseif kind == "switch" and inRect(x, y, set(R1, L.x0, ey, L.x1 - L.x0, e.h)) then
-        T.settings[e.key] = T.switch(e.key) and "0" or "1"
-        T.saveSettings()
-        -- (no limit on or off: the grids behind are laid out anew at once)
-        if e.key == "grid.free" and KnoxScreen and KnoxScreen.instance then KnoxScreen.instance:markAllDirty() end
-        getSoundManager():playUISound("UIActivateButton")
-        return true
-    elseif kind == "slider" and inRect(x, y, self:sliderRect(e, oy)) and not serverValue(e.spec) then
-        self.sliding = e
-        T.settings[e.spec.key] = tostring(self:sliderValue(e, x))
-        if string.sub(e.spec.key, 1, 5) == "skin." then
-            T.settings["skin"] = "custom"
-            T.applySkin()
-        end
-        return true
-    elseif kind == "choice" then
-        for i, v in ipairs(e.spec.values) do
-            if inRect(x, y, self:choiceRect(e, i, oy)) then
-                T.settings[e.spec.key] = v
-                T.saveSettings()
-                if KnoxLootPanel then KnoxLootPanel.dirty = true end   -- (the Surroundings list follows at once)
-                getSoundManager():playUISound("UIActivateButton")
-                return true
-            end
-        end
-    elseif kind == "skins" then
-        for i, sk in ipairs(T.SKINS) do
-            if inRect(x, y, self:skinRect(e, i, oy)) then
-                T.settings["skin"] = sk.id
-                T.saveSettings()
-                -- (picked in the menu: seen at once, the place's own skin back with the next scene)
-                T.menuSkin = nil
-                T.applySkin()
-                getSoundManager():playUISound("UIActivateButton")
-                return true
-            end
-        end
     elseif kind == "cats" then
         local order = KnoxOrder.catOrder()
         for i = #order, 1, -1 do
@@ -1373,9 +1028,6 @@ function KnoxSettings:clickItem(e, x, y, oy)
         end
     elseif kind == "bind" and inRect(x, y, self:plateRect(e, oy)) then
         self.pressed = "bind:" .. e.key
-        return true
-    elseif kind == "camp" and inRect(x, y, self:campRect(e, oy)) then
-        self.pressed = "camp"
         return true
     end
     return false
@@ -1435,13 +1087,7 @@ function KnoxSettings:onMouseDown(x, y)
     if self:hasApply() and inRect(x, y, L.applyR) then self.pressed = "apply" return true end
     for i, p in ipairs(KnoxSettings.PAGES) do
         if inRect(x, y, self:sideRect(i)) then
-            if self.page ~= p then
-                S.clearHits()
-                S.mouseUp()
-                self.page = p
-                self.scroll, self.target, self.fadeTop, self.fadeBottom = 0, 0, 0, 0
-            end
-            KnoxSettings.lastPage = p
+            self:selectPage(p)
             return true
         end
     end
@@ -1524,14 +1170,6 @@ function KnoxSettings:onMouseUp(x, y)
         T.saveSettings()
     elseif pressed == "vpreset" then
         C.vpReset()
-    elseif pressed == "camp" and KnoxMenuKeep and #KnoxMenuKeep.load() > 0 then
-        if self.campSureAt and getTimestampMs() - self.campSureAt < 4000 then
-            self.campSureAt = nil
-            KnoxMenuKeep.reset()
-        else
-            self.campSureAt = getTimestampMs()
-        end
-        getSoundManager():playUISound("UIActivateButton")
     elseif string.sub(pressed, 1, 5) == "bind:" then
         -- the plate is armed on release, so this click is not taken for the gesture
         local id = string.sub(pressed, 6)
@@ -1559,7 +1197,7 @@ function KnoxSettings:apply()
     self:close()
     -- in the main menu the game can reload its Lua right away (as it does for
     -- its own options); in a game the switch waits for the exit to the menu
-    if not getPlayer() and pending() then
+    if not inGame() and pending() then
         getCore():DelayResetLua("default", "knoxModules")
     end
 end
@@ -1574,14 +1212,8 @@ end
 function KnoxSettings:close()
     if self.closing then return end
     self.closing = true
-    S.clearHits()
-    S.mouseUp()
-    if self.sliding then T.saveSettings() end
+    releaseInputs(self)
     self.capture = nil
-    self.pressed, self.catDrag, self.moduleSlotDrag = nil, nil, nil
-    Modules.input(self,"release")
-    self.sliding, self.thumbDrag = nil, nil
-    KnoxWindowDrag.stop(self)
     S.settle()   -- (a skin's colours still flowing: on at once)
 end
 
@@ -1617,7 +1249,6 @@ function SettingsBackdrop:prerender()
             self:removeChild(win)
             local fluid = win.previewGuests and win.previewGuests.fluids
             if fluid then fluid:releasePreview() end
-            if knoxSettingsArtClose then knoxSettingsArtClose() end
             win:syncInventoryBackdrop(1)
             S.releaseWindow(win)
             KnoxSettings.instance = nil

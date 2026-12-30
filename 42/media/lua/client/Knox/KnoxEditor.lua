@@ -252,7 +252,7 @@ end
 --- A new preset in the store (not in use yet).
 function E:addPreset(name, scope, items)
     local p = {name = name, scope = scope or "all", items = items or {}, on = false}
-    p.file = P.fileFor(name, self.store)
+    p.file = P.fileFor(name, self.store, not self.server)
     D.count(p)
     table.insert(self.store.list, p)
     return p
@@ -266,6 +266,19 @@ local function copyItems(items)
         out[ft] = c
     end
     return out
+end
+
+-- A window owns a draft, including after Save. Closing without saving
+-- must not leave the draft in the next window (author's audit, 2026-12-30).
+local function copyStore(store)
+    local copy = {list = {}, edit = store and store.edit, blocked = store and store.blocked}
+    for i, p in ipairs(store and store.list or {}) do
+        local q = {}
+        for k, v in pairs(p) do q[k] = v end
+        q.items = copyItems(p.items)
+        copy.list[i] = q
+    end
+    return copy
 end
 
 -- Saved or not: each preset's text as it was saved, its being in use, the index
@@ -306,6 +319,7 @@ function E:unsavedN()
             end
         end
         for _ in pairs(self.gone) do n = n + 1 end
+        if n == 0 and self.store.edit ~= self.savedEdit then n = 1 end
     end
     if self.defaultsP and self.savedDefaults then n = n + itemsDiff(self.defaultsP.items, self.savedDefaults) end
     return n
@@ -381,7 +395,7 @@ function E:listItems()
         -- (the mods' items by mod, in their order; they are in their tabs too)
         local pos = {}
         for i, e in ipairs(out) do pos[e] = i end
-        table.sort(out, function(a, b)
+        KnoxSort(out, function(a, b)
             local ma, mb = string.lower(D.modName(a.mod)), string.lower(D.modName(b.mod))
             if ma ~= mb then return ma < mb end
             return pos[a] < pos[b]
@@ -1196,7 +1210,7 @@ function E:presetsInOrder()
     for _, p in ipairs(self.store.list) do list[#list + 1] = p end
     local pos = {}
     for i, p in ipairs(list) do pos[p] = i end
-    table.sort(list, function(a, b)
+    KnoxSort(list, function(a, b)
         local ka, kb = sortKey(a), sortKey(b)
         if ka ~= kb then return ka < kb end
         return pos[a] < pos[b]
@@ -1409,6 +1423,10 @@ function E:buildPreset(p, y)
                     if self.askedDel ~= p then self.delAsk = p return end
                     local _, i = P.find(self.store, p.file)
                     if i then table.remove(self.store.list, i) end
+                    D.forget(p)
+                    for j = #self.undo, 1, -1 do
+                        if self.undo[j].p == p then table.remove(self.undo, j) end
+                    end
                     if self.saved[p.file] then self.gone[p.file] = true end
                     self.psel = target
                 end}}
@@ -1423,7 +1441,7 @@ function E:buildPreset(p, y)
     -- what it changes; a click opens the item (in the edited preset)
     local ch = {}
     for ft in pairs(p.items) do ch[#ch + 1] = ft end
-    table.sort(ch, function(a, b)
+    KnoxSort(ch, function(a, b)
         local ea, eb = D.byType(a), D.byType(b)
         return (ea and ea.low or a) < (eb and eb.low or b)
     end)
@@ -1468,9 +1486,9 @@ function E:buildPreset(p, y)
             self.flash = tx("Copied", #lines)
         end}},
         {tx("ToFile"), {font = T.fontTile, disabled = #ch == 0 or p.builtin, fn = function()
-            local file = p.file or P.fileFor(p.name, self.store)
-            self.flash = P.writeLines(P.DIR .. file, P.text(p))
-                and tx("SavedFile", KnoxStorage.folder() .. "/" .. P.DIR .. file) or tx("ProfileFailed")
+            local file = P.export(p, self.store)
+            self.flash = file and tx("SavedFile", KnoxStorage.folder() .. "/" .. P.DIR .. file) or tx("ProfileFailed")
+            self.impRows = nil
         end}}}, x0, y) + pad
     if self.flash then
         label(T.fit(self.flash, T.fontText, x1 - x0), x0, y, 0, L.textH, T.color.accent)
@@ -1496,7 +1514,7 @@ function E:modsList()
             out[#out + 1] = e.mod
         end
     end
-    table.sort(out, function(a, b) return string.lower(D.modName(a)) < string.lower(D.modName(b)) end)
+    KnoxSort(out, function(a, b) return string.lower(D.modName(a)) < string.lower(D.modName(b)) end)
     return out
 end
 
@@ -1679,7 +1697,7 @@ function E:buildFoot()
         if un > 0 and self.asked ~= "close" then self.closeAsk = true return end
         self:close()
     end})
-    button(RS[1], RS[2], RS[3], RS[4], tx("Save"), {primary = un > 0, disabled = un == 0 or self.waiting, fn = function() self:save() end})
+    button(RS[1], RS[2], RS[3], RS[4], tx("Save"), {primary = un > 0, disabled = un == 0 or self.waiting or self.conflict, fn = function() self:save() end})
     -- on the left: where it goes
     local x = pad * 2
     local room = RU[1] - pad * 2   -- (nothing of the left runs under the buttons)
@@ -1759,8 +1777,9 @@ function E:build()
     rect(0, 0, W, L.headerH, T.color.header)
     rect(0, L.headerH, W, 1, T.color.border)
     label(T.fit(T.upper(tx("Title")), T.fontCaps, W - L.headerH - pad * 2), pad * 2, 0, 0, L.headerH, T.color.bright, T.fontCaps)
-    if self.profileError or (self.devOn and (self.defaultsError or E.pendingDefaults or E.draftConflict)) then
-        local msg = self.profileError and tx("ProfileFailed") or tx((self.defaultsError or E.draftConflict) and "DefaultsFailed" or "DefaultsPending")
+    if (self.profileError and self.store) or (self.devOn and (self.defaultsError or E.pendingDefaults or E.draftConflict)) then
+        local msg = self.profileError and tx(self.conflict and "ProfileChanged" or "ProfileFailed")
+            or tx((self.defaultsError or E.draftConflict) and "DefaultsFailed" or "DefaultsPending")
         local left = pad * 4 + textW(T.fontCaps, T.upper(tx("Title")))
         label(T.fit(msg, T.fontText, W - left - L.headerH - pad), left, 0, 0, L.headerH, T.color.warn, T.fontText)
     end
@@ -1774,7 +1793,7 @@ function E:build()
     end)
     if not self.store then
         -- (the server's presets on their way)
-        label(tx("Loading"), L.listX + pad * 2, L.viewY + pad * 2, 0, L.textH, T.color.dim)
+        label(tx(self.profileError and "LoadFailed" or "Loading"), L.listX + pad * 2, L.viewY + pad * 2, 0, L.textH, T.color.dim)
         self.listView, self.searchR = nil, nil
         self:buildFoot()
         op({k = "frameAll"})
@@ -1902,6 +1921,10 @@ end
 function E:prerender()
     local L = self.L
     local now = getTimestampMs()
+    if self.request and now >= self.requestUntil then
+        self.request, self.waiting, self.profileError = nil, false, true
+        self:build()
+    end
     local dt = math.min(100, now - (self.frameMs or now))
     self.frameMs = now
     local mx, my = self:getMouseX(), self:getMouseY()
@@ -2167,7 +2190,17 @@ end
 
 -- Save -----------------------------------------------------------------------------------------
 
+-- A reply may belong to a closed editor or an earlier save. Keep the
+-- request number across windows and DEV reloads (author, 2026-12-30).
+local function request(self)
+    local now = getTimestampMs()
+    E.lastRequest = math.max(now, (E.lastRequest or 0) + 1)
+    self.request, self.requestUntil = E.lastRequest, now + 20000
+    return self.request
+end
+
 function E:save()
+    if self.waiting or self.conflict or not self.store then return end
     -- (a name being typed is the preset's)
     if self.renaming then self:commitRename() end
     if self.defaultsP and self.savedDefaults and itemsDiff(self.defaultsP.items, self.savedDefaults) > 0 then
@@ -2182,8 +2215,10 @@ function E:save()
     if self.server then
         local files = {}
         for _, p in ipairs(self.store.list) do files[p.file] = P.text(p) end
-        sendClientCommand(getSpecificPlayer(0), KnoxNet.MODULE, "presetsPut", {index = P.indexLines(self.store), files = files})
-        self.waiting = true
+        self.waiting, self.profileError = true, nil
+        if not KnoxNet.putPresets(getSpecificPlayer(0), P.indexLines(self.store), files, request(self), self.serverVersion) then
+            self.request, self.waiting, self.profileError = nil, false, true
+        end
         self:build()
         return  -- keep edits and undo until the server confirms the save
     else
@@ -2193,7 +2228,7 @@ function E:save()
             return
         end
         self.profileError = nil
-        P.store = self.store
+        P.store = copyStore(self.store)
         D.forgetAll()
         P.apply()
     end
@@ -2296,26 +2331,34 @@ end
 --- The server's presets came (asked for on opening; again after a save).
 function E.onServerPresets(args)
     local self = E.instance
-    if not self or not self.server then return end
-    if args.saveFailed then
+    if not self or not self.server or not self.request or type(args) ~= "table" or args.request ~= self.request then return end
+    self.request = nil
+    local store
+    if not args.saveFailed and type(args.index) == "table" and type(args.files) == "table" then
+        local ok, read = pcall(P.storeFrom, args.index, args.files)
+        if ok and not read.blocked then store = read end
+    end
+    if not store then
         self.waiting, self.profileError = false, true
+        self.conflict = args.conflict == true
         self:build()
         return
     end
-    if self.waiting then self.undo = {} end
-    self.profileError = nil
-    local files = {}
-    for file, lines in pairs(type(args.files) == "table" and args.files or {}) do
-        local t = {}
-        for _, l in ipairs(lines) do t[#t + 1] = tostring(l) end
-        files[file] = t
-    end
-    local index = {}
-    for _, l in ipairs(type(args.index) == "table" and args.index or {}) do index[#index + 1] = tostring(l) end
-    self.store = P.storeFrom(index, files)
+    self.profileError, self.conflict, self.serverVersion = nil, nil, args.version
+    -- Snapshot what the server actually saved. Edits made while the
+    -- confirmation was in flight are still a draft, not part of this save.
+    local draft = self.waiting and self.store
+    self.store = store
     self.waiting = false
     D.forgetAll()
     self:snapshot()
+    if draft then
+        self.store = draft
+        for _, p in ipairs(store.list) do
+            if not P.find(draft, p.file) then self.gone[p.file] = true end
+        end
+        if self:unsavedN() == 0 then self.undo = {} end
+    end
     if self.psel ~= "new" and self.psel ~= "import" then self.psel = self:target() end
     self:build()
 end
@@ -2347,7 +2390,7 @@ function E:new()
         o.server = true
         o.store = nil   -- asked for (E.open)
     else
-        o.store = P.store or {list = {}}
+        o.store = copyStore(P.store)
         o.mpLocal = mp
     end
     return o
@@ -2368,10 +2411,15 @@ function E:createChildren()
 end
 
 function E:close()
+    if self.nameBox then self.nameBox:unfocus() end
+    if self.searchBox then self.searchBox:unfocus() end
     self.paint = nil
     self:setVisible(false)
     self:removeFromUIManager()
-    if E.instance == self then E.instance = nil end
+    if E.instance == self then
+        E.instance = nil
+        D.forgetAll(true)
+    end
 end
 
 --- Open the editor (on the item `ft` when given).
@@ -2393,7 +2441,7 @@ function E.open(ft)
     E.instance = w
     w:snapshot()
     if w.server then
-        sendClientCommand(getSpecificPlayer(0), KnoxNet.MODULE, "presetsGet", {})
+        sendClientCommand(getSpecificPlayer(0), KnoxNet.MODULE, "presetsGet", {request = request(w)})
     end
     if ft then
         w:openOn(ft)

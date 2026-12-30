@@ -13,7 +13,10 @@ $cp = "$jar;$game\projectzomboid.jar;$game\ZombieBuddy.jar"
 $out = Join-Path $root 'java\build\audit'
 New-Item -ItemType Directory -Force $out | Out-Null
 $run = Join-Path $root 'java\tools\luacheck\LuaRun.java'
-& "$jdk\javac.exe" -encoding UTF-8 -cp $cp -d $out (Join-Path $PSScriptRoot 'CheckJar.java') $run
+$tv = Join-Path $root 'java\tools\tvsnow\TVSnowTest.java'
+$trees = Join-Path $root 'java\tools\trees\TreesTest.java'
+$road = Join-Path $root 'java\tools\newsroad\NewsRoadTest.java'
+& "$jdk\javac.exe" -encoding UTF-8 -cp $cp -d $out (Join-Path $PSScriptRoot 'CheckJar.java') $run $tv $trees $road
 if ($LASTEXITCODE -ne 0) { throw 'Audit compilation failed' }
 $extra = @()
 foreach ($mod in '3809306528\mods\Viewpoint\42\media\java\client\Viewpoint.jar', '3815999052\mods\OldPoint\42\media\java\client\OldPoint.jar') {
@@ -38,6 +41,8 @@ $wrappers = @{
     ISClothingExtraAction = 'KnoxActions'
     ISGrabCorpseAction = 'KnoxHotbarSwap'
     ISGrabCorpseItem = 'KnoxHotbarSwap'
+    ISInsertMagazine = 'KnoxLoad'
+    ISLoadBulletsInMagazine = 'KnoxLoad'
 }
 foreach ($action in $wrappers.Keys) {
     $expected = Get-ActionParameters "$game\media\lua\shared\TimedActions\$action.lua" $action
@@ -53,7 +58,7 @@ $files = @(
 )
 Push-Location $game
 try {
-    & "$jdk\java.exe" -cp $lua LuaRun @files
+    & "$jdk\java.exe" -cp $lua LuaRun @files "$client\KnoxSearch.lua" "$PSScriptRoot\search_click.lua"
     if ($LASTEXITCODE -ne 0) { throw 'Transfer tests failed' }
     & "$jdk\java.exe" -cp $lua LuaRun "$root\tools\settings\stubs.lua" "$client\KnoxTheme.lua" `
         "$client\KnoxCrossed.lua" "$PSScriptRoot\crossed.lua"
@@ -65,12 +70,27 @@ try {
     if ($LASTEXITCODE -ne 0) { throw 'Bench tests failed' }
     $devices = @(
         "$root\tools\settings\stubs.lua", "$client\KnoxTheme.lua", "$client\KnoxWindowDrag.lua",
-        "$client\KnoxThread.lua", "$client\KnoxTVWindow.lua", "$client\KnoxRadioWindow.lua",
-        "$client\KnoxStoveWindow.lua", "$PSScriptRoot\device_pre.lua", "$client\KnoxAlarmWindow.lua",
-        "$client\KnoxFluidWindow.lua", "$PSScriptRoot\devices.lua"
+        "$client\KnoxThread.lua", "$client\KnoxBattery.lua", "$client\KnoxTVWindow.lua", "$client\KnoxRadioWindow.lua",
+        "$shared\KnoxCommandOrder.lua", "$shared\KnoxStove.lua", "$client\KnoxStoveWindow.lua", "$PSScriptRoot\device_pre.lua",
+        "$shared\KnoxNestedTransfer.lua", "$shared\KnoxAlarm.lua", "$client\KnoxAlarmWindow.lua",
+        "$game\media\lua\shared\Fluids\ISFluidTransferAction.lua",
+        "$client\KnoxFluidWindow.lua", "$client\KnoxFluidInfo.lua", "$PSScriptRoot\devices.lua"
     )
     & "$jdk\java.exe" -cp $lua LuaRun @devices
     if ($LASTEXITCODE -ne 0) { throw 'Device tests failed' }
+    & "$jdk\java.exe" -cp $lua LuaRun "$root\tools\settings\stubs.lua" "$PSScriptRoot\device_pre.lua" `
+        "$shared\KnoxNestedTransfer.lua" "$shared\KnoxWeaponParts.lua" "$PSScriptRoot\parts.lua"
+    if ($LASTEXITCODE -ne 0) { throw 'Weapon part tests failed' }
+    & "$jdk\java.exe" -cp $lua LuaRun "$root\tools\settings\stubs.lua" "$client\KnoxTheme.lua" `
+        "$client\KnoxInventoryPanel.lua" "$client\KnoxLootPanel.lua" "$PSScriptRoot\panels.lua"
+    if ($LASTEXITCODE -ne 0) { throw 'Panel tests failed' }
+    & (Join-Path $PSScriptRoot 'ui_input.ps1') -Classes $out
+    & "$jdk\java.exe" -cp "$out;$cp" TVSnowTest $root
+    if ($LASTEXITCODE -ne 0) { throw 'TV noise differs from the Lua fallback' }
+    & "$jdk\java.exe" -cp "$out;$cp" TreesTest $root
+    if ($LASTEXITCODE -ne 0) { throw 'Camp trees differ from the Lua fallback' }
+    & "$jdk\java.exe" -cp "$out;$cp" NewsRoadTest $root
+    if ($LASTEXITCODE -ne 0) { throw 'News road differs from the Lua fallback' }
     $routing = @(
         "$root\tools\settings\stubs.lua", "$PSScriptRoot\routing_pre.lua", "$client\KnoxTheme.lua",
         "$client\KnoxCompat.lua", "$client\KnoxMain.lua", "$PSScriptRoot\routing.lua"

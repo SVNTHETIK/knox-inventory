@@ -10,6 +10,7 @@ import zombie.inventory.ItemContainer;
 import zombie.inventory.types.InventoryContainer;
 import zombie.inventory.types.Key;
 import zombie.network.GameClient;
+import zombie.network.GameServer;
 import zombie.vehicles.BaseVehicle;
 
 /**
@@ -22,15 +23,15 @@ import zombie.vehicles.BaseVehicle;
  * and, taken out, the key goes back there - the game itself sends it to the main inventory
  * unless its key ring lies at the top.
  *
- * Single player only: in multiplayer the server checks the key itself (its own, unpatched
- * game), so a client finding the key deeper would only fall out of step with it.
+ * Single player only: in multiplayer the server checks the key itself. The dashboard
+ * uses the game's own item transactions there (KnoxIgnition.lua, 2026-12-30).
  * Patch bodies touch only public members of this class (ZombieBuddy inlines them).
  */
 public final class KnoxCarKey {
     private KnoxCarKey() {}
 
     /** How deep into bags in bags the search goes (the main inventory is 0). */
-    public static final int DEPTH = 3;
+    public static final int DEPTH = 12;
     /** The key's mod data: the ID of the bag (or key ring) the ignition took it from. */
     public static final String FROM = "knoxKeyFrom";
     /** The key being taken out of the ignition (between the patch's enter and exit). */
@@ -38,7 +39,7 @@ public final class KnoxCarKey {
 
     /** The key with `id` inside the bags of `inv` (not its own top level), or null. */
     public static InventoryItem deep(ItemContainer inv, int id) {
-        if (GameClient.client || inv == null) return null;
+        if (GameClient.client || GameServer.server || inv == null) return null;
         IsoGameCharacter chr = inv.getCharacter();
         if (chr == null || chr.getInventory() != inv) return null;
         try {
@@ -53,13 +54,13 @@ public final class KnoxCarKey {
         if (depth > 0) {
             for (int i = 0; i < items.size(); i++) {
                 InventoryItem it = items.get(i);
-                if (it instanceof Key && ((Key) it).getKeyId() == id) return it;
+                if (it instanceof Key && it.getKeyId() == id && available(c, it)) return it;
             }
         }
         if (depth >= DEPTH) return null;
         for (int i = 0; i < items.size(); i++) {
             InventoryItem it = items.get(i);
-            if (it instanceof InventoryContainer) {
+            if (it instanceof InventoryContainer && available(c, it)) {
                 ItemContainer in = ((InventoryContainer) it).getInventory();
                 if (in != null && in != c) {
                     InventoryItem k = find(in, id, depth + 1);
@@ -70,15 +71,19 @@ public final class KnoxCarKey {
         return null;
     }
 
+    private static boolean available(ItemContainer c, InventoryItem it) {
+        return it.getContainer() == c && !it.isHidden() && !it.getIsCraftingConsumed() && c.isRemoveItemAllowed(it);
+    }
+
     /** The bag (or key ring) with the item ID `id` anywhere in `c`, or null. */
     private static InventoryContainer bag(ItemContainer c, int id, int depth) {
         ArrayList<InventoryItem> items = c.getItems();
         for (int i = 0; i < items.size(); i++) {
             InventoryItem it = items.get(i);
-            if (it instanceof InventoryContainer) {
+            if (it instanceof InventoryContainer && available(c, it)) {
                 if (it.getID() == id) return (InventoryContainer) it;
                 ItemContainer in = ((InventoryContainer) it).getInventory();
-                if (depth < DEPTH && in != null && in != c) {
+                if (depth + 1 < DEPTH && in != null && in != c) {
                     InventoryContainer b = bag(in, id, depth + 1);
                     if (b != null) return b;
                 }
@@ -87,18 +92,18 @@ public final class KnoxCarKey {
         return null;
     }
 
-    /** The key goes in: note the bag it comes from when that bag is not at the top. */
+    /** B42 remembers top-level key rings, but not a top-level backpack (author, 2026-12-30). */
     public static void goingIn(BaseVehicle v) {
         try {
             IsoGameCharacter chr = v.getDriver();
-            if (GameClient.client || chr == null || v.isHotwired() || v.isKeysInIgnition()) return;
+            if (GameClient.client || GameServer.server || chr == null || v.isHotwired() || v.isKeysInIgnition()) return;
             ItemContainer inv = chr.getInventory();
             InventoryItem k = inv.haveThisKeyId(v.getKeyId());
             if (k == null) return;
             ItemContainer from = k.getContainer();
             InventoryItem holder = from != null ? from.getContainingItem() : null;
             KahluaTable md = k.getModData();
-            if (holder != null && holder.getContainer() != inv) md.rawset(FROM, (double) holder.getID());
+            if (holder != null) md.rawset(FROM, (double) holder.getID());
             else md.rawset(FROM, null);
         } catch (RuntimeException e) {
             // the game goes on as without Knox
@@ -109,7 +114,7 @@ public final class KnoxCarKey {
     public static void goingOut(BaseVehicle v) {
         leaving = null;
         try {
-            if (GameClient.client || !v.isKeysInIgnition() || v.ignitionSwitch == null) return;
+            if (GameClient.client || GameServer.server || !v.isKeysInIgnition() || v.ignitionSwitch == null) return;
             ArrayList<InventoryItem> in = v.ignitionSwitch.getItems();
             if (!in.isEmpty() && in.get(0).hasModData() && in.get(0).getModData().rawget(FROM) != null) leaving = in.get(0);
         } catch (RuntimeException e) {
@@ -124,15 +129,22 @@ public final class KnoxCarKey {
         if (k == null) return;
         try {
             IsoGameCharacter chr = v.getDriver();
-            if (chr == null) return;
+            if (chr == null || k.getContainer() == v.ignitionSwitch) return;
             ItemContainer inv = chr.getInventory();
             Object from = k.getModData().rawget(FROM);
             k.getModData().rawset(FROM, null);
             if (k.getContainer() != inv || !(from instanceof Double)) return;
             InventoryContainer b = bag(inv, ((Double) from).intValue(), 0);
-            if (b == null || b.getInventory() == null) return;
-            inv.DoRemoveItem(k);
-            b.getInventory().addItem(k);
+            ItemContainer to = b != null ? b.getInventory() : null;
+            if (to == null || to == inv || !available(inv, k) || !to.isItemAllowed(k)
+                    || !to.hasRoomFor(chr, k) || to.getItemWithID(k.getID()) != null) return;
+            try {
+                // AddItem performs the transfer itself, after its own checks.
+                to.addItem(k);
+            } finally {
+                if (k.getContainer() == null && inv.getItemWithID(k.getID()) == null
+                        && to.getItemWithID(k.getID()) == null) inv.addItem(k);
+            }
         } catch (RuntimeException e) {
             // the key stays in the main inventory, as the game left it
         }

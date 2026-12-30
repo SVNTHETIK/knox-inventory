@@ -222,15 +222,6 @@ function N.markUnseen(post)
     saveSeen()
 end
 
---- Are there posts not read yet? (the dot on the top bar's stage plate)
-function N.hasUnread()
-    if not N.posts then N.load() end
-    for _, p in ipairs(N.posts) do
-        if not N.isSeen(p) then return true end
-    end
-    return false
-end
-
 -- Colors of a post's tag and of list markers
 local MARK = {["+"] = "good", ["*"] = "accent", ["-"] = "dim", ["!"] = "bad"}
 
@@ -561,14 +552,14 @@ end
 function KnoxNews:reload()
     self.posts = N.load()
     self.selected = self.posts[1] and self.posts[1].roadmap and self.posts[2] or self.posts[1]
-    self.blocks = nil
+    self.blocks, self.bodyScroll, self.bar, self.barDrag = nil, 0, nil, nil
     if self.selected then N.markSeen(self.selected) end
 end
 
 --- Sizes from the cell: the feed column on the left, the post on the right.
 function KnoxNews:metrics()
     local c, pad = T.cell, T.pad
-    local m = {}
+    local m = self.m or {}
     m.listW = math.floor(c * 8.5)
     m.headH = T.fontH(T.fontHeader) + pad * 2
     m.cardH = T.fontH(T.fontTile) + T.fontH(T.fontText) * 2 + pad * 2
@@ -588,8 +579,7 @@ function KnoxNews:select(post)
     end
     if post == self.selected then return end
     self.selected = post
-    self.blocks = nil
-    self.bodyScroll = 0
+    self.blocks, self.bodyScroll, self.bar, self.barDrag = nil, 0, nil, nil
     N.markSeen(post)
     getSoundManager():playUISound("UISelectListItem")
 end
@@ -621,14 +611,22 @@ function KnoxNews:prerender()
     T.textRight(self, tostring(#self.posts), pad + m.listW, pad + T.fontH(T.fontHeader) - T.fontH(T.fontText),
         T.color.dim, T.fontText)
     local listTop, listH = m.headH, H - m.headH - pad
-    local total = #self.posts * (m.cardH + m.cardGap)
+    local pitch = m.cardH + m.cardGap
+    local total = #self.posts * pitch
     self.listScroll = math.max(0, math.min(self.listScroll, total - listH))
+    m.feedScroll, m.feedX, m.feedBottom = self.listScroll, pad, H - pad
     self:setStencilRect(0, listTop, m.readX - pad, listH)
-    self.cards = {}
-    local y = listTop - self.listScroll
-    for _, p in ipairs(self.posts) do
-        local r = {pad, y, m.listW, m.cardH}
-        table.insert(self.cards, {rect = r, post = p})
+    -- Equal card heights. Keep one neighbour for ink beyond a card's
+    -- bounds and use the same pitch for clicks (author, 30 Dec 2026).
+    local first = math.max(1, math.floor(self.listScroll / pitch))
+    local last = math.min(#self.posts, math.ceil((self.listScroll + listH) / pitch) + 1)
+    local y = listTop - self.listScroll + (first - 1) * pitch
+    local r = self.cardRect or {}
+    self.cardRect = r
+    r[1], r[3], r[4] = pad, m.listW, m.cardH
+    for i = first, last do
+        local p = self.posts[i]
+        r[2] = y
         local sel = p == self.selected
         local hot = over and T.inRect(mx, my, r) and my >= listTop
         T.rect(self, r[1], r[2], r[3], r[4], sel and T.color.header or T.color.cell)
@@ -648,7 +646,7 @@ function KnoxNews:prerender()
         cy = cy + T.fontH(T.fontText)
         local meta = p.version ~= "" and (p.version .. "  " .. DOT .. "  " .. p.date) or p.date
         T.text(self, meta, cx, cy, T.color.dim, T.fontText)
-        y = y + m.cardH + m.cardGap
+        y = y + pitch
     end
     self:clearStencilRect()
     if #self.posts == 0 then
@@ -665,11 +663,15 @@ function KnoxNews:prerender()
         rx = m.readX + math.floor((m.readW - m.textW) / 2)
     end
     local greeting = N.greeting(p)
-    if not self.blocks or self.blocksW ~= m.textW or greeting ~= self.greeting then
-        self.greeting = greeting
+    -- self.greeting resolves to N.greeting when the post has no greeting.
+    -- Use a separate cache field so ordinary posts are not wrapped each frame.
+    if not self.blocks or self.blocksW ~= m.textW or greeting ~= self.blocksGreeting
+            or self.blocksFont ~= T.fontText or self.blocksHeader ~= T.fontHeader then
+        self.blocksGreeting, self.blocksFont, self.blocksHeader = greeting, T.fontText, T.fontHeader
         self.blocks = layoutBody(p, m.textW, greeting)
         self.blocksW = m.textW
         self.titleLines = T.wrap(p.title, T.fontHeader, m.textW)
+        self.issuePlaying = nil
     end
     local top = pad
     local viewH = H - top - pad
@@ -695,15 +697,19 @@ function KnoxNews:prerender()
     T.rect(self, rx, y, m.textW, 2, pc)
     y = y + pad + 2
     local lh = T.fontH(T.fontText) + 4
+    local low, high = top - lh, top + viewH + lh
     for _, b in ipairs(self.blocks) do
         if b.issue then
             y = N.drawIssueBlock(self, b, rx, y, top, top+viewH, pc)
         elseif b.kind == "text" then
-            for _, l in ipairs(b.lines) do
-                T.text(self, l, rx, y, T.color.text, T.fontText)
-                y = y + lh
+            local nextY = y + #b.lines * lh
+            if nextY > low and y < high then
+                for _, l in ipairs(b.lines) do
+                    if y > low and y < high then T.text(self, l, rx, y, T.color.text, T.fontText) end
+                    y = y + lh
+                end
             end
-            y = y + math.floor(lh * 0.6)
+            y = nextY + math.floor(lh * 0.6)
         elseif b.kind == "heading" then
             y = y + math.floor(lh * 0.4)
             T.caps(self, b.text, rx, y, pc)
@@ -711,13 +717,18 @@ function KnoxNews:prerender()
             T.rect(self, rx, y, m.textW, 1, T.color.border)
             y = y + math.floor(lh * 0.5)
         elseif b.kind == "item" then
-            local d = math.max(6, math.floor(T.fontH(T.fontText) / 3))
-            T.rect(self, rx + 2, y + math.floor((T.fontH(T.fontText) - d) / 2) + 1, d, d, b.color)
-            for _, l in ipairs(b.lines) do
-                N.drawMarked(self, l, rx + b.indent, y, T.color.text, T.fontText)
-                y = y + lh
+            local nextY = y + #b.lines * lh
+            if nextY > low and y < high then
+                if y > low then
+                    local d = math.max(6, math.floor(T.fontH(T.fontText) / 3))
+                    T.rect(self, rx + 2, y + math.floor((T.fontH(T.fontText) - d) / 2) + 1, d, d, b.color)
+                end
+                for _, l in ipairs(b.lines) do
+                    if y > low and y < high then N.drawMarked(self, l, rx + b.indent, y, T.color.text, T.fontText) end
+                    y = y + lh
+                end
             end
-            y = y + 2
+            y = nextY + 2
         elseif b.kind == "image" then
             local tw, th = b.tex:getWidth(), b.tex:getHeight()
             local w = math.min(m.textW, tw)
@@ -771,7 +782,6 @@ function KnoxNews:prerender()
     local contentH = y + self.bodyScroll - top
     self.bodyMax = math.max(0, contentH - viewH)
     if self.bodyScroll > self.bodyMax then self.bodyScroll = self.bodyMax end
-    self.bar = nil
     if contentH > viewH then
         local barH = math.max(T.cell, math.floor(viewH * viewH / contentH))
         -- taken by the mouse: the knob dragged, a click on the track brings it there
@@ -785,11 +795,16 @@ function KnoxNews:prerender()
             self.bodyScroll = N.issueScroll(self, self.bodyScroll, math.max(0, math.min(self.bodyMax, f * self.bodyMax)))
         end
         local barY = top + math.floor(self.bodyScroll / self.bodyMax * (viewH - barH))
-        self.bar = {track = {W - 18, top, 18, viewH}, knobY = barY, knobH = barH}
+        self.bar = self.bar or {track = {}}
+        local track = self.bar.track
+        track[1], track[2], track[3], track[4] = W - 18, top, 18, viewH
+        self.bar.knobY, self.bar.knobH = barY, barH
         local hot = drag or (over and T.inRect(mx, my, self.bar.track))
         local c = p.frameColor or (hot and T.color.accent or T.color.tileEdge)
         if hot and p.frameColor then c = {r = c.r + (1 - c.r) * 0.35, g = c.g + (1 - c.g) * 0.35, b = c.b + (1 - c.b) * 0.35} end
         self:drawRect(W - (hot and 8 or 6), barY, hot and 5 or 3, barH, 1, c.r, c.g, c.b)
+    else
+        self.bar, self.barDrag = nil, nil
     end
 end
 
@@ -807,11 +822,12 @@ function KnoxNews:onMouseDown(x, y)
         self.barDrag = {grab = onKnob and (y - b.knobY) or math.floor(b.knobH / 2)}
         return true
     end
-    for _, c in ipairs(self.cards or {}) do
-        if T.inRect(x, y, c.rect) and y >= (self.m and self.m.headH or 0) then
-            self:select(c.post)
-            return true
-        end
+    local m = self.m
+    if m and m.feedX and x >= m.feedX and x < m.feedX + m.listW and y >= m.headH and y < m.feedBottom then
+        local at, pitch = y - m.headH + m.feedScroll, m.cardH + m.cardGap
+        local row = math.floor(at / pitch)
+        local post = self.posts[row + 1]
+        if post and at - row * pitch < m.cardH then self:select(post) end
     end
     return true
 end

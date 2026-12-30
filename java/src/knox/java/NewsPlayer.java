@@ -4,12 +4,16 @@ import java.io.*;
 import java.util.*;
 import java.util.concurrent.*;
 import javax.imageio.ImageIO;
-import javax.imageio.stream.MemoryCacheImageInputStream;
+import javax.imageio.stream.ImageInputStreamImpl;
 import java.awt.image.BufferedImage;
 import java.nio.ByteBuffer;
-import org.lwjgl.opengl.GL11;
-import org.lwjgl.opengl.GL12;
+import java.awt.Transparency;
+import java.awt.color.ColorSpace;
+import java.awt.image.ComponentColorModel;
+import java.awt.image.DataBuffer;
+import java.awt.image.Raster;
 import java.awt.image.DataBufferByte;
+import org.lwjgl.opengl.GL11;
 import zombie.core.SpriteRenderer;
 import zombie.core.textures.Texture;
 import zombie.core.textures.TextureDraw;
@@ -22,14 +26,25 @@ final class NewsPlayer {
     private static final int AHEAD = 3;
     private static final Set<String> NAMES = Set.of("holiday","lights","watch","clock","day","storm","snow","plush","antlers");
     private static final Map<String,NewsPlayer> films = new HashMap<>();
-    private static final ExecutorService workers = Executors.newFixedThreadPool(2, r -> {
+    private static final int IDLE_SECONDS = 4;
+    private static final long IDLE = TimeUnit.SECONDS.toNanos(IDLE_SECONDS);
+    private static final ThreadPoolExecutor workers = new ThreadPoolExecutor(2, 2, IDLE_SECONDS,
+            TimeUnit.SECONDS, new LinkedBlockingQueue<>(), r -> {
         Thread thread = new Thread(r, "Knox news");
         thread.setDaemon(true);
         return thread;
     });
+    static { workers.allowCoreThreadTimeOut(true); }
+    private static boolean watching;
     private static final ArrayBlockingQueue<ByteBuffer> pool = new ArrayBlockingQueue<>(12);
-    private static final ThreadLocal<BufferedImage> pictures = ThreadLocal.withInitial(
-        () -> new BufferedImage(W,H,BufferedImage.TYPE_3BYTE_BGR));
+    // The JDK decoder writes RGB scanlines. Giving it BGR forces a new
+    // conversion buffer on each of the 720 rows of every frame (30 Dec 2026).
+    private static final ThreadLocal<BufferedImage> pictures = ThreadLocal.withInitial(() -> {
+        var colour = new ComponentColorModel(ColorSpace.getInstance(ColorSpace.CS_sRGB),
+                false, false, Transparency.OPAQUE, DataBuffer.TYPE_BYTE);
+        var raster = Raster.createInterleavedRaster(DataBuffer.TYPE_BYTE, W, H, 3, null);
+        return new BufferedImage(colour, raster, false, null);
+    });
     private record Frame(long number, ByteBuffer bytes) {}
     private final ArrayBlockingQueue<Frame> ready = new ArrayBlockingQueue<>(AHEAD);
     private final File file;
@@ -40,7 +55,7 @@ final class NewsPlayer {
 
     NewsPlayer(File file) { this.file = file; }
 
-    static void show(String name, Texture texture) {
+    static synchronized void show(String name, Texture texture) {
         if (name == null || !NAMES.contains(name) || texture == null || !texture.isReady()
                 || texture.getWidth()!=W || texture.getHeight()!=H
                 || texture.getXStart()!=0 || texture.getYStart()!=0) return;
@@ -49,10 +64,43 @@ final class NewsPlayer {
         if (film.file != null && !film.failed) film.tick(texture);
     }
 
+    // Closing the news stops tick entirely. One delayed check covers all
+    // films. Never touch a worker's queue until its volatile busy clears.
+    // Uploads still in flight retain their own buffers through postRender.
+    private static synchronized void trim() {
+        long now = System.nanoTime();
+        boolean playing = false;
+        for (NewsPlayer film : films.values()) {
+            if (film.busy || now - film.last < IDLE) {
+                playing = true;
+            } else {
+                film.ready.clear();
+                film.next = film.wanted;
+            }
+        }
+        if (playing) scheduleTrim();
+        else {
+            watching = false;
+            pool.clear();
+        }
+    }
+
+    private static void scheduleTrim() {
+        CompletableFuture.delayedExecutor(IDLE_SECONDS, TimeUnit.SECONDS).execute(NewsPlayer::trim);
+    }
+
+    private static synchronized void recycle(ByteBuffer bytes) {
+        if (watching) pool.offer(bytes);
+    }
+
     private void tick(Texture texture) {
+        if (!watching) {
+            watching = true;
+            scheduleTrim();
+        }
         long now = System.nanoTime();
         if (last == 0 || now-last >= PAUSE) {
-            // Recover buffers from other pages without keeping an idle timer.
+            // Reuse other pages immediately on a switch.
             for (NewsPlayer other : films.values()) {
                 if (other == this || other.busy || now-other.last < PAUSE) continue;
                 Frame old;
@@ -72,6 +120,44 @@ final class NewsPlayer {
             workers.execute(this::fill);
         }
         if (due != null) SpriteRenderer.instance.drawGeneric(new Upload(texture,due.bytes));
+    }
+
+    // Let ImageIO seek inside one length-delimited JPEG without copying
+    // the whole frame twice. The surrounding fill owns the file.
+    private static final class Jpeg extends ImageInputStreamImpl {
+        private final RandomAccessFile in;
+        private final long offset, size;
+
+        Jpeg(RandomAccessFile in, long offset, long end) throws IOException {
+            this.in = in;
+            this.offset = offset;
+            size = end - offset;
+            in.seek(offset);
+        }
+
+        @Override public long length() { return size; }
+        @Override public void seek(long pos) throws IOException {
+            super.seek(pos);
+            in.seek(offset + pos);
+        }
+        @Override public int read() throws IOException {
+            checkClosed();
+            bitOffset = 0;
+            if (streamPos >= size) return -1;
+            int b = in.read();
+            if (b >= 0) streamPos++;
+            return b;
+        }
+        @Override public int read(byte[] b, int off, int len) throws IOException {
+            checkClosed();
+            bitOffset = 0;
+            Objects.checkFromIndexSize(off, len, b.length);
+            if (len == 0) return 0;
+            if (streamPos >= size) return -1;
+            int n = in.read(b, off, (int) Math.min(len, size - streamPos));
+            if (n > 0) streamPos += n;
+            return n;
+        }
     }
 
     private void fill() {
@@ -94,23 +180,20 @@ final class NewsPlayer {
                 BufferedImage image = pictures.get();
                 var param = reader.getDefaultReadParam();
                 param.setDestination(image);
-                byte[] bgr = ((DataBufferByte)image.getRaster().getDataBuffer()).getData();
+                byte[] rgb = ((DataBufferByte)image.getRaster().getDataBuffer()).getData();
                 for (int i=0; i<AHEAD && ready.remainingCapacity()>0; i++) {
                     long target = wanted;
                     long number = Math.max(next,target);
                     if (number >= target+AHEAD) break;
                     int index = (int)(number % (offsets.length-1));
-                    in.seek(offsets[index]+4);
-                    byte[] jpg = new byte[(int)(offsets[index+1]-offsets[index])-4];
-                    in.readFully(jpg);
-                    try (var stream = new MemoryCacheImageInputStream(new ByteArrayInputStream(jpg))) {
+                    try (var stream = new Jpeg(in, offsets[index]+4, offsets[index+1])) {
                         reader.setInput(stream,true,true);
                         if (reader.getWidth(0)!=W || reader.getHeight(0)!=H) throw new IOException("frame dimensions");
                         reader.read(0,param);
                     }
                     ByteBuffer buffer = pool.poll();
                     if (buffer == null) buffer = ByteBuffer.allocateDirect(W*H*3);
-                    buffer.clear().put(bgr).flip();
+                    buffer.clear().put(rgb).flip();
                     ready.add(new Frame(number,buffer));
                     next = number+1;
                 }
@@ -127,19 +210,13 @@ final class NewsPlayer {
         Upload(Texture texture, ByteBuffer bytes) { this.texture=texture; this.bytes=bytes; }
         public void render() {
             if (!texture.isReady() || texture.getID() <= 0) return;
-            int old = GL11.glGetInteger(GL11.GL_TEXTURE_BINDING_2D);
-            int row = GL11.glGetInteger(GL11.GL_UNPACK_ROW_LENGTH);
-            try {
-                GL11.glBindTexture(GL11.GL_TEXTURE_2D,texture.getID());
-                GL11.glPixelStorei(GL11.GL_UNPACK_ROW_LENGTH,0);
+            try (var state = KnoxPixels.unpack()) {
+                state.bind(texture.getID());
                 GL11.glTexParameteri(GL11.GL_TEXTURE_2D,GL11.GL_TEXTURE_MAG_FILTER,GL11.GL_LINEAR);
                 GL11.glTexParameteri(GL11.GL_TEXTURE_2D,GL11.GL_TEXTURE_MIN_FILTER,GL11.GL_LINEAR);
-                GL11.glTexSubImage2D(GL11.GL_TEXTURE_2D,0,0,0,W,H,GL12.GL_BGR,GL11.GL_UNSIGNED_BYTE,bytes);
-            } finally {
-                GL11.glPixelStorei(GL11.GL_UNPACK_ROW_LENGTH,row);
-                GL11.glBindTexture(GL11.GL_TEXTURE_2D,old);
+                GL11.glTexSubImage2D(GL11.GL_TEXTURE_2D,0,0,0,W,H,GL11.GL_RGB,GL11.GL_UNSIGNED_BYTE,bytes);
             }
         }
-        public void postRender() { pool.offer(bytes); }
+        public void postRender() { recycle(bytes); }
     }
 }

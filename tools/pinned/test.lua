@@ -168,6 +168,77 @@ run("drag and wheel", function()
     frames(st, pin, 60)
 end)
 
+run("the lane uses fresh, visible coordinates for both ends of a click", function()
+    local r, view = M.new(pin), {0, 0, 600, 464}
+    local opened
+    r.onOpen = function(row) opened = row.i end
+    local function draw()
+        clock = clock + 16
+        M.draw(UI, r, 0, 0, view[3], view)
+    end
+    MOUSE.x, MOUSE.y, MOUSE.down = 150, 100, false
+    clock = clock + 20000
+    draw()
+    r.sx, r.want = 0, 0
+    draw()
+    check("first card visible", r.hover == 1)
+    M.onMouseDown(r, 310, 320)
+    MOUSE.x, MOUSE.y = 310, 320
+    draw()
+    check("press between frames picks the second card", opened == 2, opened)
+    opened = nil
+    M.onMouseDown(r, 310, 320)
+    MOUSE.y = 500
+    draw()
+    check("release outside without a move frame", not opened)
+    opened = nil
+    MOUSE.y = 320
+    draw()
+    M.onMouseDown(r, 310, 320)
+    MOUSE.y, MOUSE.down = 340, true
+    draw()
+    MOUSE.y, MOUSE.down = 320, false
+    draw()
+    check("vertical drag inside one card is not a click", not opened)
+    opened = nil
+    M.onMouseDown(r, 310, 320)
+    view[4] = 100
+    draw()
+    check("release in the clipped part", not opened and not M.onMouseDown(r, 310, 320))
+    M.onMouseDown(r, 150, 20)
+    MOUSE.down, view[2] = true, 600
+    draw()
+    check("hidden lane cancelled the drag", not r.down and not M.onMouseWheel(r, 150, 20, 1))
+    MOUSE.down, view[2], view[4] = false, 0, 464
+    draw()
+    r.sx, r.want = r.maxS, r.maxS
+    M.onMouseDown(r, 310, 320)
+    MOUSE.down, view[3] = true, r.trackW + 100
+    draw()
+    check("resize clamped the offset and cancelled the drag", r.maxS == 0 and r.want == 0 and r.sx == 0 and not r.down)
+    MOUSE.x, MOUSE.y, MOUSE.down = -1, -1, false
+    local seen, saves = T.settings["news.roadSeen"], SAVED
+    M.new({road = {}})
+    check("a missing lane preserves the last valid visit", seen ~= "" and T.settings["news.roadSeen"] == seen and SAVED == saves)
+    T.settings["news.roadSeen"], SAVED = seen, saves
+end)
+
+run("a narrow lane draws both partial cards and skips distant labels", function()
+    local r, view = M.new(pin), {0, 0, 330, 464}
+    clock = clock + 20000
+    M.draw(UI, r, 0, 0, 330, view)
+    r.sx, r.want = 200, 200
+    local original, titles = T.label, {}
+    T.label = function(ui, s, ...)
+        titles[s] = true
+        return original(ui, s, ...)
+    end
+    M.draw(UI, r, 0, 0, 330, view)
+    T.label = original
+    check("both edge cards", titles[r.rows[1].src.title] and titles[r.rows[3].src.title])
+    check("far end skipped", not titles[r.rows[#r.rows].src.title])
+end)
+
 run("the button and the coin open Boosty", function()
     MOUSE.x, MOUSE.y = -1, -1
     frames(st, pin, 1)
@@ -528,7 +599,12 @@ run("Christmas first open", function()
     N.markSeen({id = "|" .. entry.date .. "|" .. entry.title})
     reader.close()
     check("draft is distinct", not N.isSeen(entry), entry.id)
+    MainScreen.instance.checkSavefileModal = {}
     tryOpen()
+    check("waits while asking about a save", not reader.instance and hooks[#hooks] == tryOpen)
+    MainScreen.instance.checkSavefileModal = nil
+    tryOpen()
+    check("one-time hook leaves the frame", hooks[#hooks] ~= tryOpen)
     check("opens with cards and menu disabled", reader.instance and reader.instance.post.id == entry.id, reader.instance and reader.instance.post.id or "closed")
     check("new key saved", N.isSeen(entry) and N.isSeen(N.load()[1]))
     reader.close()
@@ -584,6 +660,95 @@ run("Christmas films", function()
     for name in pairs(seen) do check("unexpected playback "..name, false) end
     knoxNewsFilm, T.animOn = orig, ani
     reader.leave()
+end)
+
+run("inventory feed", function()
+    local pad, caps, text, right = T.pad, T.caps, T.text, T.textRight
+    T.pad = 8
+    local function nop() end
+    T.caps, T.text, T.textRight = nop, nop, nop
+    local feed = N:new(0, 0, 1240, 570)
+    feed.getWidth = function(self) return self.width end
+    feed.getHeight = function(self) return self.height end
+    feed.getMouseX, feed.getMouseY, feed.isMouseOver = UI.getMouseX, UI.getMouseY, UI.isMouseOver
+    feed.drawRect, feed.drawTextureScaled, feed.drawRectBorder = UI.drawRect, UI.drawTextureScaled, UI.drawRectBorder
+    feed.javaObject = UI.javaObject
+    feed.setStencilRect, feed.clearStencilRect = UI.setStencilRect, UI.clearStencilRect
+    feed:reload()
+    local long
+    for _, post in ipairs(feed.posts) do
+        if not post.roadmap and not post.greetings and (not long or #post.body > #long.body) then long = post end
+    end
+    feed:select(long)
+    feed:prerender()
+    local blocks, m = feed.blocks, feed.m
+    feed:prerender()
+    check("ordinary article reuses wrapped text", blocks == feed.blocks)
+    feed.width = feed.width - 100
+    feed:prerender()
+    check("resize rewraps ordinary article", blocks ~= feed.blocks)
+    local pitch = m.cardH + m.cardGap
+    feed.listScroll = 10
+    feed:prerender()
+    local chosen
+    feed.select = function(_, post) chosen = post end
+    feed:onMouseDown(T.pad + 10, feed.height - 1)
+    check("no click under feed clip", not chosen)
+    feed:onMouseDown(T.pad + 10, m.headH + 1)
+    check("partially shown card clickable", chosen == feed.posts[1])
+    chosen = nil
+    feed:onMouseDown(T.pad + 10, m.headH + m.cardH - 10 + 2)
+    check("gap isn't a card", not chosen)
+    feed.listScroll = 10 + pitch
+    feed:onMouseDown(T.pad + 10, m.headH + pitch)
+    check("a click still uses the rendered row", chosen == feed.posts[2])
+    feed:prerender()
+    feed:onMouseDown(T.pad + 10, m.headH + pitch)
+    check("next frame uses new scroll", chosen == feed.posts[3])
+    feed.select = nil
+    feed.barDrag = {grab=12}
+    feed:select(feed.posts[1])
+    check("a new post doesn't inherit old drag", not feed.barDrag)
+    T.pad, T.caps, T.text, T.textRight = pad, caps, text, right
+end)
+
+run("a backwards wall clock", function()
+    local reader = KnoxMenuNewsReader
+    local function nop() end
+    local o = {view={0,0,100,60},panel={0,0,100,60},fadeTop=0.5,fadeBottom=0,fadeMs=clock+3600000,
+        drawRect=nop,setStencilRect=nop,clearStencilRect=nop}
+    local anim, render, open = KnoxTheme.anim, ISPanel.render, reader.open
+    KnoxTheme.anim = function(t) return t end
+    reader.drawFades(o)
+    check("clock rollback cannot brighten the fade", o.fadeTop==0.5)
+    ISPanel.render, o.drawFades, o.veil = nop, nop, function(self,k) self.alpha=k end
+    o.fadeInAt, o.switchAt, o.switchTo = clock+3600000,clock+3600000,{}
+    local opened
+    reader.open = function() opened=true end
+    reader.render(o)
+    check("clock rollback cannot strand a post transition", opened and not o.fadeInAt and o.alpha==1)
+    KnoxTheme.anim, ISPanel.render, reader.open = anim, render, open
+end)
+
+run("news backdrop releases the reader", function()
+    local panel = setmetatable({}, {__index = UI})
+    panel.javaObject = setmetatable({owner=panel}, {__index=UI.javaObject})
+    local function frame()
+        B.draw(panel, "road", 2, 2, 1096, 856, N.PINNED_COLOR, 0)
+        B.drawStrip(panel, "road", 0, 0, 1100, 860, N.PINNED_COLOR, 0, 301, 3, 0.6)
+    end
+    frame()
+    check("road releases the drawing panel", not luaHolds(B,panel))
+    local now, outside = clock, false
+    clock = now - 3600000
+    panel.drawRect = function(_,x,y,w,h,a)
+        if a < -0.01 or math.abs(y)>10000 then outside = true end
+    end
+    frame()
+    clock = now
+    check("clock going backwards keeps embers in view", not outside)
+    panel.javaObject.DrawTexture = function() error("test") end
+    check("failed road releases its panel", not pcall(frame) and not luaHolds(B,panel))
 end)
 
 run("all along: clips", function()

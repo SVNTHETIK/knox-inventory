@@ -41,19 +41,58 @@ end
 
 -- A quiet tile can live in a Java display list through a whole wash. Recheck
 -- only drawn clothing / bags, even if the same item was cleaned in place.
+local function updateMark(view, d, unsafe)
+    d.crossed = unsafe
+    if view.tileRun then view.tileRun.ok = false end
+end
+
 function X.refresh(view, layout)
     if view.crossRevision == X.revision and view.crossLayout == layout then return end
-    view.crossRevision, view.crossLayout = X.revision, layout
-    for _, e in ipairs(layout.placed) do
-        local d = e.draw
-        if d and d.crossWatch then
-            local unsafe = marked(e.item)
-            if unsafe ~= d.crossed then
-                d.crossed = unsafe
-                if view.tileRun then view.tileRun.ok = false end
+    local changedMode = view.crossMode and view.crossMode ~= X.mode and view.crossLayout == layout
+    view.crossRevision, view.crossLayout, view.crossMode = X.revision, layout, X.mode
+    if changedMode then
+        -- A DEV reload can attach the other observer to an existing grid.
+        layout.crossHead = -1
+        for _, e in ipairs(layout.placed) do
+            local d = e.draw
+            if d then
+                local unsafe = X.tileRisk(e.item)
+                d.crossWatch = unsafe ~= nil
+                if unsafe ~= d.crossed then updateMark(view, d, unsafe) end
             end
         end
+        return
     end
+    local at = layout.crossHead
+    if at and at >= 0 then
+        for i = 1, layout.crossCount do
+            local e = layout.cells[at]
+            if not e or e.crossCell ~= at then
+                -- An add-on repacked a live layout in place.
+                break
+            end
+            local d = e.draw
+            if d and d.crossWatch then
+                local unsafe = marked(e.item)
+                if unsafe ~= d.crossed then updateMark(view, d, unsafe) end
+            end
+            at = e.crossNext
+        end
+        if at == 0 then return end
+        layout.crossHead = -1
+    end
+    -- Moving items, dense clothing piles and older grids use the direct scan.
+    local placed, watched = layout.placed, false
+    for i = 1, #placed do
+        local e = placed[i]
+        local d = e.draw
+        if d and d.crossWatch then
+            watched = true
+            local unsafe = marked(e.item)
+            if unsafe ~= d.crossed then updateMark(view, d, unsafe) end
+        end
+    end
+    if watched then layout.crossHead = -1 end
 end
 
 -- Author, 2026-12-29: the loot panel also watches clean clothing. nil
@@ -62,12 +101,23 @@ function X.tileRisk(item)
     if candidate(item) then return marked(item) end
 end
 
-function X.tile(d, item)
-    local risk = X.tileRisk(item)
-    if risk ~= nil then
-        d.crossWatch = true
-        d.crossed = risk
+function X.tile(d, item, e, layout)
+    local watch = candidate(item)
+    if watch then d.crossWatch, d.crossed = true, marked(item) end
+    -- Author, 2026-12-30. Link just the watched tiles by their cell
+    -- numbers (0 = end). No item, window or appearance references.
+    -- A reused snapshot drops e.draw; refresh reads the current one.
+    if not layout or layout.crossHead == -1 or not e then return end
+    if not layout.crossHead then
+        if not layout.cells or layout.transient then layout.crossHead = -1 return end
+        layout.crossHead, layout.crossCount = 0, 0
     end
+    if not watch or e.crossCell then return end
+    if e.ghost or e.reserved or layout.crossCount * 4 >= #layout.placed then layout.crossHead = -1 return end
+    local at = e.y * layout.cols + e.x + 1
+    if layout.cells[at] ~= e then layout.crossHead = -1 return end
+    layout.crossCount = layout.crossCount + 1
+    e.crossCell, e.crossNext, layout.crossHead = at, layout.crossHead, at
 end
 
 -- The two approved raster sizes keep the narrow ends of the brush strokes.
@@ -140,7 +190,7 @@ end
 local function observe(p, info)
     local s = state(p)
     local inf = info or p:getModData().CrossedInfection
-    local report = inf and (info or inf.active) and (s.hour ~= inf.startHour or s.source ~= inf.source)
+    local report = type(inf) == "table" and (info or inf.active) and (s.hour ~= inf.startHour or s.source ~= inf.source)
     if report then
         s.hour, s.source = inf.startHour, inf.source
         log(p, "infection source=" .. tostring(inf.source) .. " face=" .. tostring(inf.facePart)
@@ -175,38 +225,49 @@ local function clothing(p)
 end
 
 local function server(module, command, args)
-    if not X.mp or module ~= "CrossedMPFix" or command ~= "crossedInfected" or not args then return end
+    if not X.mp or module ~= "CrossedMPFix" or command ~= "crossedInfected" or type(args) ~= "table" then return end
     local p = getSpecificPlayer(0)
     if p then observe(p, args) end
 end
 
-local ticks = 0
+local ticks, seats = 0, 0
 local function tick()
+    if not X.mode then return end
     ticks = ticks + 1
     if deferred then
         deferred = false
-        for _, s in pairs(states) do
+        for n, s in pairs(states) do
             if s.again then
                 s.again = false
-                observe(s.player)
+                -- Author, 2026-12-30. A slot can be reassigned before
+                -- the delayed clothing check (death or split screen).
+                if getSpecificPlayer(n) == s.player then observe(s.player)
+                else states[n] = nil end
             end
         end
     end
     if ticks % 15 ~= 0 then return end
     X.active = enabled()
     X.revision = X.revision + 1
-    for i = 0, getNumActivePlayers() - 1 do
+    local players = getNumActivePlayers()
+    for i = players, seats - 1 do states[i] = nil end
+    seats = players
+    for i = 0, players - 1 do
         local p = getSpecificPlayer(i)
         if p then
             local s = state(p)
             moves(s)
             local inf = p:getModData().CrossedInfection
-            if inf and inf.active and (s.hour ~= inf.startHour or s.source ~= inf.source) then observe(p) end
+            if type(inf) == "table" and inf.active and (s.hour ~= inf.startHour or s.source ~= inf.source) then observe(p) end
+        else
+            states[i] = nil
         end
     end
 end
 
 local function activate()
+    for i in pairs(states) do states[i] = nil end
+    deferred, ticks, seats = false, 0, 0
     X.mode, X.active, X.mp = nil, false, false
     local mods = getActivatedMods and getActivatedMods()
     if not mods or not (KnoxTheme.on("inventory") or KnoxTheme.on("tooltips")) then return end
@@ -220,7 +281,8 @@ local function activate()
     X.limit = X.mp and 5 or 0
     X.active = enabled()
     X.revision = X.revision + 1
-    for i = 0, getNumActivePlayers() - 1 do
+    seats = getNumActivePlayers()
+    for i = 0, seats - 1 do
         local p = getSpecificPlayer(i)
         if p then observe(p) end
     end

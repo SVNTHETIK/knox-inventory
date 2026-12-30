@@ -188,6 +188,8 @@ nb, np = counted(1)
 check("taken off: not played that frame", np == 0, np)
 settle()
 check("taken off: written anew", J.begun == b0 + 1, J.begun - b0)
+check("taken off: no old item in the ready state", not luaHolds(hb.knoxBarShows, axe)
+    and not luaHolds(hb.knoxSlotSettle, axe))
 
 -- another thing hung: it settles in by Lua, frame by frame, and is written only when settled
 b0 = J.begun
@@ -365,12 +367,32 @@ b0 = J.begun
 local gone = table.remove(hb.availableSlot)
 settle()
 check("a slot gone: written anew", J.begun == b0 + 1, J.begun - b0)
+check("a slot gone: release its old definition", not luaHolds(hb.knoxBarShows, gone))
+do
+    local old = T.settings["hotbar.order"]
+    hb.knoxSlotDrag = {index = 4, kind = "Other", moved = true}
+    hb:onMouseUp(160, 10)
+    check("slot gone during drag: no reorder", not hb.knoxSlotDrag and T.settings["hotbar.order"] == old
+        and not KnoxHotbarOrder.move(hb, 4, 1))
+end
 table.insert(hb.availableSlot, gone)
 settle()
 b0 = J.begun
 T.settings["hotbar.order"] = "Rifle,Back"
 settle()
 check("another order: written anew", J.begun == b0 + 1, J.begun - b0)
+do
+    local o = KnoxHotbarOrder
+    local previous = o.order(hb)
+    check("unchanged: reuse order", previous == o.order(hb) and o.indexAt(hb, 1) == 1)
+    hb.availableSlot[4].slotType = "Rifle"
+    local n = J.begun
+    settle()
+    check("slot changed in place: re-order and draw again", o.indexAt(hb, 1) == 4 and o.positionOf(hb, 4) == 1
+        and J.begun == n + 1 and o.order(hb) ~= previous)
+    hb.availableSlot[4].slotType = "Other"
+    settle()
+end
 b0 = J.begun
 hb.width = 700
 settle()
@@ -584,4 +606,84 @@ check("alpha: 100% - left alone", #alphas == 0, #alphas)
 
 T.levelKind = levelKind0
 T.drawText = drawText0
+do
+    local a, b = item("Old", 8), item("New", 10)
+    chr.hand, chr.off = a, b
+    local rects = hb:handRects()
+    check("hands: separate tiles", #rects == 2 and rects[1][6] == b and rects[2][6] == a)
+    chr.hand = b
+    check("hands: combined and old reference released", hb:handRects() == rects and #rects == 1 and rects[1].both
+        and not luaHolds(rects, a))
+    chr.hand, chr.off = nil, nil
+    check("hands: both clear", #hb:handRects() == 2 and not rects[1].both and not luaHolds(rects, b))
+    hb.knoxHandDrag = {item = a, moved = true}
+    check("released after item left the hands: do not drop", pcall(hb.onMouseUpOutside, hb, 0, 0) and not hb.knoxHandDrag)
+end
+do
+    local S, back = KnoxHotbarSwap, {name = "Back", type = "Back", attachments = {Rifle = "Rifle On Back"}}
+    local rifle, axe = gun("Base.Rifle", 2, 5), gun("Base.Axe", 0, 0)
+    chr.inv = {}
+    function chr:getInventory() return self.inv end
+    function chr:isDead() return self.dead end
+    function chr:isDraggingCorpse() return self.dragging end
+    function rifle:getContainer() return chr.inv end
+    function rifle:getOutermostContainer() return chr.inv end
+    function rifle:getAttachedSlot() return -1 end
+    function rifle:getAttachmentType() return "Rifle" end
+    function axe:canBeActivated() return false end
+    function hb:isInHotbar(it) return self.attachedItems[1] == it end
+    hb.availableSlot, hb.attachedItems = {{def = back}}, {axe}
+    chr.hand, chr.off, S.swapItOn = rifle, rifle, false
+    local body = {getItem = function() return item("Base.CorpseMale") end}
+    local grab = ISGrabCorpseAction:new(chr, body)
+    check("grab: the pair is provisional", grab.knoxBackPair and not S.memo)
+    local animal = ISGrabCorpseItem:new(chr, item("Base.CorpseAnimal"))
+    check("grab: no animal swap", not animal.knoxBackPair)
+    local loose = ISGrabCorpseItem:new(chr, body:getItem())
+    check("grab: item and ground action both remember the pair", loose.knoxBackPair and loose.knoxBackPair.gun == axe)
+    chr.hand, chr.off, chr.dragging = nil, nil, true
+    check("grab: commit only on completion", grab:perform() and S.memo and S.memo.item == rifle)
+    hb:activateSlot(1)
+    check("grab: game refuses during dragging, keep pair", hb.activated == 1 and S.memo and #S.watch == 0)
+    chr.dragging = false
+    local onTick, attached, synced
+    Events.OnTick = {Add = function(f) onTick = f end, Remove = function(f) if f == onTick then onTick = nil end end}
+    ISInventoryPage = {}
+    ISAttachItemHotbar = {new = function(_, who, it) return {character = who, item = it} end}
+    ISTimedActionQueue.add = function(action) ISTimedActionQueue.queues[chr] = {queue = {action}} end
+    syncItemFields = function(who, it) synced = who == chr and it == rifle end
+    function hb:attachItem(it, name, index, def, anim)
+        attached = it == rifle and name == back.attachments.Rifle and index == 1 and def == back and not anim
+    end
+    hb:activateSlot(1)
+    check("grab: release queues the original pair", onTick and not S.memo and #S.watch == 1)
+    onTick()
+    check("swap: normal action stays in the queue", not attached and onTick and #S.watch == 1)
+    chr.hand = axe
+    hb.attachedItems[1], ISTimedActionQueue.queues[chr] = nil, nil
+    onTick()
+    check("swap: finish an interrupted attachment once and synchronise", attached and synced and not onTick and #S.watch == 0)
+    local function queue()
+        attached, synced = nil, nil
+        S.queueAttach(chr, rifle, back.attachments.Rifle, 1, back)
+        ISTimedActionQueue.queues[chr] = nil
+    end
+    queue()
+    hb.availableSlot[1] = nil
+    onTick()
+    check("swap: missing slot cancels", not attached and not synced and not onTick)
+    queue()
+    hb.availableSlot[1] = {def = {type = "Belt"}}
+    onTick()
+    check("swap: replaced slot cancels", not attached and not synced and not onTick)
+    queue()
+    hb.availableSlot[1], chr.dead = {def = back}, true
+    onTick()
+    check("swap: no reattachment after death", not attached and not synced and not onTick)
+    queue()
+    S.memo = grab.knoxBackPair
+    S.releasePlayer(chr)
+    check("swap: release player, action and tick", not S.memo and #S.watch == 0 and not onTick)
+end
 print("hotbar: " .. pass .. " pass, " .. fail .. " fail")
+if fail > 0 then error("hotbar checks failed") end

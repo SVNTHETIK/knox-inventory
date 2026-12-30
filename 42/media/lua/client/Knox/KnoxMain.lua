@@ -84,9 +84,12 @@ local function screenFailed(err)
     if KnoxGrid then KnoxGrid.liveGrids = {} end
     if KnoxTheme.releaseLists then pcall(KnoxTheme.releaseLists) end
     if s then
+        if KnoxTheme.releaseAvatars then pcall(KnoxTheme.releaseAvatars, s) end
         if s.snake then pcall(s.snake.close, s.snake) end
         -- (the dashboard and the game's hotbar it hid come back)
         if s.restoreHidden then s:restoreHidden() end
+        local box = rawget(s, "searchBox")
+        if box and box.javaObject then pcall(box.unfocus, box) end
         if s.dragLayer then pcall(function() s.dragLayer:removeFromUIManager() end) end
         pcall(function() s:removeFromUIManager() end)
     end
@@ -166,6 +169,10 @@ end
 
 
 local function onContainerUpdate()
+    if KnoxGrid and KnoxGrid.bagsChanged then KnoxGrid.bagsChanged() end
+    if KnoxSearch and KnoxSearch.contentsChanged then KnoxSearch.contentsChanged() end
+    if KnoxLootPanel.forgetAddresses then KnoxLootPanel.forgetAddresses() end
+    if KnoxCrosshair and KnoxCrosshair.contentsChanged then KnoxCrosshair.contentsChanged() end
     KnoxLootPanel.dirty = true
     local s = KnoxScreen.instance
     if s then s:markAllDirty() end
@@ -176,6 +183,12 @@ if KnoxNet then KnoxNet.onChanged = onContainerUpdate end
 local function onPlayerDeath(player)
     local s = KnoxScreen.instance
     if s and player == s:player() then s:close() end
+    if player and player:isLocalPlayer() and player:getPlayerNum() == 0 then
+        KnoxScreen.known = nil
+        if KnoxGridView then KnoxGridView.fresh = {} end
+        if KnoxActions and KnoxActions.releasePlayer then KnoxActions.releasePlayer(player) end
+        if KnoxSearch and KnoxSearch.resetCharacter then KnoxSearch.resetCharacter() end
+    end
 end
 
 local function onResolutionChange()
@@ -423,13 +436,13 @@ local function hookRadioWindow()
     end
     ISRadioWindow.isActive = function(player, device, ...)
         local K = knoxFor(player, device)
-        if K then return K.instance ~= nil and K.instance.device == device end
+        if K then return K.instance ~= nil and K.instance.player == player and K.instance.device == device end
         return isActive(player, device, ...)
     end
     ISRadioWindow.closeIfActive = function(player, device, ...)
         local K = knoxFor(player, device)
         if K then
-            if K.instance and K.instance.device == device then K.instance:close() end
+            if K.instance and K.instance.player == player and K.instance.device == device then K.instance:close() end
             return
         end
         return closeIfActive(player, device, ...)
@@ -493,12 +506,13 @@ Events.OnMainMenuEnter.Add(applyCursor)
 -- for a slightly smaller one (knoxCursorPress). Looked at before every UI
 -- frame, in the menu and in a game; told to Java only when the button changes.
 -- Off with the inventory's animations.
-local cursorDown = false
+-- Preserve the last edge when the DEV reloader replaces this handler.
+local cursorDown = Knox.cursorDown or false
 Events.OnPreUIDraw.Add(function()
     if not KnoxTheme.active or not knoxCursorPress then return end
     local down = isMouseButtonDown(0) == true and KnoxTheme.animOn()
     if down ~= cursorDown then
-        cursorDown = down
+        cursorDown, Knox.cursorDown = down, down
         knoxCursorPress(down)
     end
 end)
@@ -518,13 +532,15 @@ function KnoxViewpointUnseen(item)
     return KnoxSearch ~= nil and KnoxTheme.on("inventory") and KnoxSearch.unseen(item) == true
 end
 
-local viewpointWant = false
+-- A new handler must also send the initial "closed" after a DEV reload.
+local viewpointWant = nil
 local searchSaid = nil
-Knox.viewpointLookAfter = false   -- the screen came from Viewpoint's loot key: closed, back to looking
+Knox.viewpointLookAfter = Knox.viewpointLookAfter or false   -- the screen came from Viewpoint's loot key: closed, back to looking
 -- (only with Viewpoint: without it nothing of this runs a frame - it was asked every frame anyway)
 if KnoxCompat.vpHas("cursor") or KnoxCompat.vpHas("rows") then
     local function viewpointFrame()
-        if not getSpecificPlayer(0) then return end
+        -- A client between characters can have just closed its last window.
+        if not KnoxTheme.gameStarted and not getSpecificPlayer(0) then return end
         -- (told to Java when it changes, not every frame)
         if knoxViewpointSearch then
             local on = KnoxTheme.on("inventory") and KnoxSearch ~= nil and KnoxSearch.on() == true
@@ -574,6 +590,7 @@ local function hookViewpoint()
             if not KnoxScreen.instance then Knox.viewpointLookAfter = true end
             ViewpointLoot.knoxOpened = KnoxScreen.instance == nil
             if not Knox.open(n, container or ISInventoryPage.GetFloorContainer(n)) then
+                Knox.viewpointLookAfter, ViewpointLoot.knoxOpened = false, false
                 return open(player, container, ...)   -- (failed: Viewpoint's own window)
             end
         end
@@ -617,11 +634,13 @@ local function hookViewpoint()
         local list, big = {}, nil
         for i = 0, items:size() - 1 do
             local item = items:get(i)
-            if heavy(item) then
-                big = big or item
-            elseif not item:isUnwanted(player) then
-                knoxFromGround(item, n)
-                table.insert(list, item)
+            if KnoxActions.inTakeAll(item, player) then
+                if heavy(item) then
+                    big = big or item
+                else
+                    knoxFromGround(item, n)
+                    table.insert(list, item)
+                end
             end
         end
         if #list == 0 then
@@ -638,7 +657,7 @@ local function hookViewpoint()
         for _, item in ipairs(items) do
             if heavy(item) then
                 if #items == 1 then return take(player, item) end
-            elseif #items == 1 or not item:isUnwanted(player) then
+            else -- KnoxCrosshair filters Take all before it becomes a list of one.
                 knoxFromGround(item, n)
                 table.insert(list, item)
             end
@@ -653,12 +672,12 @@ local function hookWorldGrab()
     local W = ISWorldObjectContextMenu
     if not W or W.knoxGrabHooked then return end
     W.knoxGrabHooked = true
-    local function grab(WItems, n, count)
+    local function grab(WItems, n, count, bulk)
         local playerObj = getSpecificPlayer(n)
         local items = {}
         for i = 1, math.min(count, #WItems) do
             local item = WItems[i]:getItem()
-            if item then
+            if item and not (bulk and KnoxActions.itemLocked(item)) then
                 knoxFromGround(item, n)
                 table.insert(items, item)
             end
@@ -673,11 +692,11 @@ local function hookWorldGrab()
     end
     W.onGrabHalfWItems = function(worldobjects, WItems, player, ...)
         if not Knox.forPlayer(player) or not WItems or #WItems == 0 then return half(worldobjects, WItems, player, ...) end
-        grab(WItems, player, math.ceil(#WItems / 2))
+        grab(WItems, player, math.ceil(#WItems / 2), true)
     end
     W.onGrabAllWItems = function(worldobjects, WItems, player, ...)
         if not Knox.forPlayer(player) or not WItems or #WItems == 0 then return all(worldobjects, WItems, player, ...) end
-        grab(WItems, player, #WItems)
+        grab(WItems, player, #WItems, true)
     end
 
     -- The item menu's Grab / Grab one / Grab half (a right click on a thing of
@@ -687,7 +706,7 @@ local function hookWorldGrab()
     local P = ISInventoryPaneContextMenu
     if not P or P.knoxGrabHooked then return end
     P.knoxGrabHooked = true
-    local function itemsMenu(orig, pick)
+    local function itemsMenu(orig, pick, bulk)
         return function(items, player, ...)
             local playerObj = getSpecificPlayer(player)
             if not Knox.forPlayer(player) or not playerObj then return orig(items, player, ...) end
@@ -699,7 +718,8 @@ local function hookWorldGrab()
             for _, k in ipairs(flat) do
                 if k:isHumanCorpse() or isForceDropHeavyItem(k) then return orig(items, player, ...) end
                 local c = k:getContainer()
-                if c and c ~= playerObj:getInventory() and not c:isInCharacterInventory(playerObj) then
+                if c and c ~= playerObj:getInventory() and not c:isInCharacterInventory(playerObj)
+                        and not (bulk and #flat > 1 and KnoxActions.itemLocked(k)) then
                     table.insert(list, k)
                 end
             end
@@ -709,13 +729,13 @@ local function hookWorldGrab()
             KnoxActions.grab(playerObj, list, function(item) return luautils.walkToContainer(item:getContainer(), player) end)
         end
     end
-    P.onGrabItems = itemsMenu(P.onGrabItems, function(l) return l end)
+    P.onGrabItems = itemsMenu(P.onGrabItems, function(l) return l end, true)
     P.onGrabOneItems = itemsMenu(P.onGrabOneItems, function(l) return {l[1]} end)
     P.onGrabHalfItems = itemsMenu(P.onGrabHalfItems, function(l)
         local out = {}
         for i = 1, math.min(#l, math.max(1, math.floor(#l / 2))) do table.insert(out, l[i]) end
         return out
-    end)
+    end, true)
 end
 
 -- Project Viewpoint QOL frees the cursor while the game's own windows are open

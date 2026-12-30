@@ -27,7 +27,9 @@ G.CANVAS = 1          -- the table's picture (KnoxWoundCanvas id)
 G.TICKS_A_SECOND = 60 -- a timed action's ticks at 1x
 G.SKILL_K = 0.03      -- a level of First Aid takes this much off the normal time (the game: 4 of 120)
 
--- (the session of each player's tab, kept over a reload of this file)
+-- A disconnect can leave the Java picture alive until its idle timeout.
+-- A full Lua reset starts without a procedure, a DEV reload keeps it.
+if not G.cur and knoxWoundGameStop then knoxWoundGameStop(G.CANVAS) end
 G.cur = G.cur or {}
 
 --- Are the mini-games on (the module's setting, Java there, not on a Mac)?
@@ -76,7 +78,7 @@ end
 
 --- Starts a step of the part's record: its action, and its mini-game with the games on. Returns
 --- true when it started. then: what to do once it is over (the quick treatment's next step).
-function G.start(panel, player, rec, stepId, prefer, then_)
+function G.start(_, player, rec, stepId, prefer, then_)
     if G.cur[player] then return false end
     local action = Care.doStep(player, rec.bp, stepId, prefer)
     if not action then return false end
@@ -86,7 +88,7 @@ function G.start(panel, player, rec, stepId, prefer, then_)
         kindN = W.KIND.fracture
     end
     local s = {player = player, index = rec.index, step = stepId, action = action, then_ = then_,
-               panel = panel, ms = getTimestampMs(), item = action.item}
+               ms = getTimestampMs(), item = action.item}
     s.mp = isClient() == true
     s.games = G.on()
     local lvl = player:getPerkLevel(Perks.Doctor)
@@ -96,8 +98,8 @@ function G.start(panel, player, rec, stepId, prefer, then_)
         local cleaned = (math.floor(rec.flags / 16) % 2) == 1
         -- (a bandage taken back is a clean one: the bandage-off game draws it so)
         local item = stepId == "xbandage" and "band" or gameItem(prefer or action.item)
-        local ok = pcall(knoxWoundGameStart, G.CANVAS, W.GAME[stepId] or 0, kindN, cleaned, item, lvl, s.van)
-        s.games = ok
+        local ok, started = pcall(knoxWoundGameStart, G.CANVAS, W.GAME[stepId] or 0, kindN, cleaned, item, lvl, s.van)
+        s.games = ok and started == true
     end
     G.cur[player] = s
     getSoundManager():playUISound("UIActivateButton")
@@ -109,26 +111,57 @@ function G.session(player)
     return G.cur[player]
 end
 
-local function finish(s, done)
+-- Tab may close and rebuild the whole inventory while the timed action
+-- is running. Only the current panel receives the result (author, 30 Dec 2026).
+local function finish(s, done, panel)
     G.cur[s.player] = nil
     W.force[s.player] = nil
     if s.games then pcall(knoxWoundGameStop, G.CANVAS) end
-    if s.panel and s.panel.stepOver then s.panel:stepOver(s, done) end
+    if panel and panel.stepOver then panel:stepOver(s, done) end
+end
+
+-- A closed tab no longer ticks. Drop the old character's canvas and
+-- samples on death without touching another player's action queue.
+local function onDeath(player)
+    if not player then return end
+    local s = G.cur[player]
+    if s then finish(s, false) end
+    W.force[player] = nil
+    Care.forget(player)
+end
+
+if Events and Events.OnPlayerDeath then Events.OnPlayerDeath.Add(onDeath) end
+
+-- A replacement can arrive before the previous character's death event.
+-- Release the old treatment now, or that late event stops the new canvas.
+local function onCreatePlayer(n, player)
+    if not player then return end
+    for old in pairs(G.cur) do
+        if old ~= player and old:getPlayerNum() == n then
+            onDeath(old)
+            return
+        end
+    end
+end
+
+if Events and Events.OnCreatePlayer then
+    Events.OnCreatePlayer.Add(onCreatePlayer)
+    if T.offInGame then T.offInGame(Events.OnCreatePlayer, onCreatePlayer, "health") end
 end
 
 --- Esc: the action stopped, the game with it.
-function G.cancel(player)
+function G.cancel(player, panel)
     local s = G.cur[player]
     if not s then return false end
     if queued(player, s.action) then ISTimedActionQueue.clear(player) end
     s.then_ = nil
-    finish(s, false)
+    finish(s, false, panel)
     return true
 end
 
 --- Every frame of the tab while a step goes: the action's time, the game's input, the end.
 --- mx, my: the mouse on the picture (its pixels), down / pressed: the left button.
-function G.tick(player, mx, my, down, pressed, dt)
+function G.tick(player, mx, my, down, pressed, dt, panel)
     local s = G.cur[player]
     if not s then return end
     local a = s.action
@@ -141,8 +174,9 @@ function G.tick(player, mx, my, down, pressed, dt)
         s.ownTicks = own
         if s.games and not s.mp and s.van and knoxActionMaxTime then
             local ticks = math.max(1, math.floor(s.van * G.TICKS_A_SECOND + 0.5))
-            a.maxTime = ticks
-            pcall(knoxActionMaxTime, a.action, ticks)
+            local ok, set = pcall(knoxActionMaxTime, a.action, ticks)
+            if ok and set then a.maxTime = ticks
+            else pcall(knoxWoundGameVan, G.CANVAS, math.max(0.5, own / G.TICKS_A_SECOND)) end
         elseif s.games then
             -- (in a game with others: the game's own time is the normal one)
             pcall(knoxWoundGameVan, G.CANVAS, math.max(0.5, own / G.TICKS_A_SECOND))
@@ -168,16 +202,22 @@ function G.tick(player, mx, my, down, pressed, dt)
         local over = not s.games or knoxWoundGameGet(G.CANVAS, "done") == 1
             or getTimestampMs() - s.goneMs > 2500
         if over then
-            local rec = W.record(player, s.index, player:getBodyDamage():getBodyParts():get(s.index))
+            -- Author, 2026-12-30. A refresh during removal still sees the
+            -- stitches. Forget them only once the game has removed them.
+            local bp = player:getBodyDamage():getBodyParts():get(s.index)
+            if s.step == "xstitch" and not bp:stitched() then W.forgetStitch(player, s.index) end
+            local rec = W.record(player, s.index, bp)
             local done = rec == nil
-            if rec then
+            if string.sub(s.step, 1, 1) == "x" then
+                done = not Care.undoable(bp, string.sub(s.step, 2))
+            elseif rec then
                 for _, st in ipairs(rec.steps) do
                     if st.id == s.step then done = st.done break end
                 end
             end
             local then_ = s.then_
-            finish(s, done)
-            if done and then_ then then_() end
+            finish(s, done, panel)
+            if done and then_ then then_(panel, player, s.index) end
         end
     end
 end

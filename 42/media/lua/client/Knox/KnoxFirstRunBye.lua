@@ -28,7 +28,13 @@ local LOW = {530, 625}
 local INV0 = 560
 local INV = {{574, 591}, {681, 732}, {817, 872}, {956, 997}, {1085, 1136}, {1220, 1271}, {1349, 1408}, {1496, 1549}, {1624, 1680}}
 local SIL = {560, 100, 1170, 530}
-local BIG = {{K, "k"}, {N, "n"}, {O, "o"}}
+-- Author, 2026-12-30. Keep the two sets of names and landing times
+-- with the letters, rather than assembling them on every logo frame.
+local BIG = {
+    {K, "media/ui/firstrun/logo_k.png", "media/ui/firstrun/logo_k_w.png", 0.8},
+    {N, "media/ui/firstrun/logo_n.png", "media/ui/firstrun/logo_n_w.png", 1.08},
+    {O, "media/ui/firstrun/logo_o.png", "media/ui/firstrun/logo_o_w.png", 1.36},
+}
 
 local WHITE = {r = 1, g = 1, b = 1}
 local function easeOut(k) return 1 - (1 - k) ^ 3 end
@@ -85,8 +91,8 @@ function U:render()
     end
     -- the jolt of a letter landed
     local shake = 0
-    for _, at in ipairs({0.8, 1.08, 1.36}) do
-        local d = t - at
+    for i = 1, #BIG do
+        local d = t - BIG[i][4]
         if d > 0 and d < 0.22 then shake = math.max(shake, (1 - d / 0.22) * 7) end
     end
     local S = 0.92 * s
@@ -97,7 +103,7 @@ function U:render()
     for i, b in ipairs(BIG) do
         local k0 = clamp01((t - 0.4 - (i - 1) * 0.28) / 0.4)
         if k0 > 0 then
-            local tex = P.tex("media/ui/firstrun/logo_" .. b[2] .. self.w .. ".png")
+            local tex = P.tex(b[self.variant])
             self:part(tex, 0, 0, b[1][1], b[1][2], TOP[1], TOP[2], 0, -90 * s * (1 - easeOut(k0)), 1 + 0.35 * (1 - easeBack(k0)),
                 WHITE, math.min(1, k0 * 2) * out)
         end
@@ -174,7 +180,7 @@ function B.start(place)
     o:instantiate()
     o:setWantMouseEvents(true)
     o.t0 = getTimestampMs() / 1000
-    o.w = place == "bar" and "_w" or ""
+    o.variant = place == "bar" and 3 or 2
     o:addToUIManager()
     o:setAlwaysOnTop(true)
     B.instance = o
@@ -192,7 +198,10 @@ end
 
 -- (the pictures read before they are wanted: drawn unread they would show the game's error picture)
 Events.OnGameBoot.Add(function()
-    for _, n in ipairs({"k", "n", "o", "k_w", "n_w", "o_w", "x", "inv", "sil"}) do T.readyTex("media/ui/firstrun/logo_" .. n .. ".png") end
+    for i = 2, 3 do
+        for j = 1, #BIG do T.readyTex(BIG[j][i]) end
+    end
+    for _, n in ipairs({"x", "inv", "sil"}) do T.readyTex("media/ui/firstrun/logo_" .. n .. ".png") end
     for _, n in ipairs({"glow", "veil", "vignette", "shadow", "flake", "streak", "hgrad", "vgrad", "menu_camp", "menu_bar"}) do
         T.readyTex("media/ui/firstrun/" .. n .. ".png")
     end

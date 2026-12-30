@@ -237,7 +237,7 @@ run("stack", function()
     check("stack line", line("Base.Pistol") == "stack 5", line("Base.Pistol"))
     frames(2)
     check("same-only note", find("label", tx("StackSame")) ~= nil)
-    open("Base.Nails")
+    W:openOn("Base.Nails")  -- keep both edits in the same unsaved draft
     W:edit(function(o) o.stackOn = false end)
     check("never", line("Base.Nails") == "stack 1", line("Base.Nails"))
     press("Save")
@@ -352,7 +352,8 @@ run("export and import", function()
     local q = W.psel
     check("added", type(q) == "table" and q.scope == "mod:TacticalGear" and D.count(q) == 2, type(q) == "table" and q.scope)
     check("named from the file", type(q) == "table" and q.name == "TG compact", type(q) == "table" and q.name)
-    -- delete it: asked twice
+    -- Delete the preset, including its undo records, but keep the earlier edits.
+    W.undo = {{p = target(), ft = "Base.Pen"}, {p = q, ft = "Base.Pen"}, {p = q, items = {}}}
     W:build()
     frames(1)
     press("Delete")
@@ -361,6 +362,8 @@ run("export and import", function()
     press("DelSure")
     local _, i = P.find(W.store, q.file)
     check("deleted", i == nil)
+    check("no undo on an absent preset", #W.undo == 1 and W.undo[1].p == target())
+    W.undo = {}
 end)
 
 run("copy, rename", function()
@@ -514,6 +517,118 @@ run("main menu toolbar uses distinct settings and editor buttons", function()
     check("drawn with the mouse on it", okDraw)
     if E.instance then E.instance:close() end
     KnoxSettings.open = setFn
+end)
+
+run("large sorted and duplicate-heavy lists stay within the Lua stack", function()
+    for _, n in ipairs({0, 1, 31, 32, 33, 63, 64, 65, 4001, 8192}) do
+        local names, records = {}, {}
+        for i = 1, n do
+            names[i] = n - i
+            records[i] = {key = (i * 19) % 31, order = i}
+        end
+        KnoxSort(names)
+        KnoxSort(names)
+        KnoxSort(records, function(a, b) return a.key > b.key end)
+        local valid = true
+        for i = 1, n do
+            local a, b = records[i - 1], records[i]
+            if names[i] ~= i - 1 or not b or (a and (a.key < b.key or
+                (n >= 32 and a.key == b.key and a.order >= b.order))) then valid = false end
+        end
+        check("sorted " .. n, valid)
+    end
+end)
+
+run("discard does not modify the live presets, even after save", function()
+    open()
+    local original = target().name
+    target().name = "Discard this"
+    local tmp = W:addPreset("Temporary")
+    W:setTarget(tmp)
+    W:close()
+    open()
+    check("discarded changes", target().name == original and not P.find(W.store, tmp.file))
+    target().name = "Persist"
+    W:save()
+    target().name = "Discard too"
+    open()
+    check("snapshot isolated", target().name == "Persist" and W:unsavedN() == 0)
+    if #W.store.list > 1 then
+        local other = W.store.list[1] == target() and W.store.list[2] or W.store.list[1]
+        W:setTarget(other)
+        check("edit target alone can be saved", W:unsavedN() == 1)
+    end
+    W:close()
+end)
+
+run("a closed editor releases its example items and work records", function()
+    open("Base.Pen")
+    local p = target()
+    local ex, rec = D.thing("Base.Pen"), D.recordIn(p, "Base.Pen")
+    check("examples shared while open", ex and rec and D.thing("Base.Pen") == ex and D.recordIn(p, "Base.Pen") == rec)
+    W:close()
+    check("old example dropped", D.thing("Base.Pen") ~= ex and D.recordIn(p, "Base.Pen") ~= rec)
+    D.forgetAll(true)
+end)
+
+run("server replies and draft lifetime", function()
+    local net, send, get = KnoxNet, sendClientCommand, getSpecificPlayer
+    local reply, version, saves
+    saves = 0
+    KnoxNet = {MODULE = "Knox", mp = function() return true end, isAdmin = function() return true end,
+        putPresets = function(player, index, files, request, base)
+            version, saves = base, saves + 1
+            reply = {index = index, files = files, request = request, version = (base or 0) + 1}
+            return true
+        end}
+    function getSpecificPlayer() return {} end
+    function sendClientCommand(player, module, action, args)
+        reply = {index = {"preset = Test.txt on"}, files = {["Test.txt"] = {"# name = First"}}, request = args.request, version = 12}
+    end
+    open()
+    local old = reply
+    open()
+    E.onServerPresets(old)
+    E.onServerPresets({index = old.index, files = old.files, version = 11})
+    check("reply belongs to previous editor", not W.store)
+    E.onServerPresets(reply)
+    check("server load", target().name == "First" and W:unsavedN() == 0 and W.serverVersion == 12)
+    target().name = "Sent"
+    W:save()
+    check("server save uses base revision", version == 12)
+    target().name = "Newer"
+    E.onServerPresets(reply)
+    check("newer edit kept", not W.waiting and target().name == "Newer" and W:unsavedN() > 0 and W.serverVersion == 13)
+    W:save()
+    old = reply
+    clock = clock + 25000
+    frames(1)
+    check("lost reply enables retry", W.profileError and not W.waiting and W:unsavedN() > 0)
+    W:save()
+    E.onServerPresets(old)
+    check("late reply ignored", W.waiting)
+    E.onServerPresets({request = reply.request, saveFailed = true})
+    check("failed save keeps draft", not W.waiting and W.profileError and W:unsavedN() > 0)
+    W:save()
+    E.onServerPresets(reply)
+    check("save confirmed", not W.waiting and not W.profileError and W:unsavedN() == 0 and version == 13 and W.serverVersion == 14)
+    target().name = "Unsent"
+    W:save()
+    E.onServerPresets({request = reply.request, saveFailed = true, conflict = true})
+    local before = saves
+    W:save()
+    check("no stale overwrite", W.conflict and W.profileError and not W.waiting and saves == before)
+    check("conflict keeps local edits", W:unsavedN() > 0 and target().name == "Unsent" and W.serverVersion == 14)
+    open()
+    clock = clock + 25000
+    frames(1)
+    check("lost read shows failure instead of loading forever", W.profileError and not W.store and not W.request
+        and not find("label", tx("Loading")) and find("label", tx("LoadFailed")))
+    open()
+    E.onServerPresets(reply)
+    check("reopened editor can save", not W.conflict and not W.profileError and W.serverVersion == 12)
+    W:close()
+    KnoxNet, sendClientCommand, getSpecificPlayer = net, send, get
 end)
 
 print(pass .. " pass, " .. fail .. " fail")

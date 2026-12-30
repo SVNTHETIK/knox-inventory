@@ -31,11 +31,14 @@ local function sx(x) return math.floor(OX + x * K + 0.5) end
 local function sy(y) return math.floor(OY + y * K + 0.5) end
 
 --- A filled box, its edges on whole pixels (a line of one picture pixel stays one screen pixel at least).
+-- Author, 2026-12-30. Avoid four Lua calls per rectangle in the pictures.
+local floor = math.floor
 local function box(x, y, w, h, c, a)
     if w <= 0 or h <= 0 then return end
-    local x0, y0 = sx(x), sy(y)
-    local w1, h1 = math.max(1, sx(x + w) - x0), math.max(1, sy(y + h) - y0)
-    UI:drawRect(x0, y0, w1, h1, a or 1, c.r, c.g, c.b)
+    local x0, y0 = floor(OX + x * K + 0.5), floor(OY + y * K + 0.5)
+    local w1 = floor(OX + (x + w) * K + 0.5) - x0
+    local h1 = floor(OY + (y + h) * K + 0.5) - y0
+    UI:drawRect(x0, y0, w1 < 1 and 1 or w1, h1 < 1 and 1 or h1, a or 1, c.r, c.g, c.b)
 end
 local function frame(x, y, w, h, c, t, a)
     box(x, y, w, t, c, a)
@@ -53,7 +56,6 @@ local function hex(s)
     return {r = tonumber(s:sub(2, 3), 16) / 255, g = tonumber(s:sub(4, 5), 16) / 255, b = tonumber(s:sub(6, 7), 16) / 255}
 end
 local SCREEN0 = hex("#0b0c0c")      -- (the bag's picture: the mockup's own backdrop)
-local PLATE = hex("#2b2f2e")
 local WHITE = {r = 1, g = 1, b = 1}
 local OK, BAD = hex("#6ca050"), hex("#be463c")
 local GOOD, WARN = hex("#9fb36a"), hex("#c9a24a")
@@ -129,6 +131,32 @@ local function tex(path)
     return t
 end
 P.tex = tex
+
+-- Author, 2026-12-30. Both windows use the same nine slices.
+-- The middle row uses the inner height even for a wide, short box.
+--- A blurred box for shadows and glows (media/ui/firstrun/shadow.png: the box at 60..196 of 256, blurred - a CSS
+--- blur of 40 px), in nine parts round the box x, y, w, h (screen), `k` screen pixels to one of its own.
+function P.shadow(ui, x, y, w, h, k, c, a)
+    local t = P.tex("media/ui/firstrun/shadow.png")
+    if not t or a <= 0.003 then return end
+    local jo = ui.javaObject
+    local o, cw = 60 * k, 100 * k
+    local mw, mh = w + 2 * o - 2 * cw, h + 2 * o - 2 * cw
+    if mw < 0 or mh < 0 then return end
+    local x0, y0 = x - o, y - o
+    local xs1, xs2, xs3 = x0, x0 + cw, x0 + cw + mw
+    local ys1, ys2, ys3 = y0, y0 + cw, y0 + cw + mh
+    jo:DrawSubTextureRGBA(t, 0, 0, 100, 100, xs1, ys1, cw, cw, c.r, c.g, c.b, a)
+    jo:DrawSubTextureRGBA(t, 100, 0, 56, 100, xs2, ys1, mw, cw, c.r, c.g, c.b, a)
+    jo:DrawSubTextureRGBA(t, 156, 0, 100, 100, xs3, ys1, cw, cw, c.r, c.g, c.b, a)
+    jo:DrawSubTextureRGBA(t, 0, 100, 100, 56, xs1, ys2, cw, mh, c.r, c.g, c.b, a)
+    jo:DrawSubTextureRGBA(t, 100, 100, 56, 56, xs2, ys2, mw, mh, c.r, c.g, c.b, a)
+    jo:DrawSubTextureRGBA(t, 156, 100, 100, 56, xs3, ys2, cw, mh, c.r, c.g, c.b, a)
+    jo:DrawSubTextureRGBA(t, 0, 156, 100, 100, xs1, ys3, cw, cw, c.r, c.g, c.b, a)
+    jo:DrawSubTextureRGBA(t, 100, 156, 56, 100, xs2, ys3, mw, cw, c.r, c.g, c.b, a)
+    jo:DrawSubTextureRGBA(t, 156, 156, 100, 100, xs3, ys3, cw, cw, c.r, c.g, c.b, a)
+end
+
 local ICON = {}
 local function iconTex(name)
     if type(name) ~= "string" then return name end
@@ -199,10 +227,20 @@ local EDGE55 = 0.55
 local function cells(x, y, w, h, framed, framePx)
     local c = T.color
     box(x, y, w * CS, h, c.cell)
-    for i = 0, w do box(x + i * CS, y, 1, h + 1, c.line) end
+    -- Snap the common endpoints only once for all lines of a compartment.
+    local left, top, line = sx(x), sy(y), c.line
+    local height = math.max(1, sy(y + (h + 1)) - top)
+    local width = math.max(1, sx(x + (w * CS + 1)) - left)
+    for i = 0, w do
+        local u = x + i * CS
+        local px = sx(u)
+        UI:drawRect(px, top, math.max(1, sx(u + 1) - px), height, 1, line.r, line.g, line.b)
+    end
     local j = 0
     while j * CS <= h do
-        box(x, y + j * CS, w * CS + 1, 1, c.line)
+        local v = y + j * CS
+        local py = sy(v)
+        UI:drawRect(left, py, width, math.max(1, sy(v + 1) - py), 1, line.r, line.g, line.b)
         j = j + 1
     end
     if framePx then
@@ -746,12 +784,6 @@ local function drawCurrent(x, y, w, h, frac, now)
     frame(x, y, w, h, a, 2, 0.35 + 0.4 * p)
 end
 
-local ROLLS = {}
-local function rollOf(key)
-    local r = ROLLS[key]
-    if not r then r = {} ROLLS[key] = r end
-    return r
-end
 --- A row of the surroundings column: the cell, a 2 px frame, the picture on its framed plate, the name, the count's
 --- plate - sand with the number (looked into), grey and empty (not yet), dark with a frame (half searched).
 local function lootRow(x, y, name, iconPath, active, seen, count, part, mixK, roll, framePx)
@@ -1404,18 +1436,45 @@ function P.headFx(ui, x, y, w, h, z, now, bg)
     local Wc, Hc = w / z, h / z
     local off = (now * 8) % 32
     T.clip(ui, x, y, w, h)
-    local lx = -off
+    -- Author, 2026-12-30. Only x drifts. Reuse the vertical bands but
+    -- keep the same rounding of each 1 / K edge, including the inside
+    -- bottom at fractional scales (e.g. 2340 px high).
+    local lx, t = -off, 1 / K
     while lx < Wc do
-        if lx >= 0 then box(lx, 0, 1 / K, Hc, accent, 0.10 * a0) end
+        if lx >= 0 then
+            local left = sx(lx)
+            ui:drawRect(left, y, math.max(1, sx(lx + t) - left), h, 0.10 * a0, accent.r, accent.g, accent.b)
+        end
         lx = lx + 32
     end
     local ly = 0
-    while ly < Hc do box(0, ly, Wc, 1 / K, accent, 0.10 * a0) ly = ly + 32 end
-    for i, b in ipairs(BLOCKS) do
+    while ly < Hc do
+        local top = sy(ly)
+        ui:drawRect(x, top, w, math.max(1, sy(ly + t) - top), 0.10 * a0, accent.r, accent.g, accent.b)
+        ly = ly + 32
+    end
+    local r, g, blue = accent.r, accent.g, accent.b
+    for i = 1, #BLOCKS do
+        local b = BLOCKS[i]
+        if b.z ~= z or b.y ~= y then
+            b.z, b.y = z, y
+            local by, bh = b[2] * 32 + 1, b[4] * 32 - 1
+            b.top, b.bottom, b.inner = sy(by), sy(by + bh - t), sy(by + t)
+            b.h = math.max(1, sy(by + bh) - b.top)
+            b.th = math.max(1, b.inner - b.top)
+            b.bh = math.max(1, sy(by + bh - t + t) - b.bottom)
+            b.ih = math.max(1, sy(by + t + (bh - 2 * t)) - b.inner)
+        end
         local a = 0.12 + 0.1 * math.sin(now * 1000 / 900 + (i - 1) * 1.7)
-        local bx = b[1] * 32 - off
-        box(bx + 1, b[2] * 32 + 1, b[3] * 32 - 1, b[4] * 32 - 1, accent, a * 0.5 * a0)
-        frame(bx + 1, b[2] * 32 + 1, b[3] * 32 - 1, b[4] * 32 - 1, accent, 1 / K, (a + 0.08) * a0)
+        local edge = (a + 0.08) * a0
+        local bx, bw = b[1] * 32 - off + 1, b[3] * 32 - 1
+        local left, right = sx(bx), sx(bx + bw - t)
+        local width = math.max(1, sx(bx + bw) - left)
+        ui:drawRect(left, b.top, width, b.h, a * 0.5 * a0, r, g, blue)
+        ui:drawRect(left, b.top, width, b.th, edge, r, g, blue)
+        ui:drawRect(left, b.bottom, width, b.bh, edge, r, g, blue)
+        ui:drawRect(left, b.inner, math.max(1, sx(bx + t) - left), b.ih, edge, r, g, blue)
+        ui:drawRect(right, b.inner, math.max(1, sx(bx + bw - t + t) - right), b.ih, edge, r, g, blue)
     end
     -- (its left side fades into the head)
     local g = tex("media/ui/firstrun/hgrad.png")

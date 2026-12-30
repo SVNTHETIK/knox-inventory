@@ -38,6 +38,7 @@ require "ISUI/ISPanel"
 require "Knox/KnoxTheme"
 require "Knox/KnoxMenuMusic"
 require "Knox/KnoxCarRadio"
+require "Knox/KnoxIgnition"
 require "Vehicles/ISUI/ISVehicleDashboard"
 require "Knox/KnoxDashDemo"
 
@@ -220,8 +221,10 @@ local function sized(name, px)
         for i, d in ipairs(SQ) do list[i] = name .. "_" .. d end
         sizedNames[name] = list
     end
-    for i, d in ipairs(SQ) do
-        if d >= px - 0.5 then return d < list.base and list[i] or name end
+    local target = px - 0.5
+    for i = 1, #SQ do
+        local d = SQ[i]
+        if d >= target then return d < list.base and list[i] or name end
     end
     return name
 end
@@ -314,12 +317,17 @@ local function disc(ui, cx, cy, r, c, a) pic(ui, sized("disc", r * 2), cx - r, c
 --- A 2 px ring of radius r: the ring picture made for the nearest size.
 local function ring(ui, cx, cy, r, c, a)
     local d = r * 2
-    local best, bi = 1e9, 1
-    for i = 1, #RING do
-        local e = math.abs(RING[i] - d) / RING[i]
-        if e < best then best, bi = e, i end
+    local name = ui.rings[d]
+    if not name then
+        local best, bi = 1e9, 1
+        for i = 1, #RING do
+            local e = math.abs(RING[i] - d) / RING[i]
+            if e < best then best, bi = e, i end
+        end
+        name = RING_NAME[bi]
+        ui.rings[d] = name
     end
-    pic(ui, RING_NAME[bi], cx - r, cy - r, d, d, c, a)
+    pic(ui, name, cx - r, cy - r, d, d, c, a)
 end
 
 --- A picture w x h, its middle at cx, cy, turned by deg (clockwise).
@@ -442,6 +450,7 @@ end
 
 --- Everything as at rest (the needles down, the lamps dark, the knobs where they are).
 function D:reset()
+    self.pendingHeat = nil
     self.needles = {tach = {x = 0, v = 0}, speed = {x = 0, v = 0}, fuel = {x = 0, v = 0}}
     self.lampC = {}
     for _, id in ipairs(CHECKED) do self.lampC[id] = {r = T.color.dim.r, g = T.color.dim.g, b = T.color.dim.b, l = 0} end
@@ -462,7 +471,23 @@ function D:reset()
     self.disp, self.tapeK, self.tapeVis, self.reel = 0, 0, 0, 0
     self.volAt, self.seekAt, self.noTapeAt = -1e9, -1e9, -1e9
     self.tapeOut, self.cardOpen = false, false
-    self.hot, self.down = nil, nil
+    self.hot, self.down, self.rdown = nil, nil, nil
+end
+
+-- Author, 2026-12-30. These transforms and the ring sizes live for the
+-- layout, including the radio-only picture which can move within its host.
+local function section(rect, s)
+    local function x(v) return (rect[1] + v) * s end
+    local function y(v) return (rect[2] + v) * s end
+    local function box(bx, by, bw, bh) return snap(s, rect[1] + bx, rect[2] + by, bw, bh) end
+    return x, y, box
+end
+
+local function units(self, s)
+    self.scaled = function(v) return v * s end
+    self.rings = {}
+    self.radioX, self.radioY, self.radioBox = section(self.body.radio, s)
+    if self.body.climate then self.heatX, self.heatY, self.heatBox = section(self.body.climate, s) end
 end
 
 --- Sizes from the screen's: a px a unit at 1080p (Knox's cell, 48 px there), 1.33 at
@@ -476,7 +501,10 @@ function D:layout()
     if self.demo and self.previewScale then s = self.previewScale end
     if self.maxW then s = math.min(s, self.maxW / body.W) end
     local digits = digitsReady()
-    if s ~= self.s or self.fontsJava ~= T.javaFonts or self.fontsDigits ~= digits or body ~= self.laidBody then
+    if s ~= self.s or self.fontsJava ~= T.javaFonts or self.fontsDigits ~= digits or body ~= self.laidBody
+            or not self.scaled or self.layoutEpoch ~= T.listEpoch then
+        if self.layoutEpoch ~= T.listEpoch then self.txt, self.layoutEpoch = nil, T.listEpoch end
+        units(self, s)
         self.s, self.fontsJava, self.fontsDigits, self.laidBody = s, T.javaFonts, digits, body
         if not self.txt then self:texts() end
         self.fCap = knoxFont("head", math.max(10, 8.5 * s), UIFont.Small)
@@ -505,9 +533,18 @@ function D:layout()
         self.hood = {shadow = "hood_sedan_shadow" .. sfx, fill = "hood_sedan_fill" .. sfx, dark = "hood_sedan_dark" .. sfx,
             lip = "hood_sedan_lip" .. sfx}
         -- each dial's numbers, as big as its face says
-        self.dialFont = {}
-        for _, d in ipairs(body.dials) do
-            self.dialFont[d] = digitFont("title", math.max(10, d.R * d.spec.numK * s), UIFont.Small)
+        self.dials = {}
+        for i, base in ipairs(body.dials) do
+            local d, sp = {}, base.spec
+            for key, value in pairs(base) do d[key] = value end
+            self.dials[i] = d
+            d.px, d.py, d.pr, d.rb = d.cx * s, d.cy * s, d.R * s, (d.R + d.wall) * s
+            d.font = digitFont("title", math.max(10, d.R * sp.numK * s), UIFont.Small)
+            d.labels = {}
+            for j, l in ipairs(sp.labels) do
+                local x, y = pt(d.px, d.py, d.pr * sp.numR, sp.start - sp.sweep * l[1] / sp.vmax)
+                d.labels[j] = {l[2], math.floor(x + 0.5), math.floor(y + 0.5)}
+            end
         end
         self:buildHits()
     end
@@ -531,8 +568,7 @@ function D:u(v) return v * self.s end
 
 --- Where the mouse finds things: {id, x, y, w, h, round} in the panel's pixels.
 function D:buildHits()
-    local b, s = self.body, self.s
-    local function U(v) return v * s end
+    local b, U = self.body, self.scaled
     local hits = {}
     local function add(id, x, y, w, h, round) table.insert(hits, {id = id, x = U(x), y = U(y), w = U(w), h = U(h), round = round}) end
     local l = b.lights
@@ -585,6 +621,38 @@ end
 
 -- Reading the car ----------------------------------------------------------------
 
+-- Author, 2026-12-30. B42's toggleHeater writes BOTH fields and echoes
+-- the whole part. Send one command, then at most the final knob and switch
+-- positions after its echo. A different change cancels the queued input.
+local function heatDriver(d, v)
+    local p = d.character
+    return d.shownAt and p and p:getVehicle() == v and v:isDriver(p) and not p:isDead()
+        and getVehicleById(v:getId()) == v
+end
+
+local function sendHeat(d, q, on, temp, now)
+    q.fromOn, q.fromTemp, q.sentOn, q.sentTemp, q.at = on, temp, q.on, q.temp, now
+    sendClientCommand(d.character, "vehicle", "toggleHeater", {on=q.on, temp=q.temp})
+end
+
+local function pendingHeat(d, h, on, temp, now, flush)
+    local q = d.pendingHeat
+    if not q then return end
+    if q.car ~= d.vehicle or q.driver ~= d.character or q.part ~= h or now - q.at > 2000
+            or not heatDriver(d, q.car) then
+        d.pendingHeat = nil
+    elseif on == q.sentOn and temp == q.sentTemp then
+        if q.on == on and q.temp == temp then
+            d.pendingHeat = nil
+        elseif flush then
+            sendHeat(d, q, on, temp, now)
+        end
+    elseif on ~= q.fromOn or temp ~= q.fromTemp then
+        d.pendingHeat = nil
+    end
+    return d.pendingHeat
+end
+
 function D:read(now)
     local MM, R = self.MM, self.R
     if self.demo then self.demo:tick(now) end
@@ -632,6 +700,10 @@ function D:read(now)
     local md = heater and heater:getModData()
     st.heatOn = md ~= nil and md.active == true
     st.heatTemp = md and md.temperature or 0
+    if self.pendingHeat then
+        if st.power then pendingHeat(self, heater, st.heatOn, st.heatTemp, now, true)
+        else self.pendingHeat = nil end
+    end
     st.window = st.heatOn and v:windowsOpen() > 0
     -- the dark (the scales' backlight goes with it), now and then
     if self.demo then
@@ -661,42 +733,43 @@ function D:read(now)
     return st
 end
 
+local function lampColor(out, c) out.r, out.g, out.b = c.r, c.g, c.b end
+
 --- A lamp's or LED's colour now (into `out`) and how lit (0..1), whether it pulses.
 function D:lampState(id, st, out)
     local C = T.color
-    local function set(c) out.r, out.g, out.b = c.r, c.g, c.b end
     if id == "engine" then
-        if not self.engineOk and st.keyIn and not st.running and not st.started then set(C.bad) return 1, true end
+        if not self.engineOk and st.keyIn and not st.running and not st.started then lampColor(out, C.bad) return 1, true end
         if st.running then mixTo(out, C.bad, C.good, clamp(st.engineCond / 100, 0, 1)) return 1 end
-        if st.started then set(CRANK) return 1 end
+        if st.started then lampColor(out, CRANK) return 1 end
         return 0
     elseif id == "battery" then
         if st.running or st.keyIn then
             if st.charge > 0 then mixTo(out, C.bad, C.good, clamp(st.charge, 0, 1)) return 1 end
-            set(C.bad) return 1, true
+            lampColor(out, C.bad) return 1, true
         end
         return 0
     elseif id == "lights" then
         if st.lights then
-            if not st.lightsLit then set(C.bad) return 1, true end
-            set(C.good) return 1
+            if not st.lightsLit then lampColor(out, C.bad) return 1, true end
+            lampColor(out, C.good) return 1
         end
         return 0
     elseif id == "cruise" then
-        if st.regulator then set(C.good) return 1 end
+        if st.regulator then lampColor(out, C.good) return 1 end
         return 0
     elseif id == "doors" then
-        if st.doorsAll then set(C.good) return 1 end
-        if st.doorsSome then set(C.warn) return 1 end
+        if st.doorsAll then lampColor(out, C.good) return 1 end
+        if st.doorsSome then lampColor(out, C.warn) return 1 end
         return 0
     elseif id == "trunk" then
-        if st.trunkLocked then set(C.good) return 1 end
+        if st.trunkLocked then lampColor(out, C.good) return 1 end
         return 0
     elseif id == "heater" then
-        if st.heatOn then set(C.good) return 1 end
+        if st.heatOn then lampColor(out, C.good) return 1 end
         return 0
     elseif id == "window" then
-        if st.window and st.power then set(C.warn) return 1 end
+        if st.window and st.power then lampColor(out, C.warn) return 1 end
         return 0
     end
     return 0
@@ -706,6 +779,7 @@ end
 
 --- On a spring toward its target (a little overshoot, then still).
 local function spring(n, target, dt, k, damp)
+    if n.x == target and n.v == 0 then return end
     if not T.animOn("anim.needles") then n.x, n.v = target, 0 return end
     local steps = dt > 0.02 and 3 or 1
     local h = dt / steps
@@ -718,6 +792,7 @@ end
 
 --- A value easing toward target at `rate` per second (exponential).
 local function ease(cur, target, rate, dt)
+    if cur == target then return cur end
     if not T.animOn("anim.needles") then return target end
     local k = 1 - math.exp(-rate * dt)
     return cur + (target - cur) * k
@@ -839,6 +914,25 @@ function D:place(slide, ox, oy)
     self:setY(st + sh - self.H + math.floor(slide + 0.5) + oy)
 end
 
+local function drawFrame(self, now, dt)
+    local st = self:read(now)
+    self:move(st, now, dt)
+    self:draw(st, now, dt)
+end
+
+-- Author, 2026-12-30. An invisible panel receives no final prerender.
+-- Reuse the artwork, but release the driver, car and its parts.
+function D:finishHide()
+    if self.shownAt or self.demo then return end
+    if self.inUI then
+        self:setVisible(false)
+        self:removeFromUIManager()
+    end
+    self.inUI, self.goneAt = false, nil
+    self.vehicle, self.vdash, self.character, self.st = nil, nil, nil, nil
+    self.hot, self.down, self.rdown = nil, nil, nil
+end
+
 function D:prerender()
     local now = getTimestampMs()
     local dt = clamp((now - (self.lastMs or now)) / 1000, 0, 0.1)
@@ -847,6 +941,7 @@ function D:prerender()
         self:demoFrame(now, dt)
         return
     end
+    if KnoxIgnition and KnoxIgnition.pending then KnoxIgnition.expire(self, now) end
     -- coming up, going down
     if self.shownAt then
         local t = clamp(T.anim((now - self.shownAt) / IN_MS), 0, 1)
@@ -855,9 +950,7 @@ function D:prerender()
         local t = clamp(T.anim((now - self.goneAt) / OUT_MS), 0, 1)
         self.k = (self.goneK or 1) * (1 - t * t)
         if t >= 1 then
-            self.goneAt = nil
-            self:removeFromUIManager()
-            self.inUI = false
+            self:finishHide()
             return
         end
     end
@@ -881,11 +974,7 @@ function D:prerender()
     if self.shownAt and R.ensure then R.ensure(self.character, v) end
     -- (a car gone from under the panel, a part another mod took away: the
     -- reason once in console.txt, the panel off rather than an error each frame)
-    local ok, err = pcall(function()
-        local st = self:read(now)
-        self:move(st, now, dt)
-        self:draw(st, now, dt)
-    end)
+    local ok, err = pcall(drawFrame, self, now, dt)
     if not ok then
         print("[Knox] the dashboard stopped: " .. tostring(err))
         D.hideFor(nil)
@@ -945,7 +1034,7 @@ function D:draw(st, now, dt)
     local h = over and self:hitAt(self:getMouseX(), self:getMouseY()) or nil
     self.hot = h and h.id or nil
     self.hotHit = h
-    local U = function(v) return v * s end
+    local U = self.scaled
     -- the case and its sand frame
     T.rect(self, 0, 0, W, H, C.window, 0.97 * a)
     T.tileFrame(self, 0, 0, W, H, C.accent, a)
@@ -1061,7 +1150,7 @@ function D:drawSwitches(st, now, a)
     local C = T.color
     local b, s = self.body, self.s
     local cc = self.cc
-    local function U(v) return v * s end
+    local U = self.scaled
     local l = b.lights
     local cx, cy, r = U(l.cx), U(l.cy), U(l.r)
     local hot = self.hot == "lights"
@@ -1130,17 +1219,35 @@ end
 
 -- -- the cluster -----------------------------------------------------------------------
 
+-- Author, 2026-12-30. At full speed the Lua arc alone boxes nearly
+-- 58 KB of numbers a frame. Keep the original path for older jars.
+function D:speedArc(cx, cy, radius, sp, th, c, alpha)
+    local texture = tex("bar")
+    if not texture or alpha <= 0.003 then return end
+    local sweep = SPEED.sweep * sp
+    if knoxSpeedArc then
+        knoxSpeedArc(self.javaObject, texture, cx, cy, radius, SPEED.start, sweep, th, c.r, c.g, c.b, alpha)
+        return
+    end
+    local n = math.max(1, math.ceil(sweep / 4))
+    local px, py
+    for i = 0, n do
+        local x, y = pt(cx, cy, radius, SPEED.start - sweep * i / n)
+        if px then bar(self, px, py, x, y, th, c, alpha) end
+        px, py = x, y
+    end
+end
+
 function D:drawCluster(st, now, a)
     local C = T.color
     local b, s = self.body, self.s
     local cc = self.cc
     local lit, glow, fl = self.litF, self.glowF, self.fl or 1
-    local function U(v) return v * s end
+    local U = self.scaled
     -- the wells: the wall darker toward the top, the 2 px rim, the face; on it the
     -- backlight, the halo, the red zone, the marks and the numbers
-    for _, d in ipairs(b.dials) do
-        local cx, cy, r, rb = U(d.cx), U(d.cy), U(d.R), U(d.R + d.wall)
-        d.px, d.py, d.pr = cx, cy, r
+    for _, d in ipairs(self.dials) do
+        local cx, cy, r, rb = d.px, d.py, d.pr, d.rb
         disc(self, cx, cy, rb, C.header, a)
         pic(self, "shade_disc", cx - rb, cy - rb, rb * 2, rb * 2, BLACK, a)
         ring(self, cx, cy, rb, (self.hot == d.id or (d.id == "fuel" and self.hot == "fuelDial")) and C.accent or C.tileEdge, a)
@@ -1153,25 +1260,17 @@ function D:drawCluster(st, now, a)
         end
         if d.spec ~= SPEED then pic(self, self.kp[d.spec].red, x, y, size, size, C.bad, a * (0.4 + 0.6 * math.max(lit, glow))) end
         pic(self, self.kp[d.spec].ticks, x, y, size, size, cc.scale, a)
-        local sp, f = d.spec, self.dialFont[d]
-        for _, l in ipairs(sp.labels) do
-            local lx, ly = pt(cx, cy, r * sp.numR, sp.start - sp.sweep * l[1] / sp.vmax)
-            self:labelAt(l[2], math.floor(lx + 0.5), math.floor(ly + 0.5), cc.scale, f, a)
+        for i = 1, #d.labels do
+            local l = d.labels[i]
+            self:labelAt(l[1], l[2], l[3], cc.scale, d.font, a)
         end
     end
-    local sd = b.dials[2]
+    local sd = self.dials[2]
     local scx, scy, sR = sd.px, sd.py, sd.pr
     -- the speedometer's sand arc up to its needle; the cruise control's mark
     local sp = clamp(self.needles.speed.x, 0, 1.04)
     if sp > 0.004 then
-        local th = math.max(2, U(2.2))
-        local n = math.max(1, math.ceil(SPEED.sweep * sp / 4))
-        local px, py
-        for i = 0, n do
-            local x, y = pt(scx, scy, sR * 0.93, SPEED.start - SPEED.sweep * sp * i / n)
-            if px then bar(self, px, py, x, y, th, C.accent, a * (0.5 + 0.45 * lit)) end
-            px, py = x, y
-        end
+        self:speedArc(scx, scy, sR * 0.93, sp, math.max(2, U(2.2)), C.accent, a * (0.5 + 0.45 * lit))
     end
     if st.regulator and st.regSpeed > 0 then
         local f = clamp(st.regSpeed * BaseVehicle.getFakeSpeedModifier() / SPEED_MAX, 0, 1)
@@ -1181,7 +1280,7 @@ function D:drawCluster(st, now, a)
         bar(self, x0, y0, x1, y1, math.max(2, U(3)), C.good, a * fl)
     end
     -- captions, figures, the fuel pump
-    for _, d in ipairs(b.dials) do
+    for _, d in ipairs(self.dials) do
         local cx, cy, r = d.px, d.py, d.pr
         -- (below the 0 and the 7, over the hub: the font's numbers are bigger than the
         -- pictures' were on a small dial - they met at 1280 x 1024)
@@ -1220,7 +1319,7 @@ function D:drawCluster(st, now, a)
         T.tileFrame(self, x, y, w, h, C.tileEdge, a)
     end
     -- the needles and their caps
-    for _, d in ipairs(b.dials) do
+    for _, d in ipairs(self.dials) do
         local n = self.needles[d.id]
         local deg = d.spec.start - d.spec.sweep * clamp(n.x, -0.02, 1.05)
         local fuel = d.spec == FUEL
@@ -1233,7 +1332,7 @@ function D:drawCluster(st, now, a)
         ring(self, d.px, d.py, hr, C.tileEdge, a)
     end
     -- the visor's shade on the faces' upper part
-    for _, d in ipairs(b.dials) do
+    for _, d in ipairs(self.dials) do
         pic(self, "shade_disc", d.px - d.pr, d.py - d.pr, d.pr * 2, d.pr * 2, BLACK, 0.6 * a)
     end
     -- the visor: the sedan's a picture with a brow over each well; the pickup's a band
@@ -1345,7 +1444,7 @@ end
 function D:drawColumn(st, now, dt, a)
     local C = T.color
     local b, s = self.body, self.s
-    local function U(v) return v * s end
+    local U = self.scaled
     if b.shroud then
         local x, y, w, h = snap(s, b.shroud[1], b.shroud[2], b.shroud[3], b.shroud[4])
         T.rect(self, x, y, w, h, C.cell, a)
@@ -1471,13 +1570,8 @@ end
 
 function D:drawRadio(st, now, a)
     local C = T.color
-    local b, s = self.body, self.s
     local cc = self.cc
-    local rx, ry = b.radio[1], b.radio[2]
-    local function X(v) return (rx + v) * s end
-    local function Y(v) return (ry + v) * s end
-    local function U(v) return v * s end
-    local function box(bx, by, bw, bh) return snap(s, rx + bx, ry + by, bw, bh) end
+    local X, Y, U, box = self.radioX, self.radioY, self.scaled, self.radioBox
     local x, y, w, h = box(0, 0, RADIO_W, RADIO_H)
     -- the faceplate
     T.rect(self, x, y, w, h, C.cell, a)
@@ -1630,12 +1724,9 @@ end
 
 function D:drawClimateKnobs(st, now, a)
     local C = T.color
-    local c, s = self.body.climate, self.s
+    local c = self.body.climate
     local cc = self.cc
-    local function X(v) return (c[1] + v) * s end
-    local function Y(v) return (c[2] + v) * s end
-    local function U(v) return v * s end
-    local function box(bx, by, bw, bh) return snap(s, c[1] + bx, c[2] + by, bw, bh) end
+    local X, Y, U, box = self.heatX, self.heatY, self.scaled, self.heatBox
     local px, py, pw, ph = box(0, 0, c[3], c[4])
     self:drawClimatePlate(px, py, pw, ph, a)
     -- the temperature: blue to red round the knob, a dot at each of its 7 places
@@ -1686,9 +1777,7 @@ function D:drawClimateLevers(st, now, a)
     local C = T.color
     local c, s = self.body.climate, self.s
     local cc = self.cc
-    local function X(v) return (c[1] + v) * s end
-    local function Y(v) return (c[2] + v) * s end
-    local function U(v) return v * s end
+    local X, Y, U = self.heatX, self.heatY, self.scaled
     local px, py, pw, ph = snap(s, c[1], c[2], c[3], c[4])
     self:drawClimatePlate(px, py, pw, ph, a)
     local fs = self.fSmall
@@ -1957,7 +2046,9 @@ end
 --- own lookup sees into bags and key rings in bags too (KnoxCarKey, the author 2026-11-13:
 --- the key works where it lies and stays there - not taken out first).
 function D.carriedKey(chr, v)
-    return chr:getInventory():haveThisKeyId(v:getKeyId())
+    local k = chr:getInventory():haveThisKeyId(v:getKeyId())
+    if not k and isClient and isClient() and v.getId and KnoxIgnition then return KnoxIgnition.hint(chr, v) end
+    return k
 end
 
 function D:act(id, right)
@@ -1970,6 +2061,7 @@ function D:act(id, right)
     elseif id == "doors" then self:game("onClickDoors")
     elseif id == "trunk" then self:game("onClickTrunk")
     elseif id == "ign" then
+        if not self.demo and isClient and isClient() and KnoxIgnition and KnoxIgnition.click(self, right) then return end
         -- the key: in the lock a click turns it (START, or back to stop the engine),
         -- a right click takes it out; out, a click puts it in; hot-wired, a click
         -- joins the wires (or pulls them apart)
@@ -1993,9 +2085,16 @@ end
 function D:heaterSet(toggle, step, wrap)
     local v = self.vehicle
     local h = v:getPartById("Heater")
-    if not h or not (v:isEngineRunning() or v:isKeysInIgnition()) then return end
+    local mp = not self.demo and isClient and isClient()
+    if not h or not (v:isEngineRunning() or v:isKeysInIgnition()) or (mp and not heatDriver(self, v)) then
+        self.pendingHeat = nil
+        return
+    end
     local md = h:getModData()
     local on, temp = md.active == true, md.temperature or 0
+    local now = mp and getTimestampMs()
+    local q = mp and pendingHeat(self, h, on, temp, now, false)
+    if q then on, temp = q.on, q.temp end
     if toggle then
         on = not on
         getSoundManager():playUISound("VehicleACButton")
@@ -2011,6 +2110,16 @@ function D:heaterSet(toggle, step, wrap)
         getSoundManager():playUISound("VehicleACSetTemperature")
     end
     if self.demo then self.demo:heater(on, temp) return end
+    if mp then
+        if q then
+            q.on, q.temp = on, temp
+        else
+            q = {car=v, driver=self.character, part=h, on=on, temp=temp}
+            self.pendingHeat = q
+            sendHeat(self, q, md.active == true, md.temperature or 0, now)
+        end
+        return
+    end
     sendClientCommand(self.character, "vehicle", "toggleHeater", {on = on, temp = temp})
 end
 
@@ -2144,7 +2253,10 @@ end
 --- A control's doing; a demo's guarded - an error there is a line in console.txt,
 --- never the game's error window over the news (the author, 2026-10-21).
 function D:run(f, a, b)
-    if not self.demo then return f(self, a, b) end
+    if not self.demo then
+        if self.shownAt then return f(self, a, b) end
+        return
+    end
     local ok, err = pcall(f, self, a, b)
     if not ok then print("[Knox] the news' dashboard: " .. tostring(err)) end
 end
@@ -2364,6 +2476,7 @@ function D.show(vdash, vehicle)
         D.instance = d
     end
     local fresh = d.vehicle ~= vehicle or not d.shownAt
+    if KnoxIgnition and (fresh or d.character ~= vdash.character) then KnoxIgnition.cancel(d) end
     d.vdash, d.vehicle, d.character, d.playerNum = vdash, vehicle, vdash.character, vdash.playerNum
     if fresh then
         d:reset()
@@ -2398,12 +2511,15 @@ function D.hideFor(vdash)
     local d = D.instance
     if not d or not d.shownAt then return end
     if vdash and d.vdash ~= vdash then return end
+    if KnoxIgnition then KnoxIgnition.cancel(d) end
+    d.pendingHeat = nil
     d.shownAt = nil
     d.goneAt, d.goneK = getTimestampMs(), d.k
-    d.vehicleGone = d.vehicle
+    d.down, d.rdown = nil, nil
     d.cardOpen = false
     R.leave()
     if KnoxRadioCard and KnoxRadioCard.hide then KnoxRadioCard.hide() end
+    if not d.inUI or not d:getIsVisible() then d:finishHide() end
 end
 
 -- In place of the game's dashboard ------------------------------------------------------
@@ -2450,8 +2566,9 @@ end
 --- turn (degrees).
 function D:radioOn(ui, x, y, s, now, reel, blink)
     self.javaObject = ui.javaObject
-    if s ~= self.s then
+    if s ~= self.s or not self.scaled then
         self.s = s
+        units(self, s)
         self.fCap = knoxFont("head", math.max(10, 8.5 * s), UIFont.Small)
         self.fSmall = knoxFont("head", math.max(10, 7.4 * s), UIFont.Small)
         self.fBtn = digitFont("title", math.max(10, 8.5 * s), UIFont.Small)

@@ -85,7 +85,7 @@ function D.items()
         end
     end
     local GRP = {Grp_back = 1, Grp_worn = 2, Grp_case = 3, Grp_pockets = 1, Grp_nopockets = 2, Grp_mods = 9}
-    table.sort(all, function(a, b)
+    KnoxSort(all, function(a, b)
         local ga, gb = GRP[a.grp or ""] or 0, GRP[b.grp or ""] or 0
         if ga ~= gb then return ga < gb end
         if a.low ~= b.low then return a.low < b.low end
@@ -114,12 +114,12 @@ function D.texture(e)
     return e.tex or nil
 end
 
--- (a thing of each type, made once and never put in the world - as KnoxMeasure does)
+-- Temporary examples for this editor, never put in the world.
 local things, thingsN = {}, 0
 function D.thing(ft)
     local t = things[ft]
     if t == nil then
-        if thingsN > 300 then things, thingsN = {}, 0 end
+        if thingsN >= 300 then things, thingsN = {}, 0 end
         t = (instanceItem and safe(instanceItem, ft)) or false
         things[ft] = t
         thingsN = thingsN + 1
@@ -434,7 +434,8 @@ local function baseFor(p)
     return F.baseOverrides
 end
 
-local recs = setmetatable({}, {__mode = "k"})   -- preset -> ft -> record
+-- Kahlua keeps weak keys alive. Forget a draft on delete and close (audit 2026-12-30).
+local recs = {}                                 -- preset -> ft -> record
 local defs = {}                                 -- "b" / "d" -> ft -> record
 
 function D.forget(p, ft)
@@ -443,9 +444,9 @@ function D.forget(p, ft)
     end
 end
 
-function D.forgetAll()
-    recs = setmetatable({}, {__mode = "k"})
-    defs = {}
+function D.forgetAll(closing)
+    recs, defs = {}, {}
+    if closing then things, thingsN = {}, 0 end
 end
 
 --- An item as Knox has it (for the preset p: the mod's defaults are Knox's, unless p is them).

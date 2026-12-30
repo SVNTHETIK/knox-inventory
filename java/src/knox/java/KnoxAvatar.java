@@ -19,6 +19,7 @@ import zombie.core.skinnedmodel.animation.AnimationPlayer;
 import zombie.core.skinnedmodel.model.Model;
 import zombie.core.skinnedmodel.model.ModelInstance;
 import zombie.core.skinnedmodel.population.ClothingItem;
+import zombie.core.skinnedmodel.population.OutfitManager;
 import zombie.core.skinnedmodel.population.PopTemplateManager;
 import zombie.core.skinnedmodel.visual.BaseVisual;
 import zombie.core.skinnedmodel.visual.ItemVisual;
@@ -65,6 +66,14 @@ public class KnoxAvatar {
         } catch (ReflectiveOperationException | RuntimeException e) {
             return null;
         }
+    }
+
+    /** B42 registers each UI3DModel on construction. Removing its panel from UIManager
+     * does not unregister it, and the listener keeps the whole screen alive (author, 30 Dec 2026). */
+    @LuaMethod(name = "knoxAvatarRelease", global = true)
+    public static void knoxAvatarRelease(UI3DModel ui) {
+        OutfitManager manager = OutfitManager.instance;
+        if (manager != null && ui != null) manager.removeClothingItemListener(ui);
     }
 
     /** Fade the equipment model with the inventory behind Settings (2026-12-11). */

@@ -53,7 +53,7 @@ final class WindLitter {
         final Matrix3f basis=new Matrix3f();
         final float[] flex=new float[11],vFlex=new float[11];
         float x,y,z,vx,vy,vz,pitch,yaw,roll,spin,omega,inflation,pressure,turn;
-        float age,still,seed,loose,wait,uplift,hung,catchX,catchY,catchZ,tuck,flutter;
+        float age,still,seed,loose,wait,hung,catchZ,tuck,flutter;
         int contacts,surge=-1;
         boolean present,grounded,asleep,hooked,modified,onSnow;
         Body(int i){
@@ -66,7 +66,7 @@ final class WindLitter {
                 case TICKET -> .134f;case CAN -> .077f;default -> .105f;};
         }
         void reset(){
-            age=still=loose=wait=uplift=hung=tuck=flutter=0;
+            age=still=loose=wait=hung=tuck=flutter=0;
             route=duration=restFloor=crease=0;incoming=doorway=false;
             x=y=z=vx=vy=vz=spin=omega=pitch=yaw=roll=inflation=pressure=turn=0;
             contacts=0;surge=-1;
@@ -426,7 +426,7 @@ final class WindLitter {
             if(!was&&q.hung==0&&air>.47f&&q.kind!=BAG&&q.kind!=FOIL&&
                 (floor>.002f||open<.245f)&&rand()<.61f){
                 q.hung=.001f;q.hooked=true;q.tuck=1.42f+rand()*4.32f;
-                q.catchX=groundAngle(q.pitch,1);q.catchZ=groundAngle(q.roll,1);
+                q.catchZ=groundAngle(q.roll,1);
                 q.vx=q.vy=q.vz=0;q.omega=q.spin=0;snagged++;
                 return;
             }

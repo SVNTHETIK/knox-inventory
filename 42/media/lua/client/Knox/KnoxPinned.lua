@@ -190,7 +190,6 @@ local function project(x, y, z)
     local x1 = x * cosY + z * sinY
     local z1 = -x * sinY + z * cosY
     local y2 = y * cosX - z1 * sinX
-    local z2 = y * sinX + z1 * cosX
     return ccx + x1, ccy + y2
 end
 

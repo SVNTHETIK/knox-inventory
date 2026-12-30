@@ -302,4 +302,34 @@ do
     KnoxMagKnown = nil
 end
 
+do
+    local oldType, oldTexture = instanceof, T.itemTexture
+    local gun, d, widths, draws = {}, {}, 0, 0
+    local ui = {isMouseOver = function() return false end, drawRect = function() end,
+        drawRectBorder = function() end, drawTextureScaled = function(self, tex, x, y, w, h)
+            draws = draws + 1
+            if w < 1 or h < 1 or w > h then error("part size") end
+        end}
+    local part = {getWidth = function() widths = widths + 1 return 12 end, getHeight = function() return 30 end,
+        getWidthOrig = function() return 32 end, getHeightOrig = function() return 32 end}
+    local pic = part
+    function gun:getAllWeaponParts()
+        return {size = function() return 1 end, get = function() return part end}
+    end
+    instanceof = function(it, k) return it == gun and k == "HandWeapon" end
+    T.itemTexture = function() return pic end
+    local function parts() KnoxGridView.slotParts(ui, d, gun, 0, 0, 180, 90, 1) end
+    parts()
+    parts()
+    check("part dimensions reused", draws == 2 and widths == 1)
+    for i = 1, 512 do pic = setmetatable({}, {__index = part}) parts() end
+    pic = part
+    parts()
+    check("custom parts do not keep an unbounded texture map", widths == 514)
+    KnoxGridView.releasePartIcons()
+    parts()
+    check("part remeasured after closing", widths == 515 and draws == 516)
+    instanceof, T.itemTexture = oldType, oldTexture
+end
+
 print("grid: " .. pass .. " pass, " .. fail .. " fail")

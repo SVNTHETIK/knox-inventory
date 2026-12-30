@@ -51,7 +51,7 @@ local function allBags()
             table.insert(bags, {script = s, name = s:getDisplayName(), fullType = s:getFullName()})
         end
     end
-    table.sort(bags, function(a, b) return a.name < b.name end)
+    KnoxSort(bags, function(a, b) return a.name < b.name end)
     for _, b in ipairs(bags) do table.insert(cache, b) end
     return cache
 end
@@ -125,7 +125,8 @@ end
 function KnoxDevPanel:measureRect()
     local tr = self:testRect()
     local p = KnoxMeasure.progress()
-    local text = p and ("Measure " .. p .. "%") or (KnoxMeasure.last and "Measure: done" or "Measure")
+    local text = p and ("Measure " .. p .. "%") or (KnoxMeasure.failed and "Measure: fail")
+        or (KnoxMeasure.last and "Measure: done" or "Measure")
     local w = T.buttonW("Measure 100%")
     return {tr[1] - 8 - w, tr[2], w, tr[4]}, text
 end
@@ -264,6 +265,7 @@ function KnoxDevPanel:onRightMouseUp(x, y)
 end
 
 function KnoxDevPanel:close()
+    if self.search then self.search:unfocus() end
     self:setVisible(false)
     self.host:removeChild(self)
     if KnoxDevPanel.instance == self then KnoxDevPanel.instance = nil end

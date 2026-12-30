@@ -13,6 +13,7 @@ require "Knox/KnoxTooltip"
 require "Knox/KnoxSelect"
 require "Knox/KnoxActions"
 require "Knox/KnoxControls"
+require "Knox/KnoxWeaponParts"
 
 KnoxGridView = ISUIElement:derive("KnoxGridView")
 
@@ -39,6 +40,8 @@ function KnoxGridView:new(x, y, container, playerNum, preview)
     o.press = nil
     o.lastClickMs = 0
     o.lastClickEntity = nil
+    if not preview and playerNum == 0 and KnoxNet and KnoxNet.floorLayout and KnoxNet.mp() then
+        KnoxNet.floorLayout(container, true) end
     o:rebuild()
     return o
 end
@@ -66,17 +69,7 @@ local function pruneSettle(now)
     end
 end
 
-function KnoxGridView:rebuild()
-    local before = self.layout
-    self.layout = KnoxGrid.build(self.container, self:player(), false, true)
-    self.dirty = false
-    -- (the grid of a bag is up: the grid around the bag takes its cells from this build -
-    -- KnoxGrid.bagFootprint, 2026-10-29)
-    if not self.previewOnly then KnoxGrid.liveGrids[self.container] = self end
-    -- (the detailed counter: what a rebuild costs past the build - the grids' long
-    -- rebuilds, a floor of 300 things up to 6.8 ms, the author's bench 2026-10-29)
-    local Pf = KnoxPerf
-    local pt = Pf and Pf.detail and Pf.now()
+local function rebuildPlaces(self, before, now)
     -- a tile that has come to a new place (dropped, arrived, re-packed) settles
     -- into it for a moment instead of just being there: see drawTile
     -- (a place as a number, not a string - a floor of 300 things looked over four times
@@ -86,8 +79,6 @@ function KnoxGridView:rebuild()
     self.knoxSorted = nil
     local canSettle = not sorted or not T.animOn or T.animOn("anim.sort")
     local places = {}
-    local now = getTimestampMs()
-    pruneSettle(now)
     for _, e in ipairs(self.layout.placed) do
         if not e.ghost and not e.reserved then
             local key = (e.y * 4096 + e.x) * 2 + (e.r == 1 and 1 or 0)
@@ -127,6 +118,101 @@ function KnoxGridView:rebuild()
         end
     end
     self.shown = shown
+end
+
+-- Idle look-overs of a large bag or shelf (author, 2026-12-30). Even a
+-- same-size replacement must rebuild. The appearance is checked separately
+-- below. Always refresh the answers about search and saved layouts.
+local function checkStacks(L, record)
+    local items = L.gridCheck
+    if not items then return true end
+    if record then
+        if #items == 0 then L.gridCheck = nil return true end
+        L.gridKeys = {}
+    end
+    -- Same item, changed food, ammo, print or fluid state. Ask the
+    -- original Lua rules about these items only. Their limits and sizes
+    -- are fixed per type while the editor's rule set is unchanged.
+    for i, it in ipairs(items) do
+        local ft = it:getFullType()
+        local key = KnoxGrid.isStackable(it, ft) and KnoxGrid.stackKey(it, ft) or false
+        if record then L.gridKeys[i] = key
+        elseif L.gridKeys[i] ~= key then return false end
+    end
+    return true
+end
+
+local function sameGrid(self, L, player)
+    if not L or not L.gridSnapshot or not knoxGridSnapshot or self.knoxSorted or self.dirty
+            or L.container ~= self.container or L.rulesEpoch ~= KnoxFootprint.rulesEpoch
+            or KnoxDrag.isActive() or #KnoxGrid.pendingList() > 0 or self.epoch ~= KnoxGrid.pendingEpoch
+            or not KnoxGrid.standardRules() then return false end
+    local c = self.container
+    if L.key ~= KnoxGrid.containerKey(c, player) or (L.free == true) ~= (KnoxGrid.free() == true)
+            or L.shape ~= KnoxGrid.shapeOf(c, player) then return false end
+    local cols, rows, limit = KnoxGrid.getSize(c, player)
+    if cols ~= L.cols or rows ~= (L.minRows or L.baseRows) or limit ~= L.limit then return false end
+    if KnoxGrid.heldIn and KnoxGrid.heldIn(L, player) then return false end
+    for _, e in ipairs(L.placed) do
+        if e.reserved or e.ghost or e.joinN then return false end
+    end
+    return knoxGridSnapshot(L, c, player, KnoxFootprintData, false) and checkStacks(L, false)
+end
+
+local function rememberGrid(self, L, player)
+    if not knoxGridSnapshot or not player or self.previewOnly or L.itemCount < 64 or L.key == "p"
+            or type(self.container) == "table" or type(player) == "table" or not KnoxFootprintData
+            or L.transient or L.away or L.moved or L.bagWait or #L.overflow > 0
+            or KnoxGrid.fixedSize[self.container] or KnoxGrid.freeSize[self.container]
+            or not KnoxGrid.standardRules() then return end
+    for _, e in ipairs(L.placed) do
+        if e.reserved or e.ghost or e.joinN then return end
+    end
+    L.gridCheck = {}
+    if knoxGridSnapshot(L, self.container, player, KnoxFootprintData, true) then checkStacks(L, true)
+    else L.gridCheck = nil end
+end
+
+-- Even an unchanged bag used to recreate the icons of 161 visible stones
+-- on each look-over. Keep only a fully replayable list of plain singletons.
+-- Food below the window still ages. It gets fresh draw data on first sight.
+local function staticIcons(L, record)
+    if not knoxGridIcons or not L.gridSnapshot or #L.placed ~= L.itemCount then return false end
+    if KnoxSearch and (KnoxSearch.container or KnoxSearch.needs(L.container)) then return false end
+    local net = KnoxNet and KnoxNet.mp()
+    if net and not KnoxNet.ready then return false end
+    return knoxGridIcons(L, net and KnoxNet.me.locks or nil, record)
+end
+
+function KnoxGridView:rebuild(lookOnly)
+    local before, player = self.layout, self:player()
+    local Pf = KnoxPerf
+    local pt = Pf and Pf.detail and Pf.now()
+    local same = lookOnly and sameGrid(self, before, player)
+    if pt and lookOnly and before and before.gridSnapshot then
+        pt = Pf.part(same and "part: grid contents unchanged" or "part: grid contents changed", pt, before.itemCount)
+    end
+    if same then
+        before.frame = KnoxGrid.frame
+        local run = self.tileRun
+        if not (run and run.ok and run.mode == "play" and run.layout == before
+                and run.staticEpoch == T.listEpoch and run.staticIcons and staticIcons(before, false)) then
+            if run then run.ok, run.staticIcons = false, false end
+            for _, e in ipairs(before.placed) do e.draw, e.kinds = nil, nil end
+        end
+    else
+        self.layout = KnoxGrid.build(self.container, player, false, true)
+        if pt then pt = Pf.now() end
+        rememberGrid(self, self.layout, player)
+        if pt then pt = Pf.part("part: grid remember contents", pt) end
+    end
+    self.dirty = false
+    -- (the grid of a bag is up: the grid around the bag takes its cells from this build -
+    -- KnoxGrid.bagFootprint, 2026-10-29)
+    if not self.previewOnly then KnoxGrid.liveGrids[self.container] = self end
+    local now = getTimestampMs()
+    pruneSettle(now)
+    if not same then rebuildPlaces(self, before, now) end
     if pt then pt = Pf.part("part: grid rebuild 1 settling, leaving", pt, #self.layout.placed) end
     local aged = 0
     -- Things lying in a cupboard, a fridge or an oven don't age, thaw or cook
@@ -173,6 +259,10 @@ function KnoxGridView:rebuild()
                         end
                     end
                 end
+            end
+        elseif KnoxSearch.needs and KnoxSearch.needs(c) then
+            for _, e in ipairs(self.layout.placed) do
+                if not e.ghost and not e.reserved and #e.items > 1 then e.searchTail = 2 end
             end
         end
     end
@@ -451,7 +541,7 @@ function KnoxGridView:entityUnderMouse()
     local cx, cy = self:cellUnderMouse()
     local e = self.layout:cellAt(cx, cy)
     if e and (e.ghost or e.reserved) then return nil end   -- a move in progress can't be grabbed
-    if e and KnoxSearch and KnoxSearch.isHidden(e.item) then return nil end   -- not found yet
+    if e and KnoxSearch and KnoxSearch.isHidden(e.item, e) then return nil end   -- not found yet
     return e, cx, cy
 end
 
@@ -582,10 +672,9 @@ function KnoxGridView:prerender()
             Pf.addPart(changed and "part: grid rebuild, a change" or "part: grid rebuild, look-over", 0,
                 self.layout and self.layout.itemCount or 0)
         end
-        self:rebuild()
+        self:rebuild(not changed)
         local done = getTimestampMs()
         self.buildCost = done - now
-        self.profB = (self.profB or 0) + self.buildCost
         self.builtMs = done
         self.epoch = KnoxGrid.pendingEpoch
     end
@@ -819,7 +908,7 @@ function KnoxGridView:tileInfo(e)
     d.done = isDone(item, self:player())
     -- the game's Favorite mark (its context menu): a star in the corner, as the
     -- game's own inventory shows it (it showed nothing: Sharp, 2026-10-15)
-    if KnoxCrossed and KnoxCrossed.mode then KnoxCrossed.tile(d, item) end
+    if KnoxCrossed and KnoxCrossed.mode then KnoxCrossed.tile(d, item, e, self.layout) end
     d.fav = item:isFavorite() == true
     d.locked = not e.ghost and KnoxActions.isLocked(e)
     if instanceof(item, "Food") then
@@ -887,7 +976,10 @@ function KnoxGridView:drawStackHints(top, bottom)
             local _, h = KnoxGrid.dims(e, e.r)
             local x, y, pw, ph = self:tileRect(e)
             if e.y + h > top and x then
-                local room = KnoxActions.isLocked(e) and 0 or KnoxGrid.mergeRoom(probe, e)
+                -- Same mark as the tile. Do not rescan its stack every frame.
+                local locked = e.draw and e.draw.locked
+                if locked == nil then locked = KnoxActions.isLocked(e) end
+                local room = locked and 0 or KnoxGrid.mergeRoom(probe, e)
                 local c = room > 0 and T.color.ok or T.color.bad
                 self:drawRect(x, y, pw, ph, 0.18, c.r, c.g, c.b)
                 T.tileFrame(self, x, y, pw, ph, c, 1, 3)
@@ -956,7 +1048,12 @@ end
 -- that part's tooltip, a click takes it off.
 KnoxGridView.partsEpoch = KnoxGridView.partsEpoch or 0
 local PARTS_RECHECK_MS = 1000   -- (a part put on or off by another mod, or the server)
-local partInk = setmetatable({}, {__mode = "k"})   -- texture -> {w, h, size}: its trimmed picture
+-- B42 keeps even "weak" keys. Drop the dimensions with the screen, and bound a long
+-- look at custom weapons while keeping one measurement per texture (audit 2026-12-30).
+local partInk, inkCount = {}, 0
+function KnoxGridView.releasePartIcons()
+    if inkCount > 0 then partInk, inkCount = {}, 0 end
+end
 
 --- The parts on the tile's gun (a Lua list, kept in its draw info), or nil.
 local function gunParts(d, item)
@@ -1022,8 +1119,10 @@ local function drawParts(ui, d, x, y, pw, ph, a)
             -- laser's is only in its lower half - the critic 2026-11-14)
             local ink = partInk[tex]
             if not ink then
+                if inkCount >= 512 then KnoxGridView.releasePartIcons() end
                 ink = {w = tex:getWidth(), h = tex:getHeight(), size = math.max(tex:getWidthOrig(), tex:getHeightOrig(), 1)}
                 partInk[tex] = ink
+                inkCount = inkCount + 1
             end
             local s = (m - 2) / ink.size
             local iw, ih = math.max(1, math.floor(ink.w * s + 0.5)), math.max(1, math.floor(ink.h * s + 0.5))
@@ -1065,7 +1164,7 @@ function KnoxGridView:partUnderMouse()
     return part, e.item
 end
 
---- Take the part off its gun, as the game's menu does (a screwdriver into the hand if there is one).
+--- Take the part directly off its gun.
 function KnoxGridView:removePart(part, weapon)
     KnoxGridView.takePartOff(self:player(), part, weapon)
 end
@@ -1095,38 +1194,25 @@ end
 -- as there.
 local function viewsDirty()
     partsChanged()
+    -- Detaching is instant, so no timed action wakes the return to a
+    -- carried bag if the inventory closes before the next grid rebuild.
+    if KnoxHome and KnoxHome.poke then KnoxHome.poke() end
     for _, v in ipairs(KnoxActions and KnoxActions.allViews() or {}) do v:markDirty() end
     ISInventoryPage.renderDirty = true
 end
+KnoxGridView.weaponPartsChanged = viewsDirty
 
 --- Take the part off its gun, now.
 function KnoxGridView.takePartOff(player, part, weapon)
-    if not player or not part or not weapon then return end
-    local ok, can = pcall(function() return part:canDetach(player, weapon) end)
-    if not (ok and can) then return end
-    weapon:detachWeaponPart(player, part)
-    if syncHandWeaponFields then syncHandWeaponFields(player, weapon) end
-    local inv = player:getInventory()
-    inv:AddItem(part)
-    if sendAddItemToContainer then sendAddItemToContainer(inv, part) end
-    viewsDirty()
+    if not KnoxWeaponParts.request(player, weapon, part, true) then return false end
+    if not isClient() then viewsDirty() end
+    return true
 end
 
 --- Put the part on the gun, now (from wherever on the character it lies).
 function KnoxGridView.putPartOn(player, weapon, part)
-    if not player or not part or not weapon then return false end
-    local ok, can = pcall(function() return part:canAttach(player, weapon) end)
-    if not (ok and can) or weapon:getWeaponPart(part:getPartType()) then return false end
-    if player:getPrimaryHandItem() == part then player:setPrimaryHandItem(nil) end
-    if player:getSecondaryHandItem() == part then player:setSecondaryHandItem(nil) end
-    local from = part:getContainer()
-    weapon:attachWeaponPart(player, part)
-    if syncHandWeaponFields then syncHandWeaponFields(player, weapon) end
-    if from then
-        from:Remove(part)
-        if sendRemoveItemFromContainer then sendRemoveItemFromContainer(from, part) end
-    end
-    viewsDirty()
+    if not KnoxWeaponParts.request(player, weapon, part, false) then return false end
+    if not isClient() then viewsDirty() end
     return true
 end
 
@@ -1138,7 +1224,7 @@ function KnoxGridView:isQuiet(e)
     if self.hovered == e or lifts[item] then return false end
     if KnoxGridView.settle[item] or KnoxGridView.flash[item] or KnoxGridView.fresh[item] then return false end
     if KnoxGridView.query() or fxOf[item] then return false end
-    if KnoxSearch and KnoxSearch.on() and KnoxSearch.stateOf(item) then return false end
+    if KnoxSearch and KnoxSearch.on() and KnoxSearch.stateOf(item, e) then return false end
     if KnoxDrag.entity and KnoxGridView.isDragged(e) then return false end
     if KnoxSelect.isSelected(e) then return false end
     if KnoxContextMenu and KnoxContextMenu.isTarget(item) then return false end
@@ -1165,7 +1251,7 @@ function KnoxGridView:drawTile(e, alpha)
     -- a container being searched: what is not found yet is not shown, what is
     -- being found is a plate filling up (see KnoxSearch)
     if KnoxSearch and not e.ghost then
-        local st, frac = KnoxSearch.stateOf(item)
+        local st, frac = KnoxSearch.stateOf(item, e)
         if st == "current" then KnoxSearch.drawCurrent(self, x, y, pw, ph, frac, 1, 3) end
         if st then return end
     end
@@ -1550,12 +1636,8 @@ local function drawEntry(self, e, quietOk)
 end
 
 function KnoxGridView:render()
-    local p0 = getTimestampMs()
     self:renderGrid()
     if self.knoxNoRoom then self:drawNoRoomMask() end
-    -- (what drawing the grid costs a frame, summed for the test bench: KnoxTestBench)
-    self.profR = (self.profR or 0) + getTimestampMs() - p0
-    self.profN = (self.profN or 0) + 1
 end
 
 --- No limit (KnoxGrid.free): the zone under the things, down to row `rows` - "put a thing here
@@ -1709,7 +1791,7 @@ function KnoxGridView:renderGrid(foldBottom, foldTop)
     end
     self.quiet = self.quiet or {}
     local quiet, nq = self.quiet, 0
-    local raised = nil
+    local raised, nr = self.raised, 0
     -- (the eye by the Sort button hides them: they fade as it closes)
     local gk = (self.silhouettes and #self.silhouettes > 0) and KnoxOrder.ghostK() or 0
     if gk > 0.01 then
@@ -1786,8 +1868,9 @@ function KnoxGridView:renderGrid(foldBottom, foldTop)
                 self:drawTile(e, 1)
                 run.ok = false
             elseif what == "raised" then
-                raised = raised or {}
-                table.insert(raised, e)
+                if not raised then raised = {} self.raised = raised end
+                nr = nr + 1
+                raised[nr] = e
             end
         end
         nq = run.nq
@@ -1806,8 +1889,9 @@ function KnoxGridView:renderGrid(foldBottom, foldTop)
                         quiet[nq] = e
                     else
                         if what == "raised" then
-                            raised = raised or {}
-                            table.insert(raised, e)
+                            if not raised then raised = {} self.raised = raised end
+                            nr = nr + 1
+                            raised[nr] = e
                         end
                         if remember then
                             nl = nl + 1
@@ -1848,24 +1932,33 @@ function KnoxGridView:renderGrid(foldBottom, foldTop)
     if mode == "write" and not g then
         run.nq = nq
         if nq == 0 then run.mode = "play" end
+        run.staticIcons = L.gridSnapshot and nq > 0 and run.nl == 0 and run.mode == "play" and staticIcons(L, true)
+        run.staticEpoch = T.listEpoch
     end
     for i = nq + 1, #quiet do quiet[i] = nil end
-    for _, e in ipairs(raised or {}) do self:drawTile(e, KnoxGridView.isDragged(e) and 0.3 or 1) end
+    for i = 1, nr do
+        local e = raised[i]
+        raised[i] = nil
+        self:drawTile(e, KnoxGridView.isDragged(e) and 0.3 or 1)
+    end
     self:drawStackHints(top, bottom)
 
     -- tiles fading out where a thing has just gone from
     if self.leaving and #self.leaving > 0 then
         local nowMs = getTimestampMs()
-        local keep = {}
-        for _, old in ipairs(self.leaving) do
+        local leaving, keep = self.leaving, 0
+        local n = #leaving
+        for i = 1, n do
+            local old = leaving[i]
             local t = T.anim((nowMs - old.ms) / 170, "anim.settle")
             -- (not over a tile that has taken its cells meanwhile)
             if t < 1 and not L:cellAt(old.x, old.y) then
                 self:drawTile(old, old.from * (1 - t) * (1 - t))
-                table.insert(keep, old)
+                keep = keep + 1
+                leaving[keep] = old
             end
         end
-        self.leaving = keep
+        for i = keep + 1, n do leaving[i] = nil end
     end
 
     -- where the dragged tile would land: a same-type stack under the cursor
@@ -2334,48 +2427,11 @@ function KnoxGridView:offerKinds()
     end, self.playerNum)
 end
 
---- Does the item run on a battery? {has, power} (a radio's or a walkie-talkie's
---- device, a flashlight's charge), or nil.
+require "Knox/KnoxBattery"
+
+--- A radio, walkie-talkie or battery-operated light.
 function KnoxGridView.batteryOf(item)
-    local ok, b = pcall(function()
-        if instanceof(item, "Radio") then
-            local dd = item:getDeviceData()
-            if dd and dd:getIsBatteryPowered() then return {has = dd:getHasBattery(), power = dd:getPower()} end
-            return nil
-        end
-        if item:IsDrainable() and item:isTorchCone() then
-            local u = item:getCurrentUsesFloat() or 0
-            return {has = u > 0, power = u}
-        end
-        return nil
-    end)
-    return ok and b or nil
-end
-
-local function toMain(player, it)
-    local inv = player:getInventory()
-    if it:getContainer() ~= inv then
-        ISTimedActionQueue.add(ISInventoryTransferUtil.newInventoryTransferAction(player, it, it:getContainer(), inv))
-    end
-end
-
-local function queuedRadioAct(player, item, remove, battery)
-    toMain(player, item)
-    if battery then toMain(player, battery) end
-    local act = ISDeviceBatteryAction:new(player, remove, battery,
-        ISDeviceBatteryAction:getDeviceDataParameter(player, item, "InventoryItem"))
-    -- (the game finds the set by its ID in the main inventory only, when the
-    -- action is made - a set in a bag is moved there first, by the action
-    -- queued before: so it is looked for again when this one starts; the
-    -- author, 2026-10-22: "attempted index: getIsBatteryPowered of non-table")
-    local valid = act.isValid
-    act.isValid = function(self)
-        if not self.deviceData then
-            self.deviceData = ISDeviceBatteryAction:getDeviceDataFromParameter(self.character, self.parameter)
-        end
-        return self.deviceData ~= nil and valid(self)
-    end
-    ISTimedActionQueue.add(act)
+    return KnoxBattery.state(item) or nil
 end
 
 local function batteryFits(container, player, outgoing, replacement)
@@ -2383,45 +2439,54 @@ local function batteryFits(container, player, outgoing, replacement)
         and ((replacement and replacement:getContainer() == container) or container:hasRoomFor(player, outgoing))
 end
 
-local function batteryStackIn(container, player, tile, replacement)
+local function batteryStackIn(container, player, tile, replacement, fallback)
+    if container ~= fallback and not container:getFirstType("Base.Battery") then return nil end
     if not batteryFits(container, player, tile.item, replacement) then return nil end
     local layout = KnoxGrid.build(container, player, true)
     local stack = KnoxDrag.joinTarget(layout, tile)
-    if stack then return stack, layout.key end
+    if stack then return stack, layout end
     -- A swap frees one place even in a full stack (the author, 2026-12-25).
     if replacement and replacement:getContainer() == container then
         for _, e in ipairs(layout.placed) do
-            if not e.ghost and not e.reserved and not e.overflow and not KnoxActions.isLocked(e)
-                    and e.item:getFullType() == tile.item:getFullType() and (e.joinN or 0) == 0 then
+            if not e.ghost and not e.held and not e.reserved and not e.overflow and not KnoxActions.isLocked(e)
+                    and e.item:getFullType() == tile.item:getFullType() and (e.joinN or 0) == 0
+                    and not KnoxGrid.pending[e.item] and not (KnoxSearch and KnoxSearch.unseen(e.item))
+                    and KnoxGrid.stateOf(e.item) == KnoxGrid.stateOf(tile.item) then
                 for _, member in ipairs(e.items) do
-                    if member == replacement then return e, layout.key end
+                    if member == replacement then return e, layout end
                 end
             end
         end
     end
-    return nil
+    return nil, layout
 end
 
 -- Quick items prefer a battery stack in the pockets, then in a carried bag.
 local function batteryDestination(player, tile, fallback, replacement)
     local inv = player:getInventory()
-    local stack, key = batteryStackIn(inv, player, tile, replacement)
-    if stack then return inv, stack, key end
+    local stack, layout = batteryStackIn(inv, player, tile, replacement, fallback)
+    if stack then return inv, stack, layout.key end
+    local saved = inv == fallback and layout
     local items = inv:getItems()
     for i = 0, items:size() - 1 do
         local bag = items:get(i)
-        if instanceof(bag, "InventoryContainer") and KnoxGrid.isEquippedNow(bag, player) then
+        if instanceof(bag, "InventoryContainer") and KnoxGrid.isEquippedNow(bag, player)
+                and KnoxBattery.usable(inv, bag) then
             local c = bag:getInventory()
             if c then
-                stack, key = batteryStackIn(c, player, tile, replacement)
-                if stack then return c, stack, key end
+                stack, layout = batteryStackIn(c, player, tile, replacement, fallback)
+                if stack then return c, stack, layout.key end
+                if c == fallback then saved = layout end
             end
         end
     end
-    if not batteryFits(fallback, player, tile.item, replacement) then return nil end
-    local layout = KnoxGrid.build(fallback, player, true)
-    stack = KnoxDrag.joinTarget(layout, tile)
-    if stack then return fallback, stack, layout.key end
+    -- Reuse the dry layout when the same pockets or bag just had no stack.
+    if saved then layout = saved
+    else
+        stack, layout = batteryStackIn(fallback, player, tile, replacement, fallback)
+        if not layout then return nil end
+        if stack then return fallback, stack, layout.key end
+    end
     tile.w, tile.h = KnoxFootprint.get(tile.item)
     local x, y, r = KnoxGrid.placeNew(layout, tile)
     if x then return fallback, {x = x, y = y, r = r}, layout.key end
@@ -2461,31 +2526,13 @@ local function takeRadioBattery(device, player, fallback, replacement)
     return false
 end
 
-local function isBatteryTorch(item)
-    return instanceof(item, "DrainableComboItem") and item:isTorchCone()
-        and (item:hasTag(ItemTag.FLASHLIGHT) or item:hasTag(ItemTag.USES_BATTERY))
-end
-
-local function carriedBatterySource(player, battery)
-    if not battery or not instanceof(battery, "DrainableComboItem") or battery:getFullType() ~= "Base.Battery" then return nil end
-    local source = battery:getContainer()
-    if source and source:contains(battery) and battery:getOutermostContainer() == player:getInventory() then return source end
-    return nil
-end
-
 -- The author, 2026-12-25: use the same charge transfer as RemoveBattery
 -- and InsertBattery, with the torch left in its container in solo play.
 local function torchBatteryHere(player, item, remove, battery)
     local container = item:getContainer()
-    if not container or not container:contains(item) or not KnoxActions.isReachable(container, player)
-            or KnoxGrid.pendingOf(item) then return false end
     local has = item:getCurrentUsesFloat() > 0
     if remove and not has then return false end
-    local source
-    if not remove then
-        source = carriedBatterySource(player, battery)
-        if not source or KnoxGrid.pendingOf(battery) then return false end
-    end
+    local source = battery and battery:getContainer()
 
     local outgoing, tile, dest, stack, key
     if has then
@@ -2516,120 +2563,31 @@ end
 
 -- Quick items in solo play: the radio stays where it is.
 local function radioBatteryHere(player, item, container, remove, battery)
-    if not container:contains(item) or not KnoxActions.isReachable(container, player) or KnoxGrid.pendingOf(item) then return end
     local device = item:getDeviceData()
     if not device or not device:getIsBatteryPowered() then return end
     local has = device:getHasBattery()
     if remove and not has then return end
 
-    if not remove and (not carriedBatterySource(player, battery) or KnoxGrid.pendingOf(battery)) then return end
-    if has and not takeRadioBattery(device, player, container, battery) then return end
-    if not remove then device:addBattery(battery) end
-    return true
-end
-
---- A flashlight's battery in: this one, as the game's craft window does with its
---- inputs picked by hand (HandcraftLogic's manual inputs). false: it can't be
---- done so (the caller lets the game pick).
-local function insertChosen(player, item, battery)
-    local ok, done = pcall(function()
-        local recipe = getScriptManager():getCraftRecipe("InsertBattery")
-        if not recipe or not HandcraftLogic or not ISEntityUI then return false end
-        toMain(player, item)
-        toMain(player, battery)
-        local logic = HandcraftLogic.new(player, nil, nil)
-        logic:setIsoObject(logic:findCraftSurface(player, 2))
-        logic:setContainers(ISInventoryPaneContextMenu.getContainers(player))
-        logic:setRecipeFromContextClick(recipe, item)
-        logic:setManualSelectInputs(true)
-        local inputs = recipe:getInputs()
-        for i = 0, inputs:size() - 1 do
-            local input = inputs:get(i)
-            if input:getResourceType() == ResourceType.Item then
-                local list = ArrayList.new()
-                if input:canUseItem(battery, player) then list:add(battery)
-                elseif input:canUseItem(item, player) then list:add(item) end
-                if list:isEmpty() or not logic:setManualInputsFor(input, list) then return false end
-            end
-        end
-        if not logic:canPerformCurrentRecipe() then return false end
-        return ISEntityUI.HandcraftStart(player, logic, false, true) ~= nil
-    end)
-    return ok and done == true
-end
-
--- A battery chosen while one is in: it comes out first (its recipe), and the chosen
--- one goes in once the flashlight is empty - the game's craft checks that when it is
--- set up, so it is set up then. Given up when the character stopped (the way out
--- cancelled) or after a while.
-local WAIT_MS = 20000
-local waiting = nil
-
-local function byId(w) return w.player:getInventory():getItemWithIDRecursiv(w.id) end
-
-local function waitOut()
-    local w = waiting
-    if not w then
-        Events.OnTick.Remove(waitOut)
-        return
-    end
-    local now = getTimestampMs()
-    -- (in a game with others a thing moved comes back as a new object: by its ID)
-    local found, again = pcall(byId, w)
-    local item = (found and again) or w.item
-    local b = item and KnoxGridView.batteryOf(item)
-    local busy = not w.player:getCharacterActions():isEmpty()
-    if b and not b.has then
-        waiting = nil
-        Events.OnTick.Remove(waitOut)
-        if not insertChosen(w.player, item, w.battery) then KnoxGridView.batteryAct(w.player, item, false, nil) end
-    elseif now - w.ms > WAIT_MS or (not busy and now - w.ms > 500) then
-        waiting = nil
-        Events.OnTick.Remove(waitOut)
-    end
+    if has and not takeRadioBattery(device, player, container, battery) then return false end
+    if remove then return true end
+    local src = battery:getContainer()
+    device:addBattery(battery)
+    return device:getHasBattery() and not src:contains(battery)
 end
 
 function KnoxGridView.batteryAct(player, item, remove, battery)
-    if not player or not item then return end
-    if instanceof(item, "Radio") then
-        local container = item:getContainer()
-        if not container then return end
-        if not KnoxNet.mp() and container:getType() ~= "floor" then
-            return radioBatteryHere(player, item, container, remove, battery)
-        end
-        -- The stock action handles server authority and radios placed on the floor.
-        local b = KnoxGridView.batteryOf(item)
-        if not b or (remove and not b.has) or (not remove and not battery) then return end
-        if not remove and b.has then queuedRadioAct(player, item, true, nil) end
-        queuedRadioAct(player, item, remove, battery)
-        return true
+    if not player or not item or player:isDead() or getSpecificPlayer(player:getPlayerNum()) ~= player then return false end
+    local c = item:getContainer()
+    if not c or not KnoxActions.isReachable(c, player) then return false end
+    local radio = instanceof(item, "Radio")
+    if KnoxNet.mp() or (radio and c:getType() == "floor") then
+        return KnoxBattery.queue(player, item, remove, battery)
     end
-    if not KnoxNet.mp() and isBatteryTorch(item) then
-        return torchBatteryHere(player, item, remove, battery)
-    end
-    local b = KnoxGridView.batteryOf(item)
-    local swap = not remove and battery ~= nil and b ~= nil and b.has
-    -- (B42: a flashlight's battery goes out and in by the craft recipes RemoveBattery
-    -- and InsertBattery - the light menu's old recipes find nothing, the battery
-    -- stayed in: the author, 2026-10-29; the game's own way from an item's menu)
-    if swap then
-        if not KnoxGridView.batteryAct(player, item, true, nil) then return end
-        if waiting then Events.OnTick.Remove(waitOut) end
-        waiting = {player = player, item = item, id = item:getID(), battery = battery, ms = getTimestampMs()}
-        Events.OnTick.Add(waitOut)
-        return
-    end
-    if not remove and battery and insertChosen(player, item, battery) then return true end
-    local ok, recipe = pcall(function() return getScriptManager():getCraftRecipe(remove and "RemoveBattery" or "InsertBattery") end)
-    if ok and recipe and ISInventoryPaneContextMenu and ISInventoryPaneContextMenu.OnNewCraft then
-        ISInventoryPaneContextMenu.OnNewCraft(item, recipe, player:getPlayerNum(), false)
-        return true
-    end
-    require "ISUI/ISLightSourceRadialMenu"
-    if not ISLightSourceRadialMenu then return false end
-    local menu = setmetatable({character = player, playerNum = player:getPlayerNum()}, {__index = ISLightSourceRadialMenu})
-    if remove then menu:onRemoveBattery(item) else menu:onInsertBattery(item) end
-    return true
+    if not KnoxBattery.available(player, item, true) or (remove and battery)
+            or (not remove and not KnoxBattery.cell(player, battery)) then return false end
+    if radio then return radioBatteryHere(player, item, c, remove, battery) end
+    if KnoxBattery.state(item) then return torchBatteryHere(player, item, remove, battery) end
+    return false
 end
 
 --- The fullest battery of `list`, or nil.
@@ -2642,54 +2600,75 @@ local function fullest(list)
     return best
 end
 
---- A thing with a battery under the mouse: the battery slot next to it (KnoxSlotPicker.wantBattery).
+local function pickBattery(ref, what, battery)
+    local player = ref.view:player()
+    if player ~= ref.player or ref.item:getContainer() ~= ref.container then return end
+    local status = KnoxBattery.state(ref.item)
+    if not status or status.has ~= ref.battery.has then return end
+    if what == "take" then
+        KnoxGridView.batteryAct(player, ref.item, true, nil)
+    elseif what == "put" then
+        local it = battery or fullest(ref.battery.spares)
+        if it then KnoxGridView.batteryAct(player, ref.item, false, it) end
+    end
+    ref.battery.spares = nil
+    for _, v in ipairs(KnoxActions.allViews()) do v:markDirty() end
+end
+
+--- A thing under the mouse offers its battery slot next to it.
 function KnoxGridView:offerBattery()
-    local e = self.hovered
-    local ref = self.batteryRef
-    local b = e and not e.ghost and #e.items == 1 and not KnoxDrag.isActive()
-        and not KnoxSelect.band and not (self.band and self.band.active)
-        and KnoxGridView.batteryOf(e.item)
+    local e, ref = self.hovered, self.batteryRef
+    -- A non-drainable item other than a radio cannot acquire a battery
+    -- while hovered. Forget it on the next change of tile.
+    if self.batteryMiss then
+        if e and self.batteryMiss == e.item and not ref then return end
+        self.batteryMiss = nil
+    end
+    local picker = KnoxSlotPicker.instance
+    -- The picker remembers a cell number on mouse down. Keep the same
+    -- object in that cell until release, even across a list refresh.
+    if ref and picker and picker.owner == ref and picker.press then return end
+    local same = ref and e and ref.item == e.item and ref.container == self.container
+    local b, ordinary
+    if e and not e.ghost and not e.reserved and #e.items == 1 and not KnoxDrag.isActive()
+            and not KnoxSelect.band and not (self.band and self.band.active) then
+        b, ordinary = KnoxBattery.state(e.item, same and ref.battery)
+        if ordinary then self.batteryMiss = e.item end
+    end
     if not b then
         if ref and not KnoxSlotPicker.isOpenFor(ref) then self.batteryRef = nil end
         return
     end
     local now = getTimestampMs()
-    if not ref or ref.item ~= e.item then
-        ref = setmetatable({view = self, item = e.item, sinceMs = now}, TileRef)
+    if not same then
+        ref = setmetatable({view = self, item = e.item, sinceMs = now, container = self.container, battery = b}, TileRef)
         self.batteryRef = ref
     end
     ref.e = e
-    -- (only once the quick items' key asked for it, 2026-10-30: the tooltip till then)
     if not KnoxSlotPicker.isOpenFor(ref) and (not KnoxLoad or KnoxLoad.panelFor ~= e.item or now - ref.sinceMs < KINDS_HOVER_MS) then return end
-    -- The character's batteries, fullest first, with their charge (the author,
-    -- 2026-10-29: choose which goes in - with one in as well, to swap it).
-    -- (looked for twice a second, not every frame the mouse rests on the radio)
-    if not ref.spares or now - (ref.sparesMs or 0) > 500 then
+    if not b.act then
+        ref.player = self:player()
+        b.act = function(what, battery) pickBattery(ref, what, battery) end
+    end
+    -- Author, 2026-10-29. Show the carried spares fullest first. Keep
+    -- the sorted list between refreshes while the same light is hovered.
+    if not b.spares or now - ref.sparesMs > 500 or ref.epoch ~= KnoxGrid.pendingEpoch then
         local spares, charge = {}, {}
-        local list = self:player():getInventory():getAllTypeRecurse("Base.Battery")
+        local inv = ref.player:getInventory()
+        local list = inv:getAllTypeRecurse("Base.Battery")
         for i = 0, list:size() - 1 do
             local it = list:get(i)
-            table.insert(spares, it)
-            charge[it] = it:getCurrentUsesFloat() or 0
+            local src = it:getContainer()
+            if src and KnoxBattery.usable(src, it)
+                    and (src == inv or KnoxBattery.available(ref.player, src:getContainingItem())) then
+                spares[#spares + 1] = it
+                charge[it] = it:getCurrentUsesFloat() or 0
+            end
         end
-        table.sort(spares, function(x, y) return charge[x] > charge[y] end)
+        KnoxSort(spares, function(x, y) return charge[x] > charge[y] end)
         local charges = {}
         for i, it in ipairs(spares) do charges[i] = charge[it] end
-        ref.spares, ref.charges, ref.sparesMs = spares, charges, now
-    end
-    b.spares, b.charges = ref.spares, ref.charges
-    local view = self
-    -- ("put": `battery` - the one clicked; none - the fullest)
-    b.act = function(what, battery)
-        local player = view:player()
-        if what == "take" then
-            KnoxGridView.batteryAct(player, ref.item, true, nil)
-        elseif what == "put" then
-            local it = battery or fullest(ref.spares)
-            if it then KnoxGridView.batteryAct(player, ref.item, false, it) end
-        end
-        ref.spares = nil
-        for _, v in ipairs(KnoxActions.allViews()) do v:markDirty() end
+        b.spares, b.charges, ref.sparesMs, ref.epoch = spares, charges, now, KnoxGrid.pendingEpoch
     end
     KnoxSlotPicker.wantBattery(ref, getText("IGUI_Knox_Battery"), b, self.playerNum)
 end
@@ -2750,8 +2729,17 @@ end
 
 -- Mouse ---------------------------------------------------------------------
 
+local function mouseTile(view, e)
+    -- The controller may take over before the next screen tick closes
+    -- the inventory. The live news grids have their own character.
+    if not view.previewOnly and not KnoxActions.newsViews and Knox and Knox.forPlayer
+            and not Knox.forPlayer(view.playerNum) then return false end
+    return KnoxDrag.canMove(e, view)
+end
+
 --- What a gesture on a tile does is the player's to set (KnoxControls): do the action.
 function KnoxGridView:doAction(id, e)
+    if not mouseTile(self, e) then return end
     local player = self:player()
     if id == "select" then
         KnoxSelect.toggle(e)
@@ -2786,7 +2774,7 @@ function KnoxGridView:onMouseDown(x, y)
         -- on an empty cell: a click drops the selection, a drag draws a
         -- selection frame (as on the Windows desktop); with Ctrl it adds
         local screen = KnoxScreen and KnoxScreen.instance
-        local parent = self.parent
+        local parent = self.parent and self.parent.knoxWindow or self.parent
         local containerWindow = parent and KnoxContainerWindow and KnoxContainerWindow.isOpen(parent.item) == parent
         if screen and screen.startSelectionBand and (parent == screen.inventory
                 or (screen.loot and self == screen.loot.view) or containerWindow) then
@@ -2829,7 +2817,7 @@ function KnoxGridView:addBandItems(sel, x0, y0, x1, y1)
     if x0 >= x1 or y0 >= y1 then return end
     for _, e in ipairs(self.layout.placed) do
         -- (not what a search has not found yet: a frame over it took it along)
-        if not e.ghost and not e.reserved and not (KnoxSearch and KnoxSearch.isHidden(e.item)) then
+        if not e.ghost and not e.reserved and not (KnoxSearch and KnoxSearch.isHidden(e.item, e)) then
             local ex0, ey0, ew, eh = self:tileRect(e)
             if ex0 and ex0 < x1 and ex0 + ew > x0 and ey0 < y1 and ey0 + eh > y0 then
                 for _, it in ipairs(e.items) do sel[it] = true end
@@ -2856,11 +2844,27 @@ function KnoxGridView:drawBand()
     KnoxGridView.drawSelectionBand(self, self.band, 0, 0)
 end
 
+-- A remote take or a stack change can happen between press and release.
+-- Match this press against the live grid. Two distinct presses may still
+-- click two different items of the same kind (MP audit, 2026-12-30).
+local function heldTile(view, press)
+    local old, layout = press.entity, view.layout
+    local e = layout and layout:cellAt(old.x, old.y)
+    if not e or e.item ~= old.item or not mouseTile(view, e) then return end
+    if e ~= old then
+        if #e.items ~= #old.items then return end
+        for i, it in ipairs(e.items) do if it ~= old.items[i] then return end end
+    end
+    return e
+end
+
 function KnoxGridView:onMouseMove(dx, dy)
     if self.band then self:updateBand() return end
     local p = self.press
     if p and not KnoxDrag.isActive() and isMouseButtonDown(0) then
         if math.abs(getMouseX() - p.x) + math.abs(getMouseY() - p.y) >= DRAG_START_PX then
+            p.entity = heldTile(self, p)
+            if not p.entity then self.press = nil return end
             -- a selected tile drags the rest of the selection along
             local extras = {}
             if KnoxSelect.isSelected(p.entity) then
@@ -2900,6 +2904,11 @@ function KnoxGridView:onMouseUp(x, y)
     local p = self.press
     self.press = nil
     if p then
+        p.entity = heldTile(self, p)
+        if not p.entity then
+            if self.container then KnoxGridView.lastClicks[self.container] = nil end
+            return true
+        end
         -- the second click of a double click, with the same keys held, on a tile
         -- of the same kind (the first may have moved the very tile away)
         local now = getTimestampMs()
@@ -2977,6 +2986,7 @@ function KnoxGridView:openMenu(e, x, y)
                                    cat = list[1]:getDisplayCategory() or list[1]:getCategory()})
         end
     end
+    if #entries == 0 then return true end
     if KnoxContextMenu then KnoxContextMenu.setTarget(items, self.playerNum) end
     ISInventoryPaneContextMenu.createMenu(self.playerNum, isInInv, entries,
         self:getAbsoluteX() + x, self:getAbsoluteY() + y)

@@ -1,7 +1,7 @@
 -- KnoxPerf outside the game (tools/perf/test.ps1, run twice: perf=1 and perf=0).
 -- On: Knox's handlers are timed, the others are not; Add / Remove stay paired (the
 -- game's list doesn't grow over many adds and removes); results pass unchanged;
--- Knox's drawing is wrapped once a game starts; the 10 s block is written.
+-- Knox's drawing is wrapped from the first menu or game; the 10 s block is written.
 -- Off: nothing of the game's is touched.
 
 local pass, fail = 0, 0
@@ -22,7 +22,22 @@ if perf ~= "1" then
     P.mark("x")
     check("off: a mark writes nothing", FILES["knox_perf.txt"] == nil)
     check("off: no detailed mode", P.setDetail == nil)
+    check("off: no event tracking", P.timers == nil and P.origAdd == nil and P.refresh == nil)
+    local original = knox(function() return true end, 12)
+    KnoxScreen = {render = original}
+    KnoxCrosshairLayer = {render = original}
+    fire("OnMainMenuEnter")
+    fire("OnPreUIDraw")
+    fire("OnGameStart")
+    fire("OnPreUIDraw")
+    fire("OnPostUIDraw")
+    fire("OnSave")
+    fire("OnDisconnect")
+    check("off: no frame work or method wrapping", NOW_US == 0 and KnoxScreen.render == original)
+    check("off: no Viewpoint or menu counter", KnoxCrosshairLayer.render == original and P.METHODS == nil and P.MIXED == nil)
+    check("off: no output at shutdown", FILES["knox_perf.txt"] == nil)
     print("perf off: " .. pass .. " pass, " .. fail .. " fail")
+    if fail > 0 then error("Perf tests failed") end
     return
 end
 
@@ -58,6 +73,7 @@ local bad = knox(function() error("boom") end, 200)
 Events.OnTick.Add(bad)
 local ok, err = pcall(LISTS.OnTick[#LISTS.OnTick])
 check("an error in a Knox handler passes on", not ok and string.find(tostring(err), "boom", 1, true) ~= nil, err)
+check("failed calls are timed too", P.recs["KnoxMain.lua:200 OnTick"].calls == 1)
 Events.OnTick.Remove(bad)
 
 -- the same handler twice (the game keeps both), removed one at a time
@@ -98,21 +114,47 @@ Events.OnTick.Add(selfOff)
 fire("OnTick", 1, 1)
 check("a handler that removes itself is gone", #list == 2, #list)
 
--- drawing: wrapped once a game has started - Knox's own functions only, not inherited ones
+-- Menu precedes OnGameStart. Even B42 rawget can find a base's render.
+local parent = {render = knox(function() return "base" end, 680)}
+parent.__index = parent
+KnoxMenuScene = setmetatable({prerender = knox(function() return "menu" end, 681)}, parent)
+local first = KnoxMenuScene.prerender
+check("detail: not before the first UI", P.setDetail(true) == false and P.detail == false)
+fire("OnMainMenuEnter")
+local boot = knox(function() NOW_US = NOW_US + 83900 end, 691)
+Events.OnTick.Add(boot)
+LISTS.OnTick[#LISTS.OnTick]()
+Events.OnTick.Remove(boot)
+fire("OnPreUIDraw")
+local init = FILES["knox_perf.txt"]
+check("boot time marked outside UI", string.find(init, "\tbefore-ui\tknox_ms=83.9", 1, true)
+    and string.find(init, "KnoxMain.lua:691 OnTick 1x 83901us", 1, true), init)
+check("startup is not a zero-frame T sample", not string.find(init, "\tframes=0\t", 1, true))
+check("first menu already measured", first ~= KnoxMenuScene.prerender and KnoxMenuScene:prerender() == "menu")
+parent.render = knox(function() return "new" end, 682)
+check("no inherited wrapper pinned to a child on B42", KnoxMenuScene:render() == "new" and P.wrapped == 1, P.wrapped)
+local menuWrap = KnoxMenuScene.prerender
+
+-- A game-only method can appear later. A Java helper can too.
 local base = {render = foreignFile(function() return "base" end)}
 KnoxScreen = setmetatable({prerender = knox(function() return "knox" end, 703)}, {__index = base})
 ISHotbar = {render = foreignFile(function() return "game" end)}
 local before, hotbarBefore = KnoxScreen.prerender, ISHotbar.render
-check("detail: not before a game has started", P.setDetail(true) == false and P.detail == false)
+local snapshot = function(x) return x, nil, false end
+knoxGridSnapshot = snapshot
 fire("OnGameStart")
 fire("OnPreUIDraw")
 check("Knox's prerender wrapped", KnoxScreen.prerender ~= before and KnoxScreen.prerender() == "knox")
 check("an inherited render not wrapped into Knox's table", rawget(KnoxScreen, "render") == nil)
 check("the game's own hotbar render not wrapped", ISHotbar.render == hotbarBefore)
-check("wrapped once", P.wrapped == 1, P.wrapped)
+check("wrapped once", P.wrapped == 3 and knoxGridSnapshot ~= snapshot, P.wrapped)
+local javaWrap = knoxGridSnapshot
 fire("OnGameStart")
 fire("OnPreUIDraw")
-check("a second game start wraps nothing again", P.wrapped == 1, P.wrapped)
+local value, hole, flag = knoxGridSnapshot(menuWrap)
+check("a second game start wraps nothing again", P.wrapped == 3 and KnoxMenuScene.prerender == menuWrap
+    and javaWrap == knoxGridSnapshot and P.recs["knoxGridSnapshot (Java)"].calls == 1, P.wrapped)
+check("Java helper results pass unchanged", value == menuWrap and hole == nil and flag == false)
 
 -- the 10 s block
 FILES["knox_perf.txt"] = ""
@@ -121,9 +163,11 @@ ownTick()
 fire("OnPreUIDraw")
 ownPost()
 ownTick()
-NOW_MS = NOW_MS + 11000
+NOW_US = NOW_US + 11000000
 fire("OnPreUIDraw")
 local out = FILES["knox_perf.txt"] or ""
+check("startup not attributed to the first UI frame", string.find(out, "\tknox_slow8=0\tknox_slow16=0", 1, true)
+    and not string.find(out, "KnoxMain.lua:691", 1, true), out)
 check("block: frames line", string.find(out, "\nT\t", 1, true) ~= nil or string.sub(out, 1, 2) == "T\t", out)
 check("block: the handler's line", string.find(out, "KnoxMain.lua:169 OnTick", 1, true) ~= nil, out)
 check("block: the prerender's line", string.find(out, "KnoxScreen.prerender", 1, true) ~= nil, out)
@@ -147,7 +191,7 @@ fire("OnPreUIDraw")
 NOW_US = NOW_US + 40000
 ownPost()
 ownTick()
-NOW_MS = NOW_MS + 11000
+NOW_US = NOW_US + 11000000
 fire("OnPreUIDraw")
 local out2 = FILES["knox_perf.txt"] or ""
 check("Knox's frame: its longest", string.find(out2, "\tknox_max_ms=20.0\t", 1, true) ~= nil, out2)
@@ -171,7 +215,7 @@ check("detail: the game's getText timed", getText ~= getTextOrig and getText("x"
 check("detail: on twice changes nothing", P.setDetail(true) == true and ISUIElement.drawRect({}) == "drawn")
 FILES["knox_perf.txt"] = ""
 LISTS.OnTick[#LISTS.OnTick]()
-NOW_MS = NOW_MS + 11000
+NOW_US = NOW_US + 11000000
 fire("OnPreUIDraw")
 local out3 = FILES["knox_perf.txt"] or ""
 check("detail: two draws inside Knox, none of those outside", string.find(out3, "D\trect=2.0 ", 1, true) ~= nil, out3)
@@ -184,7 +228,7 @@ local t1 = P.part("part: test a", t0, 10)
 P.part("part: test a", t1, 30)
 P.addPart("part: test b", 5)
 FILES["knox_perf.txt"] = ""
-NOW_MS = NOW_MS + 11000
+NOW_US = NOW_US + 11000000
 fire("OnPreUIDraw")
 local out4 = FILES["knox_perf.txt"] or ""
 check("parts: a part's line, two calls, n a call", string.find(out4, "\t2\t[%d.]+\t[%d.]+\tpart: test a\tn=20.0") ~= nil, out4)
@@ -194,4 +238,190 @@ check("detail: all put back", ISUIElement.drawRect == drawOrig and KnoxTheme.mea
 check("detail: switching off marked", string.find(FILES["knox_perf.txt"], "\tdetail off", 1, true) ~= nil, FILES["knox_perf.txt"])
 Events.OnTick.Remove(drawer)
 
+-- A failed nested call must not charge the next game's draw to Knox.
+do
+    local marker = {}
+    local failDraw = knox(function()
+        ISUIElement.drawRect({})
+        error(marker)
+    end, 760)
+    Events.OnTick.Add(failDraw)
+    P.setDetail(true)
+    local returned, message = pcall(LISTS.OnTick[#LISTS.OnTick])
+    check("error object survives a timed call", not returned and message == marker, message)
+    ISUIElement.drawRect({})
+    getText("game")
+    FILES["knox_perf.txt"] = ""
+    NOW_US = NOW_US + 11000000
+    fire("OnPreUIDraw")
+    local failed = FILES["knox_perf.txt"]
+    check("failure restores depth before the next game call", string.find(failed, "D\trect=1.0 ", 1, true)
+        and not string.find(failed, "getText (game", 1, true), failed)
+    check("failed call has the draw it did make", string.find(failed, "KnoxMain.lua:760 OnTick\td=1.0", 1, true), failed)
+    P.setDetail(false)
+    Events.OnTick.Remove(failDraw)
+end
+
+-- A second mod can install a wrapper while Detail is on. Its captured
+-- old counter must stay dormant when we turn Detail on again.
+do
+    local function drawIcon() ISInventoryItem.renderItemIcon(ISUIElement) end
+    ISUIElement.drawItemIcon = foreignFile(function() end)
+    ISInventoryItem = {renderItemIcon = foreignFile(function(ui) ui:drawItemIcon() end)}
+    Events.OnTick.Add(knox(drawIcon, 770))
+    P.setDetail(true)
+    local old = ISUIElement.drawItemIcon
+    local outer = foreignFile(function(...) return old(...) end)
+    ISUIElement.drawItemIcon = outer
+    P.setDetail(false)
+    check("foreign wrapper preserved on switch off", ISUIElement.drawItemIcon == outer)
+    P.setDetail(true)
+    LISTS.OnTick[#LISTS.OnTick]()
+    FILES["knox_perf.txt"] = ""
+    NOW_US = NOW_US + 11000000
+    fire("OnPreUIDraw")
+    local icons = FILES["knox_perf.txt"]
+    check("one icon picture per handler and overall", string.find(icons, "KnoxMain.lua:770 OnTick\td=1.0", 1, true)
+        and string.find(icons, "tex=1.0 text=0.0 icon=1.0 tiles=0.0 all=1.0", 1, true), icons)
+    Events.OnTick.Remove(drawIcon)
+    P.setDetail(false)
+end
+
+do
+    local open, closes = KnoxStorage.writer, 0
+    KnoxStorage.writer = function()
+        return {write = function() error("write failed") end,
+            close = function() closes = closes + 1 error("close failed") end}
+    end
+    local wrote = pcall(P.mark, "failed write")
+    check("failed write still closes once", wrote and closes == 1)
+    KnoxStorage.writer = function() error("open failed") end
+    check("failed open cannot break the game", pcall(P.mark, "failed open"))
+    KnoxStorage.writer = open
+    FILES["knox_perf.txt"] = ""
+    P.mark("retry")
+    check("recording recovers", string.find(FILES["knox_perf.txt"], "\tretry", 1, true))
+end
+
+-- A time-zone/clock change cannot fake a sample, a slow writer cannot
+-- become the next frame's hitch. A damaged stats response stays local.
+do
+    FILES["knox_perf.txt"] = ""
+    NOW_MS = NOW_MS + 80000000
+    ownPost()
+    fire("OnPreUIDraw")
+    check("wall clock change has no effect on ten seconds", FILES["knox_perf.txt"] == "")
+    local stats, writer = knoxPerfStats, KnoxStorage.writer
+    KnoxStorage.writer = function(...)
+        NOW_US = NOW_US + 130000
+        return writer(...)
+    end
+    knoxPerfStats = function() return "1\t2\t3\t5\t?\t6\t7\t8" end
+    NOW_MS, NOW_US = 1, NOW_US + 11000000
+    ownPost()
+    fire("OnPreUIDraw")
+    check("bad GC sample does not break the block", string.find(FILES["knox_perf.txt"], "\tgc=?\t", 1, true))
+    knoxPerfStats, KnoxStorage.writer = stats, writer
+    P.setDetail(true)
+    FILES["knox_perf.txt"] = ""
+    ownPost()
+    ownTick()
+    fire("OnPreUIDraw")
+    list[1](1, 1)
+    ownPost()
+    fire("OnSave")
+    local save = FILES["knox_perf.txt"]
+    check("save includes the last partial sample", string.find(save, "KnoxMain.lua:169 OnTick", 1, true)
+        and string.find(save, "until=save", 1, true) and P.detail, save)
+    check("writer delay excluded from gap", string.find(save, "\tfreeze100=0", 1, true), save)
+    fire("OnSave")
+    check("no duplicate last sample", FILES["knox_perf.txt"] == save)
+    fire("OnPreUIDraw")
+    ownPost()
+    fire("OnDisconnect")
+    check("disconnect closes detail and flushes", not P.detail and ISUIElement.drawRect == drawOrig
+        and string.find(FILES["knox_perf.txt"], "until=disconnect", 1, true))
+end
+
+do
+    local old = KnoxGrid
+    local rule = knoxFile(function() return true end, "shared/Knox/KnoxGrid.lua", 282)
+    KnoxGrid = {isStackable = rule}
+    P.refresh()
+    local timer = KnoxGrid.isStackable
+    check("timed rule can use the native collector", timer ~= rule and P.rules[timer] == rule)
+    P.refresh()
+    check("timer identity survives refresh", timer == KnoxGrid.isStackable and P.rules[timer] == rule)
+    KnoxGrid.isStackable = function() return false end
+    P.refresh()
+    check("custom stacking never bypassed", not P.rules[KnoxGrid.isStackable] and not P.rules[timer])
+    KnoxGrid = old
+end
+
+do
+    -- A Viewpoint frame including nested choices and their drawing. Time
+    -- delegated to the game is visible on its own row, outside Knox's sum.
+    local marker = {}
+    local function vp(fn, line) return knoxFile(fn, "client/Knox/KnoxCrosshair.lua", line) end
+    local function look(fn, line) return knoxFile(fn, "client/Knox/KnoxCrosshairLook.lua", line) end
+    KnoxCrosshairLook = {
+        layout = look(function(...) NOW_US = NOW_US + 3000 return ... end, 21),
+        draw = look(function(...) NOW_US = NOW_US + 4000 ISUIElement.drawRect({}) return ... end, 22)
+    }
+    KnoxCrosshair = {
+        build = vp(function(...) NOW_US = NOW_US + 2000 return ... end, 11),
+        step = vp(function(...) NOW_US = NOW_US + 1000 return KnoxCrosshairLook.layout(KnoxCrosshair.build(...)) end, 12),
+        paint = vp(function(...) NOW_US = NOW_US + 500 return KnoxCrosshairLook.draw(...) end, 13)
+    }
+    KnoxCrosshairLayer = {render = vp(function(...) return KnoxCrosshair.paint(KnoxCrosshair.step(...)) end, 14)}
+    MainScreen = {render = knox(function(...) NOW_US = NOW_US + 90000 return KnoxCrosshairLayer.render(...) end, 800)}
+    local render, step, draw = KnoxCrosshairLayer.render, KnoxCrosshair.step, KnoxCrosshairLook.draw
+    P.refresh()
+    fire("OnPreUIDraw")
+    check("regular mode times Viewpoint's layer alone", KnoxCrosshairLayer.render ~= render
+        and KnoxCrosshair.step == step and KnoxCrosshairLook.draw == draw)
+    local function same(...) return select("#", ...) == 4 and select(1, ...) == marker
+        and select(2, ...) == nil and select(3, ...) == false and select(4, ...) == nil end
+    check("regular layer results incl trailing nil", same(KnoxCrosshairLayer.render(marker, nil, false, nil)))
+    local layer = "KnoxCrosshairLayer.render (KnoxCrosshair.lua:14)"
+    check("Viewpoint captured without OnPostRender", P.recs[layer] and P.recs[layer].calls == 1)
+    fire("OnSave")
+    P.setDetail(true)
+    P.refresh()
+    fire("OnPreUIDraw")
+    check("detail mode times Viewpoint parts", KnoxCrosshair.step ~= step and KnoxCrosshairLook.draw ~= draw)
+    check("all detailed results incl trailing nil", same(MainScreen.render(marker, nil, false, nil)))
+    for _, name in ipairs({layer, "KnoxCrosshair.step (KnoxCrosshair.lua:12)", "KnoxCrosshair.build (KnoxCrosshair.lua:11)",
+            "KnoxCrosshair.paint (KnoxCrosshair.lua:13)", "KnoxCrosshairLook.layout (KnoxCrosshairLook.lua:21)",
+            "KnoxCrosshairLook.draw (KnoxCrosshairLook.lua:22)"}) do
+        local r = P.recs[name]
+        check(name .. " timed once", r and r.calls == 1 and r.us > 0)
+    end
+    FILES["knox_perf.txt"] = ""
+    fire("OnSave")
+    local block = FILES["knox_perf.txt"]
+    check("all Viewpoint steps reach the actual report", string.find(block, layer, 1, true)
+        and string.find(block, "KnoxCrosshair.step (", 1, true) and string.find(block, "KnoxCrosshair.build (", 1, true)
+        and string.find(block, "KnoxCrosshair.paint (", 1, true) and string.find(block, "KnoxCrosshairLook.draw (", 1, true)
+        and string.find(block, "KnoxCrosshairLook.layout (", 1, true))
+    check("nested Viewpoint steps not added to Knox total", string.find(block, "knox_max_ms=10.5\tknox_slow8=1\tknox_slow16=0", 1, true), block)
+    check("delegation to the game separately labelled", string.find(block, "MainScreen.render (KnoxMain.lua:800, includes game)", 1, true))
+    check("one actual draw inside a stack of timings", string.find(block, "D\trect=1.0 ", 1, true), block)
+    P.setDetail(false)
+    check("Viewpoint helpers restored", KnoxCrosshair.step == step and KnoxCrosshairLook.draw == draw)
+end
+
+do
+    -- Many equal entries and a long already sorted list: no deep recursion.
+    for i = 1, 2300 do P.addPart("part: ordered " .. i, 2300 - i) end
+    fire("OnPreUIDraw")
+    ownPost()
+    FILES["knox_perf.txt"] = ""
+    fire("OnMainMenuEnter")
+    local block = FILES["knox_perf.txt"]
+    check("all 2300 ordered parts kept", string.find(block, "part: ordered 1\r\n", 1, true)
+        and string.find(block, "part: ordered 2300\r\n", 1, true))
+end
+
 print("perf on: " .. pass .. " pass, " .. fail .. " fail")
+if fail > 0 then error("Perf tests failed") end

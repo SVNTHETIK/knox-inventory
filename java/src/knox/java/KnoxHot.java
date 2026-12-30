@@ -1,10 +1,18 @@
 package knox.java;
 
 import java.io.File;
+import java.io.IOException;
+import java.lang.reflect.Field;
+import java.nio.file.FileSystems;
+import java.nio.file.FileVisitResult;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.SimpleFileVisitor;
 import java.nio.file.StandardCopyOption;
-import java.lang.reflect.Field;
+import java.nio.file.WatchEvent;
+import java.nio.file.WatchKey;
+import java.nio.file.WatchService;
+import java.nio.file.attribute.BasicFileAttributes;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.LinkedHashSet;
@@ -21,14 +29,16 @@ import zombie.Lua.LuaManager;
 import zombie.ZomboidFileSystem;
 import zombie.core.Translator;
 
+import static java.nio.file.StandardWatchEventKinds.*;
+
 /**
  * The DEV reloader's Java side (the author 2026-11-10: "see the changes live, not restart the
  * game every time - even when you change something in Java"). Only on the author's computer:
  * Lua (Knox_Hot.lua) starts it where Zomboid/Lua/knox_dev.txt is; for players nothing here
  * runs and nothing is watched.
  *
- * A thread looks at Knox's Lua folder (Lua files and the translations), at the remote's
- * request file (Zomboid/Lua/knox_remote_in.lua) and at the fast Java build's stamp
+ * A thread watches Knox's Lua folder (Lua files and the translations), the remote's
+ * request file (Zomboid/Lua/knox_remote_in.lua) and the fast Java build's stamp
  * (java/build/hot/stamp.txt, written by java/hot.ps1) every 200 ms; what changed and stood
  * still for one more look waits for Lua, which asks (knoxHotPoll) on its own tick and does
  * the work on the game's thread: files run again (KnoxHotEngine), the texts read again, the
@@ -48,74 +58,153 @@ public class KnoxHot {
 
     private static final class Seen {
         long time, size;
-        boolean reported = true;   // (what is there at the start is not a change)
+        int scan;
+        boolean reported;
     }
 
-    private static void walk(File dir, Map<String, File> out) {
-        File[] list = dir.listFiles();
-        if (list == null) return;
-        for (File f : list) {
-            if (f.isDirectory()) walk(f, out);
-            else {
-                String n = f.getName().toLowerCase();
-                if (n.endsWith(".lua") || n.endsWith(".json")) out.put(f.getPath(), f);
+    // One directory listing already supplies size and modified time on
+    // Windows. Avoid four separate file queries per Lua file (30 Dec 2026).
+    private static final class Watch extends SimpleFileVisitor<Path> {
+        final HashMap<Path, Seen> seen = new HashMap<>();
+        WatchService changes;
+        String name;
+        Path root;
+        int scan, age;
+        boolean first = true, settling, incomplete;
+
+        void listen(String path) {
+            close();
+            name = path;
+            root = Path.of(path);
+            try {
+                // A handle in each subdirectory locks its parents against
+                // renames on Windows. One recursive watch on media lets an
+                // editor replace the entire Lua tree. Other providers poll.
+                var option = Class.forName("com.sun.nio.file.ExtendedWatchEventModifier")
+                        .getField("FILE_TREE").get(null);
+                if (!(option instanceof WatchEvent.Modifier tree)) return;
+                changes = FileSystems.getDefault().newWatchService();
+                root.getParent().register(changes, new WatchEvent.Kind<?>[]{
+                        ENTRY_CREATE, ENTRY_DELETE, ENTRY_MODIFY}, tree);
+            } catch (IOException | ReflectiveOperationException | LinkageError
+                     | UnsupportedOperationException | SecurityException ignored) {
+                close(); // no notifications available: fall back to polling
             }
+        }
+
+        void close() {
+            if (changes != null) try { changes.close(); } catch (IOException ignored) {}
+            changes = null;
+        }
+
+        void note(Path file, long t, long size, String kind) {
+            Seen prev = seen.get(file);
+            if (prev == null) {
+                prev = new Seen();
+                prev.time = t;
+                prev.size = size;
+                prev.reported = first;
+                seen.put(file, prev);
+            } else if (prev.time != t || prev.size != size) {
+                prev.time = t;
+                prev.size = size;
+                prev.reported = false;
+            } else if (!prev.reported) {
+                prev.reported = true;
+                String what = kind;
+                if (kind.endsWith("\t")) what += KnoxHotEngine.norm(file.toString());
+                synchronized (pending) {
+                    if (watcher == Thread.currentThread()) pending.add(what);
+                }
+            }
+            prev.scan = scan;
+            if (!prev.reported && kind.endsWith("\t")) settling = true;
+        }
+
+        @Override public FileVisitResult preVisitDirectory(Path dir, BasicFileAttributes attrs) {
+            // The server's Lua is never run by the client.
+            if (root.equals(dir.getParent()) && dir.getFileName().toString().equalsIgnoreCase("server"))
+                return FileVisitResult.SKIP_SUBTREE;
+            return FileVisitResult.CONTINUE;
+        }
+
+        @Override public FileVisitResult visitFile(Path file, BasicFileAttributes attrs) {
+            String name = file.toString();
+            if (attrs.isRegularFile()) {
+                if (name.regionMatches(true, name.length() - 4, ".lua", 0, 4))
+                    note(file, attrs.lastModifiedTime().toMillis(), attrs.size(), "lua\t");
+                else if (name.regionMatches(true, name.length() - 5, ".json", 0, 5))
+                    note(file, attrs.lastModifiedTime().toMillis(), attrs.size(), "lang\t");
+            }
+            return FileVisitResult.CONTINUE;
+        }
+
+        @Override public FileVisitResult visitFileFailed(Path file, IOException error) {
+            incomplete = true; // do not treat a temporarily missing tree as deleted
+            if (root.equals(file)) settling = true;
+            return FileVisitResult.CONTINUE;
+        }
+
+        void marker(File file, String kind) {
+            if (file == null) return;
+            long time = file.lastModified();
+            if (time != 0) note(file.toPath(), time, file.length(), kind);
+            else seen.remove(file.toPath());
+        }
+
+        void poll() throws IOException {
+            // A save can touch several files. One scan covers the batch, a
+            // second confirms stable sizes. Also rescan every 10 s in case
+            // the filesystem dropped a notification. Markers stay at 200 ms.
+            String path = luaRoot;
+            boolean reopen = !path.equals(name);
+            boolean read = first || settling || changes == null || ++age >= 50;
+            WatchKey key = changes == null ? null : changes.poll();
+            if (key != null) {
+                for (var event : key.pollEvents()) {
+                    if (event.kind() == OVERFLOW) {
+                        reopen = true;
+                    } else if (event.context() instanceof Path child && child.startsWith(root.getFileName())) {
+                        read = true;
+                        // Atomic replacement can have the same size and timestamp.
+                        if (event.kind() == ENTRY_CREATE) seen.remove(root.getParent().resolve(child));
+                    }
+                }
+                if (!key.reset()) reopen = true;
+            }
+            if (reopen) {
+                listen(path);
+                read = true;
+            }
+            if (read) {
+                scan++;
+                age = 0;
+                settling = incomplete = false;
+                Files.walkFileTree(root, this);
+            }
+            marker(remoteIn, "cmd");
+            marker(hotStamp, "java");
+            if (read && !incomplete) seen.values().removeIf(f -> f.scan != scan);
+            first = false;
         }
     }
 
     private static void watch() {
-        HashMap<String, Seen> seen = new HashMap<>();
-        boolean first = true;
-        while (watcher == Thread.currentThread()) {
-            try {
-                HashMap<String, File> files = new HashMap<>();
-                walk(new File(luaRoot), files);
-                if (remoteIn != null) files.put(remoteIn.getPath(), remoteIn);
-                if (hotStamp != null) files.put(hotStamp.getPath(), hotStamp);
-                for (Map.Entry<String, File> e : files.entrySet()) {
-                    File f = e.getValue();
-                    if (!f.exists()) continue;
-                    long t = f.lastModified(), s = f.length();
-                    Seen was = seen.get(e.getKey());
-                    if (was == null) {
-                        was = new Seen();
-                        was.time = t;
-                        was.size = s;
-                        was.reported = first;   // a file that appears later is new: reported
-                        seen.put(e.getKey(), was);
-                        continue;
-                    }
-                    if (was.time != t || was.size != s) {
-                        // changed - wait for it to stand still one look (an editor writing in parts)
-                        was.time = t;
-                        was.size = s;
-                        was.reported = false;
-                        continue;
-                    }
-                    if (!was.reported) {
-                        was.reported = true;
-                        String what;
-                        if (remoteIn != null && f.equals(remoteIn)) what = "cmd";
-                        else if (hotStamp != null && f.equals(hotStamp)) what = "java";
-                        else if (f.getName().toLowerCase().endsWith(".json")) what = "lang\t" + KnoxHotEngine.norm(f.getPath());
-                        else if (KnoxHotEngine.norm(f.getPath()).toLowerCase().contains("/media/lua/server/")) continue;   // (the server's: not run on the client)
-                        else what = "lua\t" + KnoxHotEngine.norm(f.getPath());
-                        synchronized (pending) {
-                            pending.add(what);
-                        }
-                    }
-                }
-                first = false;
-                Thread.sleep(200);
-            } catch (InterruptedException e) {
-                return;
-            } catch (Throwable t) {
+        Watch files = new Watch();
+        try {
+            while (watcher == Thread.currentThread()) {
                 try {
+                    files.poll();
+                    Thread.sleep(200);
+                } catch (IOException | RuntimeException e) {
+                    files.close();
                     Thread.sleep(1000);
-                } catch (InterruptedException e) {
-                    return;
                 }
             }
+        } catch (InterruptedException ignored) {
+            Thread.currentThread().interrupt();
+        } finally {
+            files.close();
         }
     }
 
@@ -159,8 +248,17 @@ public class KnoxHot {
     // no Workshop writes, and no partial defaults on a failed save (author, 2026-12-14).
     @LuaMethod(name = "knoxWriteItemDefaults", global = true)
     public static boolean knoxWriteItemDefaults(String text) {
-        if (!dev() || text == null || text.length() > 4194304 ||
-                !text.startsWith("# Knox Inventory: the mod's own item defaults ")) return false;
+        return writeDefaults("item_defaults", "# Knox Inventory: the mod's own item defaults ", text);
+    }
+
+    // Context-menu order uses the same fixed local destination and atomic replacement (30 Dec 2026).
+    @LuaMethod(name = "knoxWriteMenuOrder", global = true)
+    public static boolean knoxWriteMenuOrder(String text) {
+        return writeDefaults("menu_order", "# Knox Inventory: the order of item menu options, ", text);
+    }
+
+    private static boolean writeDefaults(String stem, String header, String text) {
+        if (!dev() || text == null || text.length() > 4194304 || !text.startsWith(header)) return false;
         Path tmp = null;
         try {
             File version = versionDir();
@@ -168,14 +266,14 @@ public class KnoxHot {
             Path root = version.toPath().toRealPath().getParent();
             Path mods = Path.of(ZomboidFileSystem.instance.getCacheDir(), "mods").toRealPath();
             if (root == null || !mods.equals(root.getParent())) return false;
-            Path file = root.resolve("common/media/knox/item_defaults.txt");
+            Path file = root.resolve("common/media/knox/" + stem + ".txt");
             if (!Files.isRegularFile(file) || !file.equals(file.toRealPath())) return false;
-            tmp = Files.createTempFile(file.getParent(), "item_defaults_", ".tmp");
+            tmp = Files.createTempFile(file.getParent(), stem + "_", ".tmp");
             Files.writeString(tmp, text);
             Files.move(tmp, file, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
             return true;
         } catch (Exception ex) {
-            System.out.println("[Knox] item defaults: " + ex);
+            System.out.println("[Knox] " + stem + ": " + ex);
             return false;
         } finally {
             if (tmp != null) try { Files.deleteIfExists(tmp); } catch (Exception ignored) {}
@@ -226,7 +324,7 @@ public class KnoxHot {
         File hot = modDir != null ? new File(modDir, "java" + File.separator + "build" + File.separator + "hot") : null;
         hotStamp = hot != null ? new File(hot, "stamp.txt") : null;
         KnoxHotJava.setHotDir(hot);
-        if (watcher == null) {
+        if (watcher == null || !watcher.isAlive()) {
             Thread t = new Thread(KnoxHot::watch, "Knox DEV reloader");
             t.setDaemon(true);
             t.setPriority(Thread.MIN_PRIORITY);
@@ -237,6 +335,21 @@ public class KnoxHot {
         if (hot != null && KnoxHotJava.available()) on += ",java";
         if (KnoxHotJava.enhanced()) on += ",jbr";
         return on;
+    }
+
+    /** Disabling DEV between two Lua environments must also release the old
+     * session's engine, pending commands and directory notifications. */
+    @LuaMethod(name = "knoxHotStop", global = true)
+    public static void knoxHotStop() {
+        Thread thread = watcher;
+        devOn = null; // read the marker afresh in the next environment
+        if (thread == null && engine == null) return;
+        watcher = null;
+        if (thread != null) thread.interrupt();
+        luaRoot = null;
+        remoteIn = hotStamp = null;
+        engine = null;
+        synchronized (pending) { pending.clear(); }
     }
 
     /** What changed since the last ask, a line each ("lua\t<path>", "lang\t<path>", "cmd", "java"); nil - nothing. */
@@ -293,6 +406,7 @@ public class KnoxHot {
     /** What the game's tables hold now, before Knox's files (Knox_Hot.lua, the first of them, asks). */
     @LuaMethod(name = "knoxHotBaseline", global = true)
     public static int knoxHotBaseline() {
+        devOn = null;
         if (!dev()) return 0;
         return engine().baseline();
     }
@@ -339,8 +453,13 @@ public class KnoxHot {
         });
         clearCache("luaFunctionMap");
         clearCache("luaTableMap");
-        if (!known) LuaManager.loaded.add(name);
-        if (e.lastReturn != null) LuaManager.loadedReturn.put(name, e.lastReturn);
+        // Keep a failed reload's previous result. A new broken file should
+        // still be retried by require; a successful nil replaces an old return.
+        if (error == null) {
+            if (!known) LuaManager.loaded.add(name);
+            if (e.lastReturn != null) LuaManager.loadedReturn.put(name, e.lastReturn);
+            else LuaManager.loadedReturn.remove(name);
+        }
         StringBuilder sb = new StringBuilder();
         sb.append(error == null ? "ok\t" + e.lastReport : "error\t" + error);
         for (String w : e.warnings) sb.append("\nwarning\t").append(w);

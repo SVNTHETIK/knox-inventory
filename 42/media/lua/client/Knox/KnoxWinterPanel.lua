@@ -144,6 +144,7 @@ end
 
 local function allowed(tab)
     if not tab:getIsVisible() or not T.active or not knoxWinterSet or not knoxWinterState or not knoxJavaVersion
+        or (MainScreen and MainScreen.instance and MainScreen.instance.checkSavefileModal)
         or KnoxSettings.instance or KnoxSettingsTab.returnHint or (tab.revealAlpha or 0) <= 0
         or (KnoxEditor and KnoxEditor.instance) or (KnoxTestBench and KnoxTestBench.instance)
         or (KnoxMenuNewsReader and KnoxMenuNewsReader.instance) or (KnoxFirstRun and KnoxFirstRun.busy()) then return false end

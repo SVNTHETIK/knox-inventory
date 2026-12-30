@@ -211,6 +211,17 @@ function KnoxLootPanel:refresh(force)
             table.insert(list, {container = KnoxLootPanel.carFloor(), name = getTextOrNull("IGUI_ContainerTitle_floor") or "",
                                 icon = ContainerButtonIcons and ContainerButtonIcons.floor or nil, locked = false})
         end
+        -- Walking with the screen open used to retain every cupboard and body
+        -- passed along the way in the two animation maps (audit, 2026-12-30).
+        if self.plates or self.nameSt then
+            local plates, names = {}, {}
+            for _, row in ipairs(list) do
+                local c = row.container
+                if self.plates then plates[c] = self.plates[c] end
+                if self.nameSt then names[c] = self.nameSt[c] end
+            end
+            self.plates, self.nameSt = plates, names
+        end
         self.containers = list
     end
     local list = self.containers
@@ -388,9 +399,68 @@ end
 
 -- (in a game with others a search is the character's own - the author, 2026-10-20:
 -- kept by the server per character under the container's key, KnoxNet)
+-- Two counters can share the same square AND type (Muldraugh 10769,10267,
+-- MP audit, 2026-12-30). Preserve existing keys where unambiguous. These
+-- addresses are only for searches, never rewrite saved grid positions.
+local function searchAddress(c)
+    local key = KnoxGrid.containerKey(c, nil)
+    if c:getContainingItem() then return key end
+    local obj = c:getParent()
+    if not obj then return key end
+    if instanceof(obj, "IsoDeadBody") then
+        local id = obj.getObjectIDAsLong and obj:getObjectIDAsLong()
+        if id and id > 0 then return "body:" .. tostring(id) end
+        if obj.getStaticMovingObjectIndex then return key .. ":" .. tostring(obj:getStaticMovingObjectIndex()) end
+        return key
+    end
+    local part = c:getVehiclePart()
+    local kind = c:getType()
+    if part then
+        if string.sub(key, 1, 2) == "mk" then return key end  -- already includes the part id
+        if obj.getPartCount and part.getId then
+            for i = 0, obj:getPartCount() - 1 do
+                local other = obj:getPartByIndex(i):getItemContainer()
+                if other and other ~= c and other:getType() == kind then return key .. ":" .. part:getId() end
+            end
+        end
+        return key
+    end
+    local sq = obj.getSquare and obj:getSquare()
+    local list = sq and sq:getObjects()
+    if list and obj.getObjectIndex and obj.getContainerIndex then
+        for i = 0, list:size() - 1 do
+            local o = list:get(i)
+            for j = 0, o:getContainerCount() - 1 do
+                local other = o:getContainerByIndex(j)
+                if other and other ~= c and other:getType() == kind then
+                    return key .. ":" .. obj:getObjectIndex() .. ":" .. obj:getContainerIndex(c)
+                end
+            end
+        end
+    end
+    return key
+end
+
+local addresses, addressCount = {}, 0
+function KnoxLootPanel.forgetAddresses()
+    if addressCount > 0 then addresses, addressCount = {}, 0 end
+end
+
 local function netKey(container)
     if not (KnoxNet and KnoxNet.mp()) then return nil end
-    return KnoxGrid.containerKey(container, nil)
+    -- One address per holder across the list, header and every tile.
+    -- Refresh on world updates, and periodically for changes by other mods.
+    local now = getTimestampMs()
+    local entry = addresses[container]
+    if entry and now >= entry.ms and now - entry.ms < REFRESH_MS then return entry.key end
+    local key = searchAddress(container)
+    if not entry then
+        if addressCount >= 256 then KnoxLootPanel.forgetAddresses() end
+        entry = {}
+        addresses[container], addressCount = entry, addressCount + 1
+    end
+    entry.key, entry.ms = key, now
+    return key
 end
 
 function KnoxLootPanel.isSeen(container)
@@ -435,6 +505,8 @@ function KnoxLootPanel:select(container, byUser)
     end
     self.listTarget = nil
     self.selected = container
+    self.header, self.btnPress, self.iconHint = nil, nil, nil
+    self:actionsChanged()
     local page = getPlayerLoot(self.playerNum)
     if container and page then
         if byUser then
@@ -450,17 +522,18 @@ function KnoxLootPanel:select(container, byUser)
     local gone = {}
     if self.view and byUser then
         for _, e in ipairs(self.view.layout.placed) do
+            if #gone >= 80 then break end
             -- (not what a search left half-way has not found yet: it must not show
             -- while fading out either - seen in game 2026-10-14)
             -- (the thing being found right now: its filling plate fades out with the rest)
             -- (kept in pixels: a bag with compartments has its tiles where they are)
-            local st, frac = KnoxSearch.stateOf(e.item)
+            local st, frac = KnoxSearch.stateOf(e.item, e)
             local px, py, pw, ph = self.view:tileRect(e)
             if px then px = px + self.view:getX() end
-            if px and st == "current" and #gone < 80 then
+            if px and st == "current" then
                 table.insert(gone, {searchPlate = true, frac = frac, x = px, y = py, w = pw, h = ph, a = 1})
             end
-            if px and not e.reserved and #gone < 80 and not KnoxSearch.isHidden(e.item) then
+            if px and not e.reserved and not st then
                 -- (its level as the grid has it: a stack's is their average; asked once, not each frame)
                 local level
                 if e.draw then level = e.draw.level else level = T.itemLevel(e.item) end
@@ -545,9 +618,18 @@ function KnoxLootPanel:headerLayout()
     -- Include the outside of the frame while keeping the grid at gridX (2026-12-11).
     local left = m.gridX - KnoxGridView.FRAME_OUTSET
     local right = math.min(self:getWidth(), m.gridX + w + KnoxGridView.FRAME_OUTSET)
-    local out = {x = left, w = right - left, h = m.headerH, buttons = {}, info = "", textRight = right - pad}
-    if not (L and self.selected) then return out end
-    out.info = KnoxGrid.sizeText(L)
+    local out = self.header or {buttons = {}}
+    out.x, out.w, out.h = left, right - left, m.headerH
+    if not (L and self.selected) then
+        if #out.buttons > 0 then out.buttons, out.actions = {}, nil end
+        out.info, out.bad, out.textRight = "", false, right - pad
+        return out
+    end
+    local base = L.free and math.max(L.minRows, L.bottom) or (L.baseRows or L.rows)
+    if out.layout ~= L or out.base ~= base or out.cols ~= L.cols or out.limit ~= L.limit or L.shape then
+        out.layout, out.base, out.cols, out.limit, out.size = L, base, L.cols, L.limit, KnoxGrid.sizeText(L)
+    end
+    out.info = out.size
     -- being searched: how many things are found so far, of all in it - things,
     -- as the list's plate counts (the tiles of this go only, 0 / 5, didn't
     -- count what an earlier go had found while the plate said 2)
@@ -556,17 +638,25 @@ function KnoxLootPanel:headerLayout()
     end
     out.bad = #L.overflow > 0
     if out.bad then out.info = getText("IGUI_Knox_Overflow", #L.overflow) .. "  " .. out.info end
+    -- Only the header width, layout mode and object controls dictate the
+    -- buttons. Search progress and the item count above are always live.
+    local actions = self:objectActions()
+    if #actions == 0 then actions = nil end
+    local eye = KnoxOrder.layoutOf(self.selected) and (KnoxOrder.ghostsOn() and "IGUI_Knox_Order_HideGhosts" or "IGUI_Knox_Order_ShowGhosts") or nil
+    if #out.buttons > 0 and out.right == right and out.pad == pad and out.buttonH == m.headerH
+            and out.free == L.free and out.eye == eye and out.actions == actions and out.epoch == T.listEpoch then return out end
+    out.right, out.pad, out.buttonH = right, pad, m.headerH
+    out.free, out.eye, out.actions, out.epoch = L.free, eye, actions, T.listEpoch
     local list = {{title = getText("IGUI_Knox_SortFull"), id = "sort", icon = "sort"}}
     -- Compact, left of Sort: only with no limit (KnoxGrid.free; the author 2026-11-15, mockup K1)
     if L.free then table.insert(list, {title = getText("IGUI_Knox_Compact"), id = "compact", icon = "compact"}) end
     -- the eye: the layout's silhouettes shown or hidden (only where there is a layout)
-    if KnoxOrder.layoutOf(self.selected) then
-        table.insert(list, {title = getText(KnoxOrder.ghostsOn() and "IGUI_Knox_Order_HideGhosts" or "IGUI_Knox_Order_ShowGhosts"),
-                            id = "ghosts", icon = "eye"})
-    end
+    if eye then table.insert(list, {title = getText(eye), id = "ghosts", icon = "eye"}) end
     table.insert(list, {title = getText("IGUI_Knox_TakeAll"), id = "take", icon = "take"})
-    for _, a in ipairs(self:objectActions()) do
-        table.insert(list, {title = a.title, id = "act", icon = actionIcon(a.type), action = a})
+    if actions then
+        for _, a in ipairs(actions) do
+            table.insert(list, {title = a.title, id = "act", icon = actionIcon(a.type), action = a})
+        end
     end
     local gap = 3
     local s = m.headerH - KnoxGridView.FRAME_OUTSET - 2 * gap
@@ -575,8 +665,8 @@ function KnoxLootPanel:headerLayout()
         b.rect = {x - s, gap, s, s}
         out.textRight = b.rect[1] - pad
         x = x - s - 4
-        table.insert(out.buttons, b)
     end
+    out.buttons = list
     return out
 end
 
@@ -781,10 +871,12 @@ end
 
 -- The rows of the container list: ready lists by the row's place, a set per player,
 -- for good (the inventory's FPS, stage 2 - the author, 2026-10-29)
-local rowLists = {}
+local rowLists, headerLists = {}, {}
 local ROW_FRAME = 3
 local LIST_BAR_W = 3
 local HEADER_BUTTON_FRAME = 3
+local HEADER_BUTTON_STYLE = {}
+local LIT_ICON = {r = 0.08, g = 0.08, b = 0.08}
 
 function KnoxLootPanel.knoxHotReload()
     T.listEpoch = T.listEpoch + 1
@@ -827,7 +919,8 @@ function KnoxLootPanel:prerender()
     local listBox = self.listBox or {0, 0, 0, 0}
     self.listBox = listBox
     listBox[3], listBox[4] = listW, listH
-    self.rowRects = {}
+    local hitRows = self.rowRects or {}
+    self.rowRects = hitRows
     local y = -self.listScroll
     local lists = rowLists[self.playerNum]
     if not lists then
@@ -835,9 +928,15 @@ function KnoxLootPanel:prerender()
         rowLists[self.playerNum] = lists
     end
     local quickTargets = KnoxActions.quickLit and KnoxActions.quickLit()
+    local query = KnoxGridView.query()
     for i, c in ipairs(self.containers) do
-        local r = {0, y, listW, m.rowH}
-        table.insert(self.rowRects, {rect = r, entry = c})
+        local hit = hitRows[i]
+        if not hit then
+            hit = {rect = {0, 0, 0, 0}}
+            hitRows[i] = hit
+        end
+        local r = hit.rect
+        hit.entry, r[2], r[3], r[4] = c, y, listW, m.rowH
         local active = c.container == self.selected
         local hover = over and inRect(mx, my, r) and not c.locked
         -- (while the chosen row's frame is sliding to it, the row has a plain one)
@@ -874,7 +973,7 @@ function KnoxLootPanel:prerender()
         -- in it match (sand plate; grey with a dim 0 when none) - a half searched
         -- one, how many of what is found so far. One not looked into says
         -- nothing: nobody knows what is in it.
-        local q = KnoxGridView.query()
+        local q = query
         local plateOff = unknown
         local zero = false
         if q and (seen or partial) and not c.locked then
@@ -1017,6 +1116,7 @@ function KnoxLootPanel:prerender()
         end
         y = y + m.rowH + m.gap
     end
+    for i = #self.containers + 1, #hitRows do hitRows[i] = nil end
     -- the chosen row's frame on its way from the row chosen before
     if self.selRow and self.selFrom then
         local r = self.selRow
@@ -1126,19 +1226,35 @@ function KnoxLootPanel:prerender()
         T.textRight(self, H.info, H.textRight, ty, H.bad and T.color.bad or T.color.dim, T.fontText)
         self.headSt = self.headSt or {}
         T.marquee(self, self.headSt, T.upper(name), hx + 6, math.floor((m.headerH - T.fontH(T.fontCaps)) / 2), H.textRight - infoW - pad - hx - 6, T.color.text, T.fontCaps)
+        -- The fixed Sort / Compact / Take buttons alone took 61 us per
+        -- frame. Keep animated presses, hints, the eye and world actions
+        -- live. A new set of rectangles invalidates the list (2026-12-30).
+        local bp = self.btnPress
+        if bp and nowMs - bp.ms >= 120 and not isMouseButtonDown(0) then
+            self.btnPress, bp = nil, nil
+        end
+        local buttons
+        if not (bp or H.actions or H.eye or self.morph or (over and mx >= H.textRight and my >= 0 and my < H.h)) then
+            buttons = headerLists[self.playerNum]
+            if not buttons then
+                buttons = T.newList()
+                headerLists[self.playerNum] = buttons
+            end
+            if T.listDraw(self, buttons, H.buttons) then return end
+        end
         for _, b in ipairs(H.buttons) do
             local hover = over and inRect(mx, my, b.rect)
             -- a switch that is on: a lit green plate with a dark picture
             local lit = b.action and b.action.on
             -- pressed: the plate sinks a pixel into its frame, darker, for as
             -- long as the button is held and a moment after a quick click
-            local bp = self.btnPress
             local down = bp ~= nil and bp.title == b.title
                 and ((hover and isMouseButtonDown(0)) or T.anim((getTimestampMs() - bp.ms) / 120) < 1)
             local br = b.rect
             if down then br = {b.rect[1] + 1, b.rect[2] + 1, b.rect[3] - 2, b.rect[4] - 2} end
             local framePx = down and 1 or HEADER_BUTTON_FRAME
-            T.button(self, br, "", {hover = hover, framePx = framePx})
+            HEADER_BUTTON_STYLE.hover, HEADER_BUTTON_STYLE.framePx = hover, framePx
+            T.button(self, br, "", HEADER_BUTTON_STYLE)
             if lit then
                 T.rect(self, br[1], br[2], br[3], br[4], T.color.good)
                 T.tileFrame(self, br[1], br[2], br[3], br[4], hover and T.color.bright or T.color.good, 1, framePx)
@@ -1149,10 +1265,11 @@ function KnoxLootPanel:prerender()
             end
             -- (the object's own actions in green, as the game marks them)
             local c = hover and T.color.accent or (b.action and T.color.good or T.color.text)
-            if lit then c = {r = 0.08, g = 0.08, b = 0.08} end
+            if lit then c = LIT_ICON end
             drawIcon(self, down and {b.rect[1], b.rect[2] + 1, b.rect[3], b.rect[4]} or b.rect, b.icon, c)
             if hover then self.iconHint = b end
         end
+        if buttons then T.listEnd(buttons) end
     end
 end
 

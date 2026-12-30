@@ -23,9 +23,19 @@ local S = KnoxMenuSkin
 -- how dark the veil over the camp is under a screen (as under an opened news post)
 S.VEIL = 0.66
 
+-- New game, town and sandbox share the same invalidation rules. Avoid
+-- formatting a string on every frame (author, 30 Dec 2026).
+function S.layoutChanged(el)
+    if el.knoxKey == T.cell and el.knoxFonts == T.javaFonts
+            and el.knoxW == el.width and el.knoxH == el.height then return false end
+    el.knoxKey, el.knoxFonts, el.knoxW, el.knoxH = T.cell, T.javaFonts, el.width, el.height
+    return true
+end
+
 -- The game's logo is drawn by the main screen itself, under every screen it
 -- opens: left out while one is open (the menu's items are hidden then).
 local vanillaMainPrerender = MainScreen.prerender
+local logoPieces = {{}, {}, {}, {}}
 function MainScreen:prerender(...)
     local panel = self.bottomPanel
     local menuOn = T.on("menu")
@@ -82,25 +92,29 @@ function MainScreen:prerender(...)
             local top = math.max(Y0, math.min(ly, Y1))      -- where the piece above the card ends
             local bot = math.max(Y0, math.min(ly1, Y1))     -- where the piece below it begins
             local my0, my1 = math.max(Y0, top - 1), math.min(Y1, bot + 1)
-            local pieces = {
-                {X0, Y0, X1 - X0, top - Y0},                              -- above the card
-                {X0, bot, X1 - X0, Y1 - bot},                             -- below it
-                {X0, my0, math.min(lx, X1) - X0, my1 - my0},              -- left of it
-                {math.max(X0, lx1), my0, X1 - math.max(X0, lx1), my1 - my0},   -- right of it
-            }
-            for _, p in ipairs(pieces) do
+            local p1, p2, p3, p4 = logoPieces[1], logoPieces[2], logoPieces[3], logoPieces[4]
+            p1[1], p1[2], p1[3], p1[4] = X0, Y0, X1 - X0, top - Y0
+            p2[1], p2[2], p2[3], p2[4] = X0, bot, X1 - X0, Y1 - bot
+            p3[1], p3[2], p3[3], p3[4] = X0, my0, math.min(lx, X1) - X0, my1 - my0
+            local right = math.max(X0, lx1)
+            p4[1], p4[2], p4[3], p4[4] = right, my0, X1 - right, my1 - my0
+            for _, p in ipairs(logoPieces) do
                 if p[3] > 0 and p[4] > 0 then
                     el:setStencilRect(p[1], p[2], p[3], p[4])
+                    el.knoxLogoCut = true
                     draw(el, tex, x, y, w, h, a, ...)
                     el:clearStencilRect()
+                    el.knoxLogoCut = false
                 end
             end
             if ck < 1 then
                 local ux0, ux1 = math.max(X0, lx), math.min(X1, lx1)
                 if ux1 > ux0 and bot > top then
                     el:setStencilRect(ux0, top, ux1 - ux0, bot - top)
+                    el.knoxLogoCut = true
                     draw(el, tex, x, y, w, h, (a or 1) * (1 - ck), ...)
                     el:clearStencilRect()
+                    el.knoxLogoCut = false
                 end
             end
         end
@@ -110,7 +124,10 @@ function MainScreen:prerender(...)
     end
     local ok, err = pcall(vanillaMainPrerender, self, ...)
     self.drawTextureScaled = ownDraw
-    if not ok then error(err, 0) end
+    if not ok then
+        if self.knoxLogoCut then self.knoxLogoCut = false self:clearStencilRect() end
+        error(err, 0)
+    end
 end
 
 -- fields of MainScreen holding the screens that are painted
@@ -128,6 +145,7 @@ end
 -- Buttons -------------------------------------------------------------------------
 
 local vanillaRender = ISButton.render
+local buttonInk, buttonBand, buttonOpts = {}, {}, {}
 
 --- A painted button's text: Knox's capitals, dark on the sand plate under the mouse.
 function ISButton:render()
@@ -137,8 +155,9 @@ function ISButton:render()
         return vanillaRender(self)
     end
     self.title = ""
-    vanillaRender(self)   -- icons, the mouse-over callback
+    local ok, err = pcall(vanillaRender, self)   -- icons, the mouse-over callback
     self.title = title
+    if not ok then error(err, 0) end
     local font = T.fontCaps
     local text = T.upper(title)
     local w = T.measure(font, text)
@@ -155,11 +174,15 @@ function ISButton:render()
     if self.knoxPrimary and self.enable ~= false then c, f = T.color.ink, 0 end   -- a sand button: dark text always
     if self.knoxDanger then f = 0 end   -- a red one: bright text always
     local ink = T.color.ink
-    local tc = {r = c.r + (ink.r - c.r) * f, g = c.g + (ink.g - c.g) * f, b = c.b + (ink.b - c.b) * f}
+    buttonInk.r = c.r + (ink.r - c.r) * f
+    buttonInk.g = c.g + (ink.g - c.g) * f
+    buttonInk.b = c.b + (ink.b - c.b) * f
     -- (in the middle by the letters' pixels - the layout kit; it used to be
     -- the font's line moved 2 px down by eye)
-    local band = {self.titleLeft and 6 or 0, self.yoffset or 0, self.titleLeft and 0 or self.width, self.height}
-    T.label(self, text, band, tc, {font = font, align = self.titleLeft and "left" or "centre"})
+    buttonBand[1], buttonBand[2] = self.titleLeft and 6 or 0, self.yoffset or 0
+    buttonBand[3], buttonBand[4] = self.titleLeft and 0 or self.width, self.height
+    buttonOpts.font, buttonOpts.align = font, self.titleLeft and "left" or "centre"
+    T.label(self, text, buttonBand, buttonInk, buttonOpts)
 end
 
 local function skinButton(b)
@@ -325,7 +348,7 @@ end
 --- A frame of the glide: called before the element draws itself.
 function S.glideStep(el)
     local now = getTimestampMs()
-    local dt = math.min(100, now - (el.knoxGlideMs or now))
+    local dt = math.max(0, math.min(100, now - (el.knoxGlideMs or now)))
     el.knoxGlideMs = now
     local to = el.knoxGlide
     if not to then return end
@@ -413,33 +436,41 @@ local function markLayer(list)
 end
 
 --- Where a frame sliding from `from` to `to` (rects) is at `k` (0..1).
-function S.between(from, to, k)
-    local r = {}
+function S.between(from, to, k, r)
+    r = r or {}
     for i = 1, 4 do r[i] = math.floor(from[i] + (to[i] - from[i]) * k + 0.5) end
     return r
 end
 
+--- A wall-clock correction must not leave the selected card far off screen.
+function S.progress(t0, duration)
+    local elapsed = getTimestampMs() - t0
+    return elapsed < 0 and 1 or math.min(1, elapsed / duration)
+end
+
 --- How far a slide that started at `t0` is: 0..1, eased; 1 when done.
 function S.slideK(t0)
-    local t = T.anim(math.min(1, (getTimestampMs() - t0) / S.MARK_MS), "anim.newgame")
+    local t = T.anim(S.progress(t0, S.MARK_MS), "anim.newgame")
     return 1 - (1 - t) * (1 - t), t >= 1
 end
 
 function S.slideMark(list, index, x, y, w, h)
     local m = list.knoxMark
-    local rect = {x, y, w, h}
     if not m or m.index ~= index then
         -- (from where the card chosen before was drawn last)
         local was = m and m.rect
-        list.knoxMark = {index = index, t0 = getTimestampMs(), from = (was and was[2] ~= y and T.animOn("anim.newgame")) and was or nil}
+        list.knoxMark = {index = index, t0 = getTimestampMs(), rect = {},
+            from = (was and was[2] ~= y and T.animOn("anim.newgame")) and was or nil}
         m = list.knoxMark
     end
-    m.rect = rect
+    local rect = m.rect
+    rect[1], rect[2], rect[3], rect[4] = x, y, w, h
     if m.from then
         local k, done = S.slideK(m.t0)
         if not done then
             markLayer(list)
-            list.knoxMarkDraw = S.between(m.from, rect, k)
+            m.draw = S.between(m.from, rect, k, m.draw)
+            list.knoxMarkDraw = m.draw
             return
         end
         m.from = nil
@@ -630,9 +661,12 @@ end
 --- with an angle of 2 px dots, down; up while the list is open; sand under
 --- the mouse and while open. (A bare angle of dots looked of no kind of Knox's:
 --- the author, 2026-10-20.)
+local chevronBand, chevronOpts = {}, {}
 function S.chevron(ui, w, h, open, off, hot)
     local bs = h - 8
-    T.iconButton(ui, {w - bs - 4, 4, bs, bs}, open and "up" or "down", open or hot, {off = off})
+    chevronBand[1], chevronBand[2], chevronBand[3], chevronBand[4] = w - bs - 4, 4, bs, bs
+    chevronOpts.off = off
+    T.iconButton(ui, chevronBand, open and "up" or "down", open or hot, chevronOpts)
 end
 
 --- Knox's body font as a UIFont for the game's own widgets (text boxes, combo
@@ -813,9 +847,12 @@ end
 
 -- Vanilla updates version visibility in render and the corner buttons when it changes its bottom panel.
 local renderMain = MainScreen.render
-S.menuHover = S.menuHover or setmetatable({}, {__mode = "k"})
-S.menuHoverRender = S.menuHoverRender or setmetatable({}, {__mode = "k"})
-local menuHover, menuHoverRender = S.menuHover, S.menuHoverRender
+
+-- Kahlua retains keys even with __mode="k". Keep each fade with its
+-- element, and visibility requests with their screen (author, 30 Dec 2026).
+local function resetHover(state)
+    if state then state.k, state.ms, state.untilMs = nil, nil, nil end
+end
 
 local function wrapMenuDraw(original, state)
     return function(e, ...)
@@ -830,8 +867,8 @@ end
 
 -- A custom menu card can have a drawing panel and separate children.
 local function fadeMenuDraw(e, state)
-    if menuHoverRender[e] ~= state then
-        menuHoverRender[e] = state
+    if e.knoxMenuHoverRender ~= state then
+        e.knoxMenuHoverRender = state
         if e.prerender then e.prerender = wrapMenuDraw(e.prerender, state) end
         if e.render then e.render = wrapMenuDraw(e.render, state) end
     end
@@ -841,13 +878,13 @@ local function fadeMenuDraw(e, state)
 end
 
 local function hoverMenuVisible(e, key, mode, shown, now)
-    local state = menuHover[e]
+    local state = e.knoxMenuHover
     if mode ~= "hover" or not shown or not knoxUiPartAlpha then
-        if state then state.k, state.ms, state.untilMs = nil, nil, nil end
+        resetHover(state)
         return shown and mode ~= "hide" and (mode ~= "hover"
             or T.menuItemVisible(key, e:getAbsoluteX(), e:getAbsoluteY(), e:getWidth(), e:getHeight()))
     end
-    if not state then state = {key = key} menuHover[e] = state end
+    if not state then state = {} e.knoxMenuHover = state end
     local near = T.menuItemVisible(key, e:getAbsoluteX(), e:getAbsoluteY(), e:getWidth(), e:getHeight())
     local a = T.menuHoverAlpha(state, near, now)
     if a > 0 and a < 1 then fadeMenuDraw(e, state) end
@@ -890,10 +927,6 @@ local stockMenuFields = {
     "crossedDifficulty", "crossedStartTime",
 }
 local stockMenuRoots = {}
-S.modMenuHidden = S.modMenuHidden or setmetatable({}, {__mode = "k"})
-S.logoMarksHidden = S.logoMarksHidden or setmetatable({}, {__mode = "k"})
-local modMenuHidden = S.modMenuHidden
-local logoMarksHidden = S.logoMarksHidden
 
 -- A mod can put a regular button here or draw a whole card around a hit target.
 local function hasMenuButton(e, depth)
@@ -920,17 +953,13 @@ end
 
 local function menuEntryVisibility(e, allowed, hidden, frame)
     local state = hidden[e]
-    -- Older DEV sessions may already have entries hidden by the bottom-panel filter.
-    local wasSuppressed = e.knoxMenuSuppressed
-    e.knoxMenuSuppressed = nil
     if allowed then
-        if state then restoreMenuEntry(e, state, hidden)
-        elseif wasSuppressed then e:setVisible(true) end
+        if state then restoreMenuEntry(e, state, hidden) end
         return
     end
     if not state then
         local setVisible = e.setVisible
-        state = {blocked = true, requested = wasSuppressed or e:getIsVisible(),
+        state = {blocked = true, requested = e:getIsVisible(),
             ownSetVisible = rawget(e, "setVisible"), setVisible = setVisible}
         state.wrapper = function(el, visible)
             if not state.blocked then return setVisible(el, visible) end
@@ -947,6 +976,12 @@ end
 -- A-Life's ALIVE mark is a separate child and refreshes its own visibility.
 local function syncLogoMark(main)
     local mark = main.alifeAliveMark
+    local hidden = main.knoxLogoHidden
+    if hidden then
+        for e, state in pairs(hidden) do
+            if e ~= mark then restoreMenuEntry(e, state, hidden) end
+        end
+    end
     if not mark then return end
     local mode = T.on("menu") and T.choice("menu.logo") or "show"
     local opacity = 1
@@ -958,14 +993,20 @@ local function syncLogoMark(main)
         fadeMenuDraw(mark, fade)
     end
     if fade then fade.k = opacity end
-    menuEntryVisibility(mark, opacity > 0, logoMarksHidden)
+    if not hidden then
+        if opacity > 0 then return end
+        hidden = {}
+        main.knoxLogoHidden = hidden
+    end
+    menuEntryVisibility(mark, opacity > 0, hidden)
 end
 
 local filterFrame = 0
-local function filterMenuEntry(e, mode, shown, now)
-    if e.knoxMenuSuppressed or hasMenuButton(e, 0) then
+local function filterMenuEntry(e, mode, shown, now, hidden, fades)
+    if hasMenuButton(e, 0) then
         local allowed = hoverMenuVisible(e, "menu.mods", mode, shown, now)
-        menuEntryVisibility(e, allowed, modMenuHidden, filterFrame)
+        if fades and e.knoxMenuHover then fades[e.knoxMenuHover] = filterFrame end
+        menuEntryVisibility(e, allowed, hidden, filterFrame)
     end
 end
 
@@ -1076,33 +1117,43 @@ end
 
 local function modMenuVisibility(main, now)
     local mode = T.on("menu") and T.choice("menu.mods") or "show"
-    local shown = main.bottomPanel:getIsVisible()
     fitHiddenPzoptRow(main, mode)
+    local hidden, fades = main.knoxModMenuHidden, main.knoxModFades
     if mode == "show" then
-        for _, state in pairs(menuHover) do
-            if state.key == "menu.mods" then state.k, state.ms, state.untilMs = nil, nil, nil end
+        if fades then
+            for state in pairs(fades) do resetHover(state) end
+            main.knoxModFades = nil
         end
-        if not shown then return end
-        for e, state in pairs(modMenuHidden) do restoreMenuEntry(e, state, modMenuHidden) end
+        if hidden and main.bottomPanel:getIsVisible() then
+            for e, state in pairs(hidden) do restoreMenuEntry(e, state, hidden) end
+            main.knoxModMenuHidden = nil
+        end
+        return
     end
+    if not hidden then hidden = {} main.knoxModMenuHidden = hidden end
+    if not fades and mode == "hover" then fades = {} main.knoxModFades = fades end
+    local shown = main.bottomPanel:getIsVisible()
     filterFrame = filterFrame + 1
     for _, b in pairs(main.bottomPanel:getChildren()) do
-        if b ~= main.abutton and b ~= main.alifeAliveMark and not stockMenuItems[b.internal]
-            and (mode ~= "show" or b.knoxMenuSuppressed) then
-            filterMenuEntry(b, mode, shown, now)
+        if b ~= main.abutton and b ~= main.alifeAliveMark and not stockMenuItems[b.internal] then
+            filterMenuEntry(b, mode, shown, now, hidden, fades)
         end
     end
-    if mode == "show" then return end
     for _, name in ipairs(stockMenuFields) do
         local e = main[name]
         if e then stockMenuRoots[e] = true end
     end
     for _, e in pairs(main:getChildren()) do
-        if not stockMenuRoots[e] then filterMenuEntry(e, mode, shown, now) end
+        if not stockMenuRoots[e] then filterMenuEntry(e, mode, shown, now, hidden, fades) end
     end
     for e in pairs(stockMenuRoots) do stockMenuRoots[e] = nil end
-    for e, state in pairs(modMenuHidden) do
-        if state.frame ~= filterFrame then restoreMenuEntry(e, state, modMenuHidden) end
+    for e, state in pairs(hidden) do
+        if state.frame ~= filterFrame then restoreMenuEntry(e, state, hidden) end
+    end
+    if fades then
+        for state, frame in pairs(fades) do
+            if frame ~= filterFrame then resetHover(state) fades[state] = nil end
+        end
     end
 end
 -- A single corner button uses the lower row (the author, 2026-12-11).
@@ -1138,7 +1189,9 @@ function MainScreen:render(...)
     local now = getTimestampMs()
     modMenuVisibility(self, now)
     if not menuOn then
-        for _, state in pairs(menuHover) do state.k, state.ms, state.untilMs = nil, nil, nil end
+        if self.termsOfService then resetHover(self.termsOfService.knoxMenuHover) end
+        if self.reportBug then resetHover(self.reportBug.knoxMenuHover) end
+        if self.versionBtn then resetHover(self.versionBtn.knoxMenuHover) end
         return
     end
     local shown = self.bottomPanel:getIsVisible()

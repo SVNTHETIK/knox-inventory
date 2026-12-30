@@ -7,10 +7,13 @@ function knoxMeasureModel() return "-" end
 Events.OnTick = {Add = function(fn) saveTick = fn end, Remove = noop}
 KnoxModId = "KnoxInventoryBeta"
 old, fresh = {}, {}
-key, index, preset = "knox_settings.txt", "knox_presets/index.txt", "knox_presets/Тест.txt"
+-- Kahlua loadstring truncates non-ASCII source literals to their low bytes.
+-- Build the same Unicode file name as the game's reader returns.
+testName = string.char(1058, 1077, 1089, 1090) .. ".txt"
+key, index, preset = "knox_settings.txt", "knox_presets/index.txt", "knox_presets/" .. testName
 if scenario ~= "clean" then
     old[key] = "firstrun=1\r\nextra.unknown=value\r\nmenu.mods=show\r\n"
-    old[index] = "preset = Тест.txt on\r\nedit = Тест.txt\r\n"
+    old[index] = "preset = " .. testName .. " on\r\nedit = " .. testName .. "\r\n"
     old[preset] = "# Knox Inventory preset\r\nBase.Pen = 2x3\r\n"
     old["knox_overrides.txt"] = "Base.Coin = 1x2\r\n"
     old["knox_sizes.txt"] = "Old.Model=-\r\n"
@@ -36,17 +39,27 @@ function api:reader(name)
     if name == badRead or not data then return nil end
     local pos = 1
     return {readLine = function()
+        if name == throwRead and pos > 1 then error("read interrupted") end
         if pos > #data then return nil end
         local stop = string.find(data, "\n", pos, true) or (#data + 1)
         local line = string.sub(data, pos, stop - 1)
         pos = stop + 1
         return (string.gsub(line, "\r$", ""))
-    end, close = noop}
+    end, close = function() lastClosed = name return name ~= badClose end}
 end
 function api:exists(name) return fresh[name] ~= nil or old[name] ~= nil end
 function api:delete(name) fresh[name] = nil return true end
 function api:writer(name)
+    writeCount = (writeCount or 0) + 1
     fresh[name] = ""
+    if name == shortWrite then
+        shortWrite = nil
+        local wrote = false
+        return {write = function(_, s)
+            if not wrote then fresh[name] = s wrote = true end
+            if throwWrite then error("write interrupted") end
+        end, close = function() failedClosed = true end}
+    end
     return self:appender(name)
 end
 function api:appender(name)

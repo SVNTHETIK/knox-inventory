@@ -9,10 +9,12 @@ require "ISUI/ISPanel"
 require "ISUI/ISWorldObjectContextMenu"
 require "Knox/KnoxTheme"
 require "Knox/KnoxWindowDrag"
+require "Knox/KnoxStove"
 
 KnoxStoveWindow = KnoxStoveWindow or ISPanel:derive("KnoxStoveWindow")
 local W = KnoxStoveWindow
 local T = KnoxTheme
+local S = KnoxStove
 local inRect = T.inRect
 
 local TEMPS, TIMES = T.OVEN_TEMPERATURES, T.OVEN_TIMERS
@@ -76,22 +78,121 @@ function W:powered()
     return c ~= nil and c:isPowered()
 end
 
---- Minutes left on the timer (as set, while it isn't running).
-function W:minutes()
-    local t, run = self.oven:getTimer() or 0, self.oven:isRunningFor() or 0
-    if run > 0 then return math.max(0, math.ceil((t - run) / 60)) end
-    return t / 60
+-- Audit, 2026-12-30. An unconfirmed drag belongs to this window only.
+-- Chain quick wheel notches against the previous request until the native
+-- sync catches up, a different value arrives or the short wait expires.
+local function pending(self, field, raw)
+    local q = self.sent and self.sent[field]
+    if not q then return nil end
+    -- Five minutes selected with four left looks like an instant
+    -- confirmation until B42 resets the elapsed time. The next notch
+    -- must start at five even if the native sync is still in flight.
+    local restarted = q.restart and self.oven:Activated() and self.oven:isRunningFor() >= q.restart
+    if (raw == q.value and not restarted) or not q.seen[raw] or getTimestampMs() - q.at >= 1500 then
+        self.sent[field] = nil
+        return nil
+    end
+    return q
 end
 
-function W:tempIndex() return nearest(TEMPS[self.kind], self.oven:getMaxTemperature() or 0) end
+local function current(self, field)
+    local oven, raw = self.oven
+    if field == "temp" then raw = oven:getMaxTemperature()
+    elseif field == "time" then raw = oven:getTimer()
+    else raw = oven:Activated() end
+    local q = pending(self, field, raw)
+    if q then return q.value end
+    return raw
+end
+
+--- Minutes left on the timer (as set, while it isn't running).
+function W:minutes()
+    if self.preview and self.preview.field == "time" then return self.preview.value / 60 end
+    local t = self.oven:getTimer() or 0
+    local q = pending(self, "time", t)
+    if q then return q.value / 60 end
+    if t <= 0 then return 0 end
+    return math.max(0, math.ceil((t - (self.oven:isRunningFor() or 0)) / 60))
+end
+
+function W:tempIndex()
+    local t = self.preview and self.preview.field == "temp" and self.preview.value or current(self, "temp")
+    return nearest(TEMPS[self.kind], t or 0)
+end
 function W:timeIndex() return nearest(TIMES[self.kind], self:minutes()) end
 
 function W:tempText(v)
     return T.ovenTemperatureText(v, getCore():isCelsius())
 end
 
+-- Audit, 2026-12-30. An item can vanish between the frame and mouse-up.
+local function inReach(self)
+    local oven, chr = self.oven, self.character
+    local square = oven and oven:getSquare()
+    return square and oven:getObjectIndex() >= 0 and T.windowPlayer(chr, self.playerNum)
+        and math.floor(chr:getZ()) == square:getZ() and chr:DistTo(oven:getX(), oven:getY()) <= 3
+end
+
+-- Watching the stove from three tiles away is fine. Operating it needs
+-- the same unobstructed adjacent tile as the game's walk-up action.
+local function canOperate(self)
+    local oven = self.oven
+    return not self.foldMs and inReach(self)
+        and oven:getContainer() and not oven:isBroken() and S.canUse(self.character, oven:getSquare())
+end
+
+local function request(self, field, value, done, wheel)
+    local oven = self.oven
+    local q = self.preview
+    if done then self.preview = nil end
+    if (done or not q) and not canOperate(self) then return end
+    if not q then
+        if not field then return end
+        local sq = oven:getSquare()
+        q = {field = field, before = current(self, field), on = current(self, "power"), value = value,
+            x = sq:getX(), y = sq:getY(), z = sq:getZ(), index = oven:getObjectIndex(),
+            sprite = oven:getSpriteName() or "", micro = self.kind == "microwave"}
+    elseif field then
+        if q.field ~= field then return end
+        q.value = value
+    end
+    if not done then self.preview = q return end
+    local sq = oven:getSquare()
+    if q.index ~= oven:getObjectIndex() or (oven:getSpriteName() or "") ~= q.sprite
+            or sq:getX() ~= q.x or sq:getY() ~= q.y or sq:getZ() ~= q.z
+            or q.on ~= current(self, "power") then return end
+    local sent = self.sent
+    -- Our own previous click may have been confirmed during this drag.
+    -- Only the server knows whether it supplied this exact new default.
+    if q.before ~= current(self, q.field) and not (sent and getTimestampMs() - sent.at < 1500
+            and (sent.field == "power" or (sent.field == "temp" and q.field == "time"))) then return end
+    -- Choosing the original five minutes with four left is a new countdown.
+    if q.before == q.value and not (q.field == "time" and q.on and q.value > 0
+            and oven:isRunningFor() > 0) then return end
+    sent = sent or {}
+    local wait = sent[q.field] or {seen = {}}
+    wait.seen[q.before] = true
+    local elapsed = q.field == "time" and q.on and q.value == oven:getTimer() and oven:isRunningFor()
+    wait.restart = elapsed and elapsed > 0 and elapsed or nil
+    wait.value, wait.at = q.value, getTimestampMs()
+    -- Zero switches an active microwave off. It is not a skippable stop.
+    local dial = wheel and not (q.micro and q.on and q.field == "time" and q.value == 0) and q.field
+    KnoxCommandOrder.stamp(sent, q, 1500, wait.at, dial)
+    sent.field = q.field
+    sent[q.field] = wait
+    self.sent = sent
+    sendClientCommand(self.character, "Knox", "stove", q)
+end
+
 --- Write the sliders' stops into the stove; `done`: tell the game it is settled.
-function W:apply(tempI, timeI, done)
+function W:apply(tempI, timeI, done, wheel)
+    if isClient() then
+        if tempI then request(self, "temp", TEMPS[self.kind][tempI], done, wheel)
+        elseif timeI then request(self, "time", TIMES[self.kind][timeI] * 60, done, wheel)
+        else request(self, nil, nil, done) end
+        return
+    end
+    if not canOperate(self) then return end
     local oven = self.oven
     if tempI then oven:setMaxTemperature(TEMPS[self.kind][tempI]) end
     if timeI then oven:setTimer(TIMES[self.kind][timeI] * 60) end
@@ -100,9 +201,10 @@ function W:apply(tempI, timeI, done)
 end
 
 function W:toggle()
-    if not self:powered() then return end
+    if self.preview or not canOperate(self) or not self:powered() then return end
     local oven = self.oven
     if self.kind == "stove" then self.character:playSound("ToggleStove") end   -- (the game's microwave switch is silent)
+    if isClient() then request(self, "power", not current(self, "power"), true) return end
     sendClientCommand(self.character, "stove", "setOvenParamsAndToggle",
         {x = oven:getX(), y = oven:getY(), z = oven:getZ(), timer = oven:getTimer(), maxTemperature = oven:getMaxTemperature()})
 end
@@ -124,11 +226,12 @@ local function drawSlider(ui, r, n, index, hot)
     T.rect(ui, kx - math.floor(kw / 2), y, kw, h, hot and T.color.bright or T.color.accent)
 end
 
+local powerStyle = {}
 function W:prerender()
     if T.unfold(self) then return end   -- opening or closing: only its plate
-    local oven, chr = self.oven, self.character
+    local oven = self.oven
     -- walked away, the stove is gone, or the character is dead (as the TV's and the radio's windows)
-    if not oven or not oven:getSquare() or chr:isDead() or chr:DistTo(oven:getX(), oven:getY()) > 3 then
+    if not inReach(self) then
         self:close()
         return
     end
@@ -147,22 +250,21 @@ function W:prerender()
     T.closeButton(self, R.x[1], R.x[2], R.x[3], over and inRect(mx, my, R.x))
 
     local temps, times = TEMPS[self.kind], TIMES[self.kind]
-    local ti, mi = self:tempIndex(), self:timeIndex()
+    local minutes = self:minutes()
+    local ti, mi = self:tempIndex(), nearest(times, minutes)
     T.text(self, T.upper(getText("IGUI_Temperature")), pad * 2, R.tempLabelY, T.color.dim, T.fontCaps)
     T.textRight(self, self:tempText(temps[ti]), w - pad * 2, R.tempLabelY, T.color.accent, T.fontCaps)
     drawSlider(self, R.temp, #temps, ti, self.sliding == "temp" or (over and inRect(mx, my, R.temp)))
 
     T.text(self, T.upper(getText("IGUI_Timer")), pad * 2, R.timeLabelY, T.color.dim, T.fontCaps)
-    local minutes = self:minutes()
-    local running = (oven:isRunningFor() or 0) > 0
     local timeText = (minutes <= 0) and getText("IGUI_Knox_Stove_NoTimer")
-        or (tostring(running and minutes or times[mi]) .. " " .. getText("IGUI_Knox_Minutes"))
+        or (tostring(minutes) .. " " .. getText("IGUI_Knox_Minutes"))
     T.textRight(self, timeText, w - pad * 2, R.timeLabelY, T.color.accent, T.fontCaps)
     drawSlider(self, R.time, #times, mi, self.sliding == "time" or (over and inRect(mx, my, R.time)))
 
     local on, powered = oven:Activated(), self:powered()
-    T.button(self, R.power, getText(on and "ContextMenu_Turn_Off" or "ContextMenu_Turn_On"),
-        {primary = on, hover = over and inRect(mx, my, R.power), disabled = not powered})
+    powerStyle.primary, powerStyle.hover, powerStyle.disabled = on, over and inRect(mx, my, R.power), not powered
+    T.button(self, R.power, getText(on and "ContextMenu_Turn_Off" or "ContextMenu_Turn_On"), powerStyle)
     local status, color
     if not powered then
         status, color = getText("IGUI_Knox_Stove_NoPower"), T.color.bad
@@ -246,10 +348,15 @@ function W:onMouseWheel(del)
     local R = self.R
     local x, y = self:getMouseX(), self:getMouseY()
     local dir = del > 0 and -1 or 1
+    local drag = isClient() and self.sliding
     if y >= R.timeLabelY and y < R.power[2] then
-        self:apply(nil, math.max(1, math.min(#TIMES[self.kind], self:timeIndex() + dir)), true)
+        if not drag or drag == "time" then
+            self:apply(nil, math.max(1, math.min(#TIMES[self.kind], self:timeIndex() + dir)), not drag, not drag)
+        end
     elseif y >= R.tempLabelY and y < R.timeLabelY then
-        self:apply(math.max(1, math.min(#TEMPS[self.kind], self:tempIndex() + dir)), nil, true)
+        if not drag or drag == "temp" then
+            self:apply(math.max(1, math.min(#TEMPS[self.kind], self:tempIndex() + dir)), nil, not drag, not drag)
+        end
     end
     return true
 end
@@ -263,6 +370,12 @@ function W:onKeyRelease(key)
 end
 
 function W:close()
+    -- Esc or a second window can close the panel before the normal mouse
+    -- release. Finish a pending adjustment once, while still in reach.
+    if self.sliding or self.preview then
+        self.sliding = nil
+        self:apply(nil, nil, true)
+    end
     W.lastX, W.lastY = self:getX(), self:getY()
     T.fold(self, function(w)
         w:setVisible(false)
@@ -274,7 +387,10 @@ end
 --- Open in place of the game's window.
 function W.open(character, oven, microwave)
     if W.instance then
-        if W.instance.oven == oven then W.instance:bringToTop() return W.instance end
+        if W.instance.oven == oven and W.instance.character == character then
+            W.instance:bringToTop()
+            return W.instance
+        end
         W.instance:close()
     end
     T.ensure()

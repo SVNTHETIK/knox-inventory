@@ -17,6 +17,7 @@ require "Knox/KnoxTheme"
 require "Knox/KnoxThread"
 require "Knox/KnoxDrag"
 require "Knox/KnoxTooltip"
+if not KnoxSort then require "Knox/KnoxSort" end
 
 local T = KnoxTheme
 local DRAG_START_PX = 5
@@ -117,21 +118,48 @@ function E.isHiddenItem(item)
 end
 
 --- Worn items sorted into slots, outermost first: {slotId = {items...}}.
-function E.collect(player, reuse)
-    -- Same panel, same slot arrays. Refresh the actual worn items even when
-    -- their number stayed the same (audit, 2026-12-13).
+--- Compare the actual items, locations and visibility. A client can receive
+--- a replacement at the same count and even the same ID (audit, 2026-12-30).
+function E.collect(player, reuse, cache)
     local out = reuse or {}
-    local orders = {}
+    cache = cache or {}
+    local worn = player:getWornItems()
+    local count = worn:size()
+    local changed = cache.out ~= out or cache.slots ~= E.SLOTS or cache.count ~= count
+    for i = 1, count do
+        local w = worn:get(i - 1)
+        local item, loc = w:getItem(), w:getLocation()
+        local row = cache[i]
+        if not row then row = {} cache[i] = row end
+        if loc ~= row.loc or not row.name then
+            row.loc, row.name = loc, E.norm(loc)
+            row.skip = isHiddenLoc(row.name)
+            changed = true
+        end
+        local hidden = not item or row.skip or E.isHiddenItem(item)
+        if item ~= row.item or hidden ~= row.hidden then
+            row.item, row.hidden = item, hidden
+            changed = true
+        end
+    end
+    if not changed then return out end
+    for i = count + 1, cache.count or 0 do cache[i] = nil end
+    cache.count, cache.slots, cache.out = count, E.SLOTS, out
+    cache.revision = (cache.revision or 0) + 1
+    local orders = cache.orders
+    if orders then table.wipe(orders)
+    else
+        orders = {}
+        cache.orders = orders
+        cache.outerFirst = function(a, b) return orders[a] < orders[b] end
+    end
     for id in pairs(E.SLOTS) do
         if out[id] then table.wipe(out[id]) else out[id] = {} end
     end
-    local worn = player:getWornItems()
-    for i = 0, worn:size() - 1 do
-        local w = worn:get(i)
-        local item = w:getItem()
-        local n = E.norm(w:getLocation())
-        if item and not isHiddenLoc(n) and not E.isHiddenItem(item) then
-            local m = E.locOf(n)
+    for i = 1, count do
+        local row = cache[i]
+        if not row.hidden then
+            local item, m = row.item, E.locOf(row.name)
             if m then
                 table.insert(out[m.slot], item)
                 orders[item] = m.order
@@ -141,10 +169,9 @@ function E.collect(player, reuse)
             end
         end
     end
-    local function outerFirst(a, b) return orders[a] < orders[b] end
     for id in pairs(E.SLOTS) do
         local slot = out[id]
-        if #slot > 1 then table.sort(slot, outerFirst) end
+        if #slot > 1 then KnoxSort(slot, cache.outerFirst) end
     end
     return out
 end
@@ -192,12 +219,10 @@ function E.replacedBy(player, item, fresh)
     return out
 end
 
-local function addWearTargets(set, items, player, replace)
-    for _, it in ipairs(items) do
-        if E.wearLoc(it) ~= "" and not KnoxGrid.isEquippedNow(it, player) then
-            add(set, E.wearTarget(it))
-            for _, r in ipairs(E.replacedBy(player, it)) do replace[r] = true end
-        end
+local function addWearTarget(set, it, player, replace)
+    if E.wearLoc(it) ~= "" and not KnoxGrid.isEquippedNow(it, player) then
+        add(set, E.wearTarget(it))
+        for _, r in ipairs(E.replacedBy(player, it)) do replace[r] = true end
     end
 end
 
@@ -275,7 +300,7 @@ local function hintsOf(option, menu, set, player, replace)
             end
         end
     elseif f == ISInventoryPaneContextMenu.onWearItems or option.name == getText("ContextMenu_Wear") then
-        addWearTargets(set, targetItems(), player, replace)
+        for _, it in ipairs(targetItems()) do addWearTarget(set, it, player, replace) end
     elseif f == ISInventoryPaneContextMenu.OnPrimaryWeapon then
         add(set, "hand1")
     elseif f == ISInventoryPaneContextMenu.OnSecondWeapon then
@@ -308,9 +333,21 @@ end
 
 local wearProgressSlot, wearProgress, wearPreview
 
+function E.releaseHints()
+    table.wipe(E.hint)
+    table.wipe(E.arriving)
+    table.wipe(E.replace)
+    E.handHintMode = nil
+    replaced = {ms = -1000}
+    wearProgressSlot, wearProgress, wearPreview = nil, nil, nil
+end
+
 --- Called once a frame by the screen, after KnoxGrid.updateUse.
 function E.updateHints(player)
-    local hint, arriving, replace = {}, {}, {}
+    local hint, arriving, replace = E.hint, E.arriving, E.replace
+    table.wipe(hint)
+    table.wipe(arriving)
+    table.wipe(replace)
     if KnoxContextMenu then
         local option, menu = KnoxContextMenu.hoveredOption()
         if option then hintsOf(option, menu, hint, player, replace) end
@@ -320,7 +357,7 @@ function E.updateHints(player)
     if KnoxDrag.isActive() then item = KnoxDrag.entity.item end
     E.handHintMode = nil
     if item then
-        addWearTargets(hint, {item}, player, replace)
+        addWearTarget(hint, item, player, replace)
         local primary = item == player:getPrimaryHandItem()
         local secondary = item == player:getSecondaryHandItem()
         local attached = KnoxGrid.hotbarSlot(item, player)
@@ -349,15 +386,6 @@ function E.updateHints(player)
             end
         end
     end
-    E.hint, E.arriving, E.replace = hint, arriving, replace
-end
-
---- Would any of these items be taken off by the hinted move?
-function E.isReplaced(items)
-    for _, it in ipairs(items) do
-        if E.replace[it] then return true end
-    end
-    return false
 end
 
 --- Should slot `id` show the breathing frame?
@@ -471,7 +499,7 @@ function E.candidates(holder, player, fits, includeNearby)
         if fits(it) then table.insert(list, it) end
     end
     if roots then addNearby(list, roots, player, fits) end
-    table.sort(list, function(a, b) return a:getDisplayName() < b:getDisplayName() end)
+    KnoxSort(list, function(a, b) return a:getDisplayName() < b:getDisplayName() end)
     holder.knoxCandidates = {ms = now, list = list, roots = roots, searching = searching}
     return list
 end
@@ -493,12 +521,19 @@ end
 function E.wearSourceOf(item, player)
     local source = E.gridSourceOf(item, player)
     local container = item:getContainer()
-    if source or not container then return source end
+    -- A member can still carry its old coordinates after two stacks
+    -- are merged. Prefer the actual tile, even for an already saved bag.
+    if not container or (source and not KnoxGrid.isStackable(item)) then return source end
     local layout = KnoxGrid.build(container, player, true)
     for _, tile in ipairs(layout.placed) do
-        if tile.item == item and not tile.ghost and not tile.reserved then
-            return {kind = "grid", key = layout.key, container = container,
-                x = tile.x, y = tile.y, r = tile.r or 0}
+        if not tile.ghost and not tile.reserved then
+            -- An editor stack can supply any one of its clean shirts.
+            for _, member in ipairs(tile.items) do
+                if member == item then
+                    return {kind = "grid", key = layout.key, container = container,
+                        x = tile.x, y = tile.y, r = tile.r or 0}
+                end
+            end
         end
     end
     return nil
@@ -683,6 +718,8 @@ function KnoxEquipSlot:contents()
     local real = self.stillHere
     if not real then real = {} self.stillHere = real end   -- existing DEV slot
     if real[1] then table.wipe(real) end
+    local moves = self.panel.pendingNow
+    if moves.epoch and moves.epoch == KnoxGrid.pendingEpoch and not moves[1] then return all end
     if #all == 0 or (#all == 1 and not KnoxGrid.pendingOf(all[1])) then
         real = all
     elseif #all > 1 then
@@ -691,15 +728,15 @@ function KnoxEquipSlot:contents()
             if not KnoxGrid.pendingOf(it) then real[#real + 1] = it end
         end
     end
-    local leaving, progress = KnoxGrid.leavingSlot(self.panel.pendingNow, self:targetId())
+    local leaving, progress = KnoxGrid.leavingSlot(moves, self:targetId())
     return real, leaving, progress
 end
 
 --- Index of the layer shown: the one the hinted move would take off (so its
 --- red mark is seen), else the chosen one.
 function KnoxEquipSlot:shownIndex(items)
-    for i, it in ipairs(items) do
-        if E.replace[it] then return i end
+    for i = 1, #items do
+        if E.replace[items[i]] then return i, true end
     end
     if self.layer > #items then self.layer = math.max(1, #items) end
     return self.layer
@@ -800,16 +837,15 @@ function KnoxEquipSlot:render()
     local arriving = wearProgressSlot == id and wearPreview
     local preview = arriving or leaving
     if arriving then progress = wearProgress end
-    local idx = self:shownIndex(items)
+    local idx, replaced = self:shownIndex(items)
     local item = items[idx]
     local over = self:isMouseOver()
-    local player = self:player()
     local alpha = 1
     local twoHandGhost = false
     local dragged = false
     if preview then
         item, alpha = preview, 0.4
-    elseif self.kind == "hand" and inBoth(player, item) then
+    elseif self.kind == "hand" and inBoth(self:player(), item) then
         -- The shared slot owns the item's picture (the author, 2026-12-11).
         twoHandGhost = true
     elseif item and KnoxDrag.entity and KnoxDrag.entity.item == item then
@@ -897,7 +933,7 @@ function KnoxEquipSlot:render()
     end
     -- Keep both the tint and the breathing target orange on a displaced layer.
     local replacement
-    if not preview and E.isReplaced(items) then
+    if not preview and replaced then
         if self.kind == "wear" then replacement = T.color.wearReplace end
         T.replaceMark(self, 0, 0, w, h, E.SLOT_FRAME, replacement or slotHintColor(id, T.color.bad))
     end
@@ -913,7 +949,8 @@ function KnoxEquipSlot:render()
     end
     local use = live and KnoxGrid.useOf(items)
     if use then T.inUse(self, 0, 0, w, h, use, E.SLOT_FRAME) end
-    if KnoxGrid.arrivingSlot(self.panel.pendingNow, id) or E.isHinted(id) then
+    local moves = self.panel.pendingNow
+    if ((not moves.slots or moves.slots[1]) and KnoxGrid.arrivingSlot(moves, id)) or E.isHinted(id) then
         local color = replacement or (E.hint[id] and slotHintColor(id, T.color.accent))
         T.target(self, 0, 0, w, h, color, nil, E.SLOT_FRAME)
     end
@@ -1020,6 +1057,18 @@ function KnoxEquipSlot:pickFn()
             return
         end
         local source = E.gridSourceOf(it, player)
+        local c = it:getContainer()
+        if c ~= player:getInventory() and KnoxGrid.onCharacter(c, player)
+                and (not source or KnoxGrid.isStackable(it)) then
+            -- A hand pick can reach a carried bag that has never been
+            -- opened. Keep that cell without displacing another hand.
+            source = E.wearSourceOf(it, player)
+            if source then
+                source.quickHand = true
+                slot:equip(it, source)
+                return
+            end
+        end
         if slot.kind == "both" then E.equipBoth(player, it, source)
         elseif slot.kind == "hand" then E.equipHand(player, it, slot.arg, source) end
     end
@@ -1027,6 +1076,10 @@ end
 
 function KnoxEquipSlot:onMouseUp(x, y)
     if KnoxDrag.isActive() then
+        if not KnoxDrag.canEquip(self:player()) then
+            KnoxDrag.cancel()
+            return true
+        end
         local e = KnoxDrag.entity
         -- a part onto the gun held here: it goes on the gun, the gun stays in hand (the author 2026-11-14)
         local gun = self:liveItem()
@@ -1112,6 +1165,7 @@ function KnoxEquipmentPanel:new(x, y, w, h, playerNum)
     o.playerNum = playerNum
     o.background = false
     o.worn = {}
+    o.wornCache = {}
     o.slots = {}
     o.mmbWas = isMouseButtonDown(2)
     o.pendingNow = {}
@@ -1140,7 +1194,7 @@ function KnoxEquipmentPanel:createChildren()
     local titleH = T.fontH(T.fontHeader)
     local top = pad + titleH + gm
     self.top = top
-    self.worn = E.collect(self:player())
+    self.worn = E.collect(self:player(), self.worn, self.wornCache)
 
     -- left column: 6 square slots; right column: 5 slots stretched to the same height
     local mh = 6 * S + 5 * g
@@ -1162,6 +1216,7 @@ function KnoxEquipmentPanel:createChildren()
     self.modelBox = {x = mx, y = top, w = mw, h = mh}
     local av = ISUI3DModel:new(mx, top, mw, mh)
     av:initialise()
+    if T.ownAvatar then T.ownAvatar(self.screen, av) end
     av:instantiate()
     av:setDirection(IsoDirections.S)
     av:setIsometric(false)
@@ -1175,6 +1230,7 @@ function KnoxEquipmentPanel:createChildren()
     local panel = self
     av.onMouseUp = function(model, x, y)
         if KnoxDrag.isActive() then
+            if not KnoxDrag.canEquip(panel:player()) then KnoxDrag.cancel() return true end
             local item = KnoxDrag.entity.item
             local fromBody = KnoxDrag.entity.fromBody
             local source = KnoxDrag.sourceInfo()
@@ -1262,22 +1318,56 @@ local function tryOnItem(panel, player, now)
     if panel.fitClothing then return tip.item end
 end
 
-local function lookSignature(player, hands, fitting)
-    local parts = {hands or ""}
-    local worn = player:getWornItems()
-    for i = 0, worn:size() - 1 do
-        local it = worn:get(i):getItem()
-        if it == fitting then fitting = nil end   -- already worn: no preview rebuild
-        if it then table.insert(parts, tostring(it:getID())) end
+-- The same item can move to another slot without its ID changing. Keep
+-- references and slots instead of joining all IDs every frame (2026-12-30).
+local function lookList(old, list, fitting)
+    local n = list:size()
+    local changed = old.count ~= n
+    local locations = old.locations
+    if not locations then locations = {} old.locations = locations end
+    for i = 1, n do
+        local entry = list:get(i - 1)
+        local it = entry:getItem()
+        local loc = entry.getLocation and entry:getLocation()
+        if it == fitting then fitting = nil end
+        if it ~= old[i] or loc ~= locations[i] then
+            old[i], locations[i] = it, loc
+            changed = true
+        end
     end
-    local attached = player:getAttachedItems()
-    for i = 0, attached:size() - 1 do
-        local it = attached:get(i):getItem()
-        if it then table.insert(parts, "a" .. tostring(it:getID())) end
+    for i = n + 1, old.count or 0 do old[i], locations[i] = nil, nil end
+    old.count = n
+    return changed, fitting
+end
+
+local function lookChanged(panel, player, hands, fitting, cache)
+    local old = panel.look
+    if not old then old = {attached = {}} panel.look = old end
+    local primary, secondary = player:getPrimaryHandItem(), player:getSecondaryHandItem()
+    local changed = lookList(old.attached, player:getAttachedItems())
+    if cache then
+        -- The panel just checked every worn item in collect.
+        if old.cache ~= cache or old.revision ~= cache.revision then
+            old.cache, old.revision, old.worn = cache, cache.revision, nil
+            changed = true
+        end
+        if fitting then
+            for i = 1, cache.count do
+                if cache[i].item == fitting then fitting = nil break end
+            end
+        end
+    else
+        old.cache = nil
+        old.worn = old.worn or {}
+        local wornChanged
+        wornChanged, fitting = lookList(old.worn, player:getWornItems(), fitting)
+        changed = changed or wornChanged
     end
-    local p, s = player:getPrimaryHandItem(), player:getSecondaryHandItem()
-    table.insert(parts, "p" .. (p and tostring(p:getID()) or "-") .. "s" .. (s and tostring(s:getID()) or "-"))
-    return table.concat(parts, ","), fitting
+    if old.player ~= player or old.hands ~= hands or old.primary ~= primary or old.secondary ~= secondary then
+        old.player, old.hands, old.primary, old.secondary = player, hands, primary, secondary
+        changed = true
+    end
+    return changed, fitting
 end
 
 -- Author, 2026-12-29. Both poses are live only during the dissolve. The
@@ -1288,6 +1378,7 @@ local function fittingModel(panel)
     local b = panel.modelBox
     local av = ISUI3DModel:new(b.x, b.y, b.w, b.h)
     av:initialise()
+    if T.ownAvatar then T.ownAvatar(panel.screen, av) end
     av:instantiate()
     av:setIsometric(false)
     av:setZoom(0)
@@ -1317,20 +1408,19 @@ local function dress(av, player, hands, item, original)
     av:setCharacter(player)
 end
 
-function KnoxEquipmentPanel:updateModel(player)
+function KnoxEquipmentPanel:updateModel(player, cache)
     local av, other = self.model, self.fitModel
     local hands = knoxAvatarHands(player)
     local now = getTimestampMs()
     local candidate, original = tryOnItem(self, player, now)
-    local sig, fitting = lookSignature(player, hands, candidate)
     if not other and self.fitItem then
         -- DEV reload from the original single-model fitting.
-        self.fitItem, self.lookSig = nil, nil
+        self.fitItem, self.look = nil, nil
     end
-    local changed = sig ~= self.lookSig
+    local changed, fitting = lookChanged(self, player, hands, candidate, cache)
     local refresh = changed or now - (self.lookMs or 0) > LOOK_MS
     if refresh then
-        self.lookSig, self.lookMs = sig, now
+        self.lookMs = now
         dress(av, player, hands)
     end
     -- In a car keep the standing pose instead of copying the seat's skeleton.
@@ -1394,7 +1484,8 @@ local panelLists = {}
 
 function KnoxEquipmentPanel:prerender()
     local player = self:player()
-    self.worn = E.collect(player, self.worn)
+    self.wornCache = self.wornCache or {}   -- existing DEV panel
+    self.worn = E.collect(player, self.worn, self.wornCache)
     self.pendingNow = KnoxGrid.pendingList()   -- read by the slots while they draw
 
     -- Author, 2026-12-26: poll once for the panel, inspect the displayed layer.
@@ -1411,14 +1502,11 @@ function KnoxEquipmentPanel:prerender()
     end
     self.mmbWas = mmb
 
-    self:updateModel(player)
-
+    self:updateModel(player, self.wornCache)
 
     local w = self:getWidth()
     local pad = T.pad
     local fh = T.fontH(T.fontHeader)
-    local ft = T.fontH(T.fontText)
-
     -- title: section name and who we are
     -- (the name and the day put together when the day changes, not every frame)
     local desc = player:getDescriptor()

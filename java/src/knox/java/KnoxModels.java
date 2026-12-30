@@ -120,7 +120,20 @@ public class KnoxModels {
     /** Version of the Java part, for the Lua side to check it is loaded. */
     @LuaMethod(name = "knoxJavaVersion", global = true)
     public static String knoxJavaVersion() {
-        return "242";   // Subpixel Viewpoint titles with fading edges (author, 2026-12-30)
+        return "263";   // Check personal locks throughout mixed stacks (author, 2026-12-30)
+                        // 259: DEV menu ordering on B42.23
+                        // 256: group plain items on opening, reuse the bar texture decoder
+                        // 255: keep worn clocks and choke spread, isolate cached panels
+                        // 254: keep attachments on a body's gun in sync across the loaded area
+                        // 252: keep the DEV profiler in sync after a reload
+                        // 251: exact MP flashlight charge after inserting a battery
+                        // 250: keep the owner of updated bags on a body in MP
+                        // 249: retain unchanged icons on idle grids
+                        // 248: news road
+                        // 247: camp tree animation (2026-12-30)
+                        // 244: expose snapshots through ZombieBuddy's no-arg constructor (2026-12-30)
+                        // 243: inventory snapshots, TV noise and resource lifetime (author, 2026-12-30)
+                        // 242: subpixel Viewpoint titles with fading edges (author, 2026-12-30)
                         // 240: Preview clothing extras on the inventory avatar (author, 2026-12-29)
                         // 239: Wait for Viewpoint and B42 before showing the click hint
                         // 238: Crossfade the two live outfits

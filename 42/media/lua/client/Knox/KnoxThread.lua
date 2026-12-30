@@ -45,26 +45,114 @@ local function absRect(el)
     return el:getAbsoluteX(), el:getAbsoluteY(), el:getWidth(), el:getHeight()
 end
 
+local function visible(ui)
+    -- B42 getIsVisible only tests this element, even on a hidden tab.
+    if ui.isReallyVisible then return ui:isReallyVisible() end
+    return ui:getIsVisible()
+end
+
+local function tileRect(v, e)
+    local x, y, w, h = v:tileRect(e)
+    if not x then return end
+    y = v:getAbsoluteY() + y - 1
+    local area = v.parent
+    if area and area.knoxWindow then
+        local top = area:getAbsoluteY()
+        if y + h + 1 <= top or y >= top + area:getHeight() then return end
+    end
+    return v:getAbsoluteX() + x - 1, y, w + 1, h + 1
+end
+
+local function contains(e, item)
+    if not e or e.reserved then return false end
+    if e.item == item then return true end
+    local items = e.items
+    if items and items[2] then
+        for i = 1, #items do if items[i] == item then return true end end
+    end
+    return false
+end
+
+-- Author, 2026-12-30. GridView already indexes the displayed tiles. Read
+-- current cells and geometry, never cached screen pixels. A merged stack
+-- can still contain the item after another one became its representative.
+local function hasTally(L)
+    if L.tally then for _ in pairs(L.tally) do return true end end
+end
+
+local function inView(v, item, skip)
+    if not v or v == skip or not v.layout or not visible(v) then return end
+    local L = v.layout
+    local shown = v.shown and v.shown[item]
+    if shown and L.cellAt then
+        local e = L:cellAt(shown.x, shown.y)
+        if contains(e, item) then return tileRect(v, e) end
+    elseif v.shown and not shown and not L.transient then
+        if not hasTally(L) then return end
+        local c = item.getContainer and item:getContainer()
+        if c and v.container and c ~= v.container then return end
+    end
+    -- A slot number holds no item or view alive. Validate it on every
+    -- use, including layouts that were rearranged without a rebuild.
+    local list, index = L.placed, L.threadSlot
+    if index and contains(list[index], item) then return tileRect(v, list[index]) end
+    for i = 1, #list do
+        if contains(list[i], item) then
+            L.threadSlot = i
+            return tileRect(v, list[i])
+        end
+    end
+end
+
+local EMPTY = {}
 --- Where an item is shown on screen, as an absolute rect: a grid tile, an
---- equipment slot or a quick slot. nil when not shown. `skipView` = a grid
+--- equipment slot or a quick slot. nil when not shown. 'skipView' = a grid
 --- view not to look in (a bag window's own grid).
 function KnoxThread.sourceRect(item, skipView)
-    for _, v in ipairs(KnoxActions.allViews()) do
-        if v ~= skipView and v:getIsVisible() and v.layout then
-            for _, e in ipairs(v.layout.placed) do
-                if e.item == item and not e.reserved then
-                    -- (a bag with compartments puts the tile where its compartment is)
-                    local tx, ty, tw, th = v:tileRect(e)
-                    if tx then return v:getAbsoluteX() + tx - 1, v:getAbsoluteY() + ty - 1, tw + 1, th + 1 end
-                end
+    if not item then return end
+    -- Same priority as allViews, without rebuilding collapsed grids or
+    -- copying lists for every open window on every frame.
+    local news = KnoxActions.newsViews
+    if news then
+        for i = 1, #news do
+            local x, y, w, h = inView(news[i], item, skipView)
+            if x then return x, y, w, h end
+        end
+        return
+    end
+    local s = KnoxScreen and KnoxScreen.instance
+    local sections = s and s.inventory and s.inventory.sections
+    if sections then
+        local player = s:player()
+        local active = player and KnoxActions.activeContainer(player)
+        for i = #sections, 1, -1 do
+            local v = sections[i].view
+            if v.container == active then
+                local x, y, w, h = inView(v, item, skipView)
+                if x then return x, y, w, h end
+            end
+        end
+        for i = 1, #sections do
+            local v = sections[i].view
+            if v.container ~= active then
+                local x, y, w, h = inView(v, item, skipView)
+                if x then return x, y, w, h end
             end
         end
     end
-    local s = KnoxScreen and KnoxScreen.instance
-    if not s then return nil end
+    if s and s.loot then
+        local x, y, w, h = inView(s.loot.view, item, skipView)
+        if x then return x, y, w, h end
+    end
+    local windows = KnoxContainerWindow and KnoxContainerWindow.list or EMPTY
+    for i = 1, #windows do
+        local x, y, w, h = inView(windows[i].view, item, skipView)
+        if x then return x, y, w, h end
+    end
+    if not s then return end
     if s.equipment then
-        for _, sl in ipairs(s.equipment.slots or {}) do
-            if sl:getIsVisible() then
+        for _, sl in ipairs(s.equipment.slots or EMPTY) do
+            if visible(sl) then
                 for _, it in ipairs(sl:items()) do
                     -- (held in both hands: from the both hands' slot, not the faint hands)
                     if it == item and (sl.kind ~= "hand" or sl:liveItem() == item) then return absRect(sl) end
@@ -73,9 +161,9 @@ function KnoxThread.sourceRect(item, skipView)
         end
     end
     local back = s.equipment and s.equipment.backSlot
-    if back and back:getIsVisible() and back:item() == item then return absRect(back) end
-    for _, q in ipairs(s.quickSlots or {}) do
-        if q:item() == item then return absRect(q) end
+    if back and visible(back) and back:item() == item then return absRect(back) end
+    for _, q in ipairs(s.quickSlots or EMPTY) do
+        if q:item() == item and visible(q) then return absRect(q) end
     end
     return nil
 end

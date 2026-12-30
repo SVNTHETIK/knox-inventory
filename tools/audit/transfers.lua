@@ -21,10 +21,12 @@ local function item(ft, w, h)
     function it:getContainer() return self.from end
     function it:getFullType() return self.ft end
     function it:getModData() return self.data end
+    function it:hasModData() return true end
     function it:getMaxAmmo() return 0 end
     function it:getUnequippedWeight() return 0.1 end
     function it:isHidden() return false end
     function it:isEquipped() return false end
+    function it:isUnwanted(who) return who == self.ignoredBy end
     function it:getAttachedSlot() return -1 end
     function it:getInventory() return self.inv end
     return it
@@ -51,6 +53,7 @@ function p:getPrimaryHandItem() end
 function p:getSecondaryHandItem() end
 function p:isEquipped() return false end
 function p:getVehicle() end
+function p:isUnlimitedCarry() return false end
 local q = {}
 ISTimedActionQueue = {queues = {[p] = {queue = q}}}
 function ISTimedActionQueue.add(a) q[#q+1] = a end
@@ -76,6 +79,66 @@ local function stop()
     G.onFrame()
     G.pendingList()
     D.cancel()
+end
+
+-- Take all honours the current character's choices even when another
+-- player combined items into one stack (author's audit, 2026-12-30).
+do
+    local before, playerViews, allViews = inv, A.playerViews, A.allViews
+    local shelf = box(4,3)
+    inv = box(4,3)
+    local a, b, c = shelf:add(item("Pins")), shelf:add(item("Pins")), shelf:add(item("Pins"))
+    a.data.knoxLock, b.ignoredBy = true, p
+    local function take(found)
+        local own, loot = view(inv), view(shelf)
+        local e = {item = a, items = {a,b,c}, x = 0, y = 0, w = 1, h = 1}
+        loot.layout.placed = {e}
+        A.playerViews, A.allViews = function() return {own} end, function() return {own, loot} end
+        if found then A.moveTiles({e}, {own}, p, true) else A.takeAll(loot, p) end
+        check("mixed stack unchanged on the shelf", #e.items == 3 and e.item == a)
+    end
+    take(false)
+    check("only the unprotected member of the stack moves", #q == 1 and q[1].item == c and not G.pending[a] and not G.pending[b])
+    stop()
+    a.data.knoxLock, c.data.knoxLock = nil, true
+    take(true)
+    check("Take all in search results also checks the tail", #q == 1 and q[1].item == a and not G.pending[b] and not G.pending[c])
+    stop()
+    -- A manual merge can combine private locks in either order. The
+    -- whole tile is fixed, but direct actions may move its free members.
+    local function quick(found, pin)
+        local own, loot = view(inv), view(shelf)
+        local e = {item = a, items = {a,b,c}, x = 0, y = 0, w = 1, h = 1}
+        loot.layout.placed = {e}
+        A.playerViews, A.allViews = function() return {own} end, function() return {own, loot} end
+        check("mixed tile keeps lock", A.isLocked(e))
+        check("no automatic join to mixed tile", not D.joinTarget(loot.layout, {item = item("Pins"), items = {a}}))
+        if found then A.moveTiles({e}, {own}, p) else A.quickTransfer(e, loot, p) end
+        check("quick move keeps lock and takes explicitly chosen unwanted item", #q == 2 and not G.pending[pin]
+            and q[1].item ~= pin and q[2].item ~= pin and (q[1].item == b or q[2].item == b))
+        check("mixed tile keeps its membership", #e.items == 3 and e.item == a and e.items[3] == c)
+        stop()
+    end
+    quick(false, c)
+    quick(true, c)
+    a.data.knoxLock, c.data.knoxLock = true, nil
+    quick(false, a)
+    quick(true, a)
+    a.data.knoxLock, c.data.knoxLock = nil, true
+    local net = KnoxNet
+    KnoxNet = {mp = function() return true end, isLocked = function(it) return it == b end}
+    local merged = {item = a, items = {a,c}}
+    check("MP ignores solo lock on tail", not A.isLocked(merged))
+    merged.items[2] = b
+    check("MP sees new lock with same count and lead", A.isLocked(merged))
+    merged.items[2] = c
+    check("MP sees replacement with same count and lead", not A.isLocked(merged))
+    KnoxNet = net
+    a.ignoredBy = p
+    take(false)
+    check("items marked unwanted stay behind even as the last items", #q == 0)
+    stop()
+    inv, A.playerViews, A.allViews = before, playerViews, allViews
 end
 
 do
@@ -127,6 +190,12 @@ do
     local group = S.group(old,v,{duplicate,v})
     check("clicked view wins with its current stack", #group == 1 and group[1].view == v
         and group[1].entity == v:entityUnderMouse() and #group[1].entity.items == 1)
+    old = duplicate.layout.placed[1]
+    old.items[1], old.items[2] = old.items[2], old.items[1]
+    old.item = b
+    group = S.group(v:entityUnderMouse(),v,{duplicate,v})
+    check("stale copy with another stack leader never repeats the tile", #group == 1 and group[1].view == v
+        and #group[1].entity.items == 1)
     S.clear()
 end
 
@@ -321,6 +390,8 @@ do
     A.quickHint(tile(loot, pins), loot)
     local lit = A.quickLit()
     check("closed toolbox and parent highlighted", lit and lit[bag] and lit[bag.inv] and lit[inv] and not lit[seat])
+    A.releaseViews()
+    check("close clears the last hovered screen", not A.quickLit() and not luaHolds(A.quickHint, loot))
     A.quickTransfer(tile(loot, pins), loot, p)
     check("joins the toolbox stack", #q == 1 and q[1].dest == bag.inv)
     stop()
@@ -339,6 +410,180 @@ do
     stop()
     KnoxScreen, KnoxSearch, inv = screen, search, before
     A.active, A.activeFor = active, activeFor
+end
+
+-- Audit, 2026-12-30. A dry grab never changes metadata or ignores the
+-- character's key ring. The same key must not join two queued transfers.
+do
+    local screen, before, inventory = KnoxScreen, inv, KnoxInventoryPanel
+    local active, activeFor, retry = A.active, A.activeFor, A.activeRetry
+    A.active, A.activeFor, A.activeRetry = nil, p, nil
+    KnoxScreen = nil
+    KnoxInventoryPanel = {collectContainers = function() return {{container = inv, key = "p"}} end}
+    local function bag(c, name)
+        local b = c:add(item(name))
+        b.kind, b.inv = "InventoryContainer", box(1,1)
+        b.inv.owner = b
+        return b.inv
+    end
+    inv = box(1,1)
+    local ring = bag(inv, "Base.KeyRing")
+    local shelf = box(3,3)
+    local key = shelf:add(item("Base.Key"))
+    key.kind = "Key"
+    local walks = 0
+    local function walk() walks = walks + 1 return true end
+    local oldNet = KnoxNet
+    KnoxNet = nil
+    key.data.knoxLock = true
+    check("SP: the item and its tile share a lock", A.itemLocked(key) and A.isLocked({item = key}))
+    KnoxNet = {mp = function() return true end, isLocked = function() return false end}
+    check("MP: a world lock never overrides the owner's locks", not A.itemLocked(key) and not A.isLocked({item = key}))
+    key.data.knoxLock = nil
+    KnoxNet.isLocked = function(it) return it == key end
+    check("MP: the owner's lock applies to a single item in a stack", A.itemLocked(key) and A.isLocked({item = key}))
+    KnoxNet = oldNet
+    check("full pockets: take a key to the ring", A.grab(p,{key},walk) == 1 and #q == 1 and q[1].dest == ring and walks == 1)
+    check("repeat grab while pending: do not queue twice", A.grab(p,{key},walk) == 0 and #q == 1 and walks == 1)
+    stop()
+    inv = box(1,1)
+    local nested = inv
+    for i = 1, 5 do nested = bag(nested, "Bag"..i) end
+    ring = bag(nested, "Base.KeyRing")
+    check("ring in a deeply nested bag", A.grab(p,{key},walk) == 1 and #q == 1 and q[1].dest == ring)
+    stop()
+    inv = box(4,3)
+    local other = inv:add(item("Bottle"))
+    local pin = shelf:add(item("Pins"))
+    local count, set = 0, G.setStackId
+    G.setStackId = function(...) count = count + 1 return set(...) end
+    check("walk refused: no moves", A.grab(p,{pin},function() return false end) == 0 and #q == 0)
+    G.setStackId = set
+    check("dry run: no speculative stack or saved placement", count == 0 and not other.data.knox and not pin.data.knoxS)
+    check("same requested item twice: one action", A.grab(p,{pin,pin},walk) == 1 and #q == 1)
+    stop()
+
+    inv = box(4,3)
+    ring = bag(inv, "Base.KeyRing")
+    local peer = inv:add(item("Base.Key"))
+    peer.kind = "Key"
+    local own, loot = view(inv), view(shelf)
+    function own:getIsVisible() return true end
+    KnoxScreen = {instance = {player = own.player, inventory = {sections = {{view = own}}},
+        loot = {view = loot, containers = {{container = shelf}}}}}
+    local tile
+    for _, e in ipairs(loot.layout.placed) do if e.item == key then tile = e end end
+    A.quickHint(tile, loot)
+    local lit = A.quickLit()
+    check("key hint: actual ring takes priority", lit and lit[ring] and lit[ring.owner] and lit[inv])
+    A.quickTransfer(tile, loot, p)
+    check("key click: actual ring", #q == 1 and q[1].dest == ring)
+    stop()
+    for i = 1, 7 do ring:add(item("Pins")).data.knoxS = "ring" end
+    for i = 1, 2 do shelf:add(item("Pins")) end
+    pin.kind = "Key"
+    loot.layout = G.build(shelf, p)
+    for _, e in ipairs(loot.layout.placed) do if e.item == pin then tile = e end end
+    A.quickTransfer(tile, loot, p)
+    check("part on ring, remainder to pockets", #q == 3 and q[1].dest == ring and q[2].dest == inv and q[3].dest == inv
+        and q[1].item ~= q[2].item and q[1].item ~= q[3].item)
+    stop()
+
+    local movedAway = box(2,2)
+    local missing = movedAway:add(item("Missing"))
+    local distant = view(movedAway)
+    D.start(tile, loot, 0, 0, {{entity = distant:entityUnderMouse(), view = distant}})
+    check("header drop: skip extra from a distant container", D.dropInto(inv, p) and #q == 3 and not G.pending[missing])
+    stop()
+    KnoxScreen.instance.loot.containers[1].locked = true
+    check("locked loot is no longer reachable", not A.isReachable(shelf, p))
+    KnoxScreen.instance.loot.containers[1].locked = false
+    A.quickTransfer(tile, loot, p)
+    A.releaseViews()
+    check("close preserves queued moves", #G.pendingList() == 3)
+    A.releasePlayer(p)
+    check("death releases reservations and queue references", #G.pendingList() == 0 and not luaHolds(G.pendingList, pin)
+        and not pin.data.knoxP and not A.activeFor)
+    stop()
+    KnoxScreen, inv, KnoxInventoryPanel = screen, before, inventory
+    A.active, A.activeFor, A.activeRetry = active, activeFor, retry
+end
+
+do
+    local source, floor = box(2,1), box(2,1)
+    function floor:getType() return "floor" end
+    local favourite = source:add(item("Pins"))
+    favourite.data.knoxS = "keep"
+    function favourite:isFavorite() return true end
+    local old = p.getVehicle
+    function p:getVehicle() return true end
+    local e = {item = favourite, items = {favourite}, w = 1, h = 1}
+    D.ownTile(e)
+    D.moveTo(p, e, nil, {container = floor}, 0, 0, 0)
+    check("vehicle drop: favourite keeps its original stack", favourite.data.knoxS == "keep" and #q == 0)
+    p.getVehicle = old
+end
+
+-- An open split dialog, a hotkey or a held tile can outlive the grid
+-- it came from. A second player may already have taken part of it.
+do
+    local function three()
+        local c = box(2, 1)
+        for i = 1, 3 do c:add(item("Pins")) end
+        local v = view(c)
+        return c, v, v:entityUnderMouse()
+    end
+    local c, v, e = three()
+    local tail = c.list[3]
+    c:add(item("Block"))
+    A.split(e, v, 1, p)
+    check("split: occupied while the dialog was open", not tail.data.knoxS)
+    c, v, e = three()
+    tail = c.list[3]
+    tail.data.knoxS = "another"
+    A.takeOut(e, {tail}, v, p)
+    check("split: the selected kind has left the stack", tail.data.knoxS == "another")
+    c, v, e = three()
+    tail = c.list[3]
+    local other = view(box(4, 2))
+    D.moveTo(p, {item = tail, items = {tail}, w = 1, h = 1}, nil, other.layout, 1, 0, 0)
+    local original = G.pending[tail]
+    A.split(e, v, 1, p)
+    check("split: leave the reserved member untouched", not tail.data.knoxS and tail.data.knoxP and tail.data.knoxP.x == 1)
+    A.moveTiles({e}, {view(box(4, 2))}, p)
+    check("quick move: no duplicate action for a reserved stack member", #q == 1 and G.pending[tail] == original)
+    D.start(e, v, 0, 0)
+    check("drop: reserved member prevents an overlapping transfer", not D.dropInto(box(4, 2), p)
+        and not D.isActive() and #q == 1 and G.pending[tail] == original)
+    stop()
+    c, v, e = three()
+    D.start(e, v, 0, 0)
+    tail = table.remove(c.list)
+    other.container:add(tail)
+    check("drop: no cross-container stack after a remote take", not D.drop(other, 0, 0, p)
+        and not D.isActive() and #q == 0 and not tail.data.knoxS)
+    stop()
+    c, v, e = three()
+    A.split(e, v, 1, p)
+    check("split: an unchanged stack still separates in place", v.dirty and c.list[3].data.knoxS and not c.list[1].data.knoxS
+        and #G.build(c, p, true).placed == 2)
+end
+
+-- News opened in game may have the actual inventory behind its grids.
+do
+    local oldScreen, oldPost, oldViews = KnoxScreen, KnoxNewsLive, A.newsViews
+    local oldPlayerViews, oldLootViews, oldWindowViews = A.playerViews, A.lootViews, A.windowViews
+    local actual, pretend, floor = view(box(2, 1)), view(box(2, 1)), view(box(2, 1))
+    local demo = {getInventory = function() return pretend.container end}
+    KnoxScreen = {instance = {loot = {containers = {{container = actual.container}}}}}
+    KnoxNewsLive, A.newsViews = {live = true, player = demo}, {pretend, floor}
+    A.playerViews, A.lootViews, A.windowViews = function() return {actual} end, function() return {actual} end, function() return {actual} end
+    local views = A.allViews()
+    check("news: only a copy of the grids of this post", views ~= A.newsViews and #views == 2 and views[1] == pretend and views[2] == floor)
+    check("news: demo can reach its floor, not the actual shelf", A.isReachable(floor.container, demo) and not A.isReachable(actual.container, demo))
+    check("news: real actor remains separate", A.isReachable(actual.container, p) and not A.isReachable(floor.container, p))
+    A.playerViews, A.lootViews, A.windowViews = oldPlayerViews, oldLootViews, oldWindowViews
+    KnoxScreen, KnoxNewsLive, A.newsViews = oldScreen, oldPost, oldViews
 end
 
 print("transfers: " .. pass .. " pass, " .. fail .. " fail")

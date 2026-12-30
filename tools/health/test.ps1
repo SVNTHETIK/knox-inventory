@@ -8,11 +8,13 @@ $game = "C:\Program Files (x86)\Steam\steamapps\common\ProjectZomboid"
 $java = "C:\Users\pielo\Zomboid\tools\jdk-25\bin\java.exe"
 $run = Join-Path $root "java\tools\luacheck\LuaRun.java"
 $knox = Join-Path $root "42\media\lua\client\Knox"
+$nested = Join-Path $root "42\media\lua\shared\Knox\KnoxNestedTransfer.lua"
 $files = 'KnoxHealthCU.lua', 'KnoxHealthData.lua', 'KnoxHealthCare.lua', 'KnoxHealthModel.lua', 'KnoxHealthWounds.lua',
     'KnoxHealthGames.lua', 'KnoxHealthPanel.lua' | ForEach-Object { Join-Path $knox $_ }
 $doll = Join-Path $knox 'KnoxHealthModelData.lua'
 Push-Location $game
 try {
-    & $java -cp "$game\projectzomboid.jar" $run (Join-Path $PSScriptRoot "tab_stubs.lua") @files `
+    & $java -cp "$game\projectzomboid.jar" $run (Join-Path $PSScriptRoot "tab_stubs.lua") $nested @files `
         (Join-Path $PSScriptRoot "tab_test.lua") "DOLL=$doll"
+    if ($LASTEXITCODE -ne 0) { throw 'Health tab tests failed' }
 } finally { Pop-Location }

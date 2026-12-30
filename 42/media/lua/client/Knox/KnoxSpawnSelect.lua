@@ -40,6 +40,7 @@ local function paragraphs(s)
     return out
 end
 
+local townBand, townOpts = {0, 0, 0, 0}, {}
 --- A town in the list.
 local function drawTown(self, y, item, alt)
     local w, h, pad = self:getWidth(), item.height, T.pad
@@ -51,9 +52,9 @@ local function drawTown(self, y, item, alt)
     if hot and not sel then self:drawRect(0, y, w, rh, 0.05, 1, 1, 1) end
     T.tileFrame(self, 0, y, w, rh, T.color.tileEdge)
     if sel then S.slideMark(self, item.index, 0, y, w, rh) end
-    local font = T.fontHeader
     local color = sel and T.color.bright or (hot and T.color.text or T.color.dim)
-    T.label(self, T.fit(T.upper(item.text or ""), font, w - pad * 3 - 4), {4 + pad, y, 0, rh}, color, {font = font})
+    townBand[1], townBand[2], townBand[4], townOpts.font = 4 + pad, y, rh, T.fontHeader
+    T.label(self, T.fit(T.upper(item.text or ""), T.fontHeader, w - pad * 3 - 4), townBand, color, townOpts)
     return y + h
 end
 
@@ -66,14 +67,16 @@ local function field(entry)
     if not entry.knoxValid then
         entry.knoxValid = true
         local setValid = entry.setValid
+        local frame = {}
         entry.setValid = function(e, valid)
             if not ours() then return setValid(e, valid) end
             if valid then
                 local c = T.color.tileFrame
-                e.borderColor = {r = c.r, g = c.g, b = c.b, a = 1}
+                frame.r, frame.g, frame.b, frame.a = c.r, c.g, c.b, 1
             else
-                e.borderColor = {r = 0.7, g = 0.1, b = 0.1, a = 0.7}
+                frame.r, frame.g, frame.b, frame.a = 0.7, 0.1, 0.1, 0.7
             end
+            e.borderColor = frame
         end
     end
 end
@@ -312,9 +315,7 @@ function MapSpawnSelect:prerender(...)
     vanillaPrerender(self, ...)
     if not ours() then return end
     T.ensure()
-    local key = tostring(T.cell) .. "/" .. tostring(T.javaFonts) .. "/" .. self.width .. "x" .. self.height
-    if self.knoxKey ~= key then
-        self.knoxKey = key
+    if S.layoutChanged(self) then
         local ok, err = pcall(layout, self)
         if not ok then
             print("[Knox] spawn select screen: " .. tostring(err))
@@ -370,11 +371,15 @@ function MapSpawnSelect:prerender(...)
         end
         local e = 1
         if self.knoxFileT0 then
-            local t = math.min(1, (getTimestampMs() - self.knoxFileT0) / S.MARK_MS)
+            local t = S.progress(self.knoxFileT0, S.MARK_MS)
             if t >= 1 then self.knoxFileT0 = nil else e = 1 - (1 - t) * (1 - t) * (1 - t) end
         end
-        local titleFont = T.javaFonts and T.makeFont("title", math.min(44, T.cell * 0.6)) or UIFont.Large
-        for _, line in ipairs(T.wrap(T.upper(item.name or ""), titleFont, k.textW)) do
+        if not k.titleFont then k.titleFont = T.javaFonts and T.makeFont("title", math.min(44, T.cell * 0.6)) or UIFont.Large end
+        local titleFont = k.titleFont
+        if not k.titleLines or k.title ~= item.name then
+            k.title, k.titleLines = item.name, T.wrap(T.upper(item.name or ""), titleFont, k.textW)
+        end
+        for _, line in ipairs(k.titleLines) do
             T.text(self, line, x, y, T.color.bright, titleFont, e)
             y = y + T.fontH(titleFont)
         end
@@ -383,7 +388,9 @@ function MapSpawnSelect:prerender(...)
         y = y + 3 + pad
         local lh = T.fontH(T.fontText) + 5
         local viewTop, viewH = y, textBottom - y
-        k.textRect = {f[1], viewTop, f[3], viewH}
+        local r = k.textRect or {}
+        r[1], r[2], r[3], r[4] = f[1], viewTop, f[3], viewH
+        k.textRect = r
         local scroll = self.knoxScroll or 0
         self:setStencilRect(f[1], viewTop, f[3], viewH)
         y = viewTop - scroll

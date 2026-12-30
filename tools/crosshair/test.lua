@@ -73,6 +73,18 @@ run("cupboard", function()
     check("drawn", DRAWN.label > 0 and DRAWN.rect > 0)
 end)
 
+run("the owner's locks in a mixed stack", function()
+    apple2.locked, knife.locked, pack.locked = true, true, true
+    VP.pressed, GRABBED = 2, {}
+    frames(2)
+    check("take all leaves the locked apple and the locked rows", #GRABBED == 1 and GRABBED[1] == apple1)
+    apple1.locked = true
+    VP.pressed, GRABBED = 2, {}
+    frames(2)
+    check("take all leaves a fully locked container alone", #GRABBED == 0)
+    apple1.locked, apple2.locked, knife.locked, pack.locked = nil, nil, nil, nil
+end)
+
 run("take all, inspect and collapse", function()
     VP.pressed, GRABBED = 2, {}
     frames(2)
@@ -806,6 +818,11 @@ run("the row of what is being done", function()
     check("the first real one: the first row", L.actionProgress(0) == 0.25 and L.actionProgress(1) == 0, L.actionProgress(0))
     table.remove(Q.queue, 1)
     check("then the second", L.actionProgress(1) == 0.5 and L.actionProgress(0) == 0, L.actionProgress(1))
+    local other = {item = knife, action = {}, delta = 0.75}
+    Q.queue = {other}
+    L.run(0)
+    check("running a sink action does not claim an earlier inventory action",
+        L.currentItem() == knife and not other.knoxPanelLabel)
     ISTimedActionQueue.getTimedActionQueue = saved
     knoxVpPanelRun, knoxVpPanelActionLabel, knoxVpPanelActionProgress = savedRun, savedLabel, savedProgress
 end)
@@ -1156,6 +1173,8 @@ run("looked away", function()
     check("fading at rest", P.ghost and P.ghost.loot)
     frames(20)
     check("ghost gone", P.ghost == nil)
+    check("world references go with the last ghost", not P.target and not P.tobj and not P.tsq
+        and not P.containers and not P.cover and not P.car and not P.hold and #P.rows == 0 and #P.pick == 0)
 end)
 
 run("switch off", function()
@@ -1648,6 +1667,18 @@ run("classic and inspect on the same target", function()
     GRABBED, VP.pressed = {}, 2
     frames(3)
     check("take all in classic bag", #GRABBED == 1 and GRABBED[1] == book)
+    book.locked = true
+    GRABBED, VP.pressed = {}, 2
+    frames(3)
+    check("R skips the only locked item in a bag", #GRABBED == 0)
+    GRABBED, VP.pressed = {}, 1
+    frames(3)
+    check("F can still pick that item explicitly", #GRABBED == 1 and GRABBED[1] == book)
+    book.locked, book.unwantedBy = nil, PLAYER
+    GRABBED, VP.pressed = {}, 2
+    frames(3)
+    check("R skips the only unwanted item in a bag", #GRABBED == 0)
+    book.unwantedBy = nil
     SWITCHES["vp.panel"] = false
     frames(2)
     check("native panel keeps style choice", not P.owned and not P.visible and P.classic)
@@ -1704,6 +1735,123 @@ run("demo changes style on the same widget", function()
     end
 end)
 SWITCHES["vp.classic"] = false
+
+run("a remote replacement in the middle keeps the fresh object and owns no stale click", function()
+    local first, gone, last = item("Apple"), item("Key"), item("Zinc")
+    local box = container({first, gone, last})
+    VP.shown, VP.loot, VP.kind, VP.obj, VP.actions = true, true, 3, {}, {}
+    VP.containers, VP.locked, VP.topDown = jlist({box}), false, false
+    SWITCHES["vp.panel"] = true
+    frames(25)
+    reveal()
+    check("chose middle item", chooseRow(function(r) return r.item == gone end) ~= nil)
+    local current = item("Key")
+    box.items.t[2] = current
+    GRABBED, VP.pressed = {}, 1
+    P.contentsChanged()
+    frames(1)
+    check("old click dropped", #GRABBED == 0)
+    check("same name and count, different object", P.pick[P.sel] and P.pick[P.sel].item == current)
+    VP.pressed = 1
+    frames(1)
+    check("next click grabs the current item once", #GRABBED == 1 and GRABBED[1] == current)
+    local old = bag("Schoolbag", {item("Book")})
+    local new = bag("Schoolbag", {item("Thread")})
+    new.id = old.id
+    old.getFullType, new.getFullType = function() return "Base.Schoolbag" end, function() return "Base.Schoolbag" end
+    box.items.t[2] = old
+    function box:getItemWithID(id)
+        for _, it in ipairs(self.items.t) do if it.id == id then return it end end
+    end
+    P.contentsChanged()
+    frames(20)
+    P.bags[old] = {to = true, k = 1}
+    box.items.t[2] = new
+    P.contentsChanged()
+    frames(2)
+    check("open bag follows the server copy", not P.bags[old] and P.bags[new] and P.bags[new].to
+        and chooseRow(function(r) return r.parent == new and r.name == "Thread" end) ~= nil)
+end)
+
+run("a whole shelf folds in order", function()
+    local t, kept = {}, {}
+    for i = 1, 180 do
+        t[i] = item("item" .. (1000 + i))
+        if i % 4 == 0 then kept[#kept + 1] = t[i] end
+    end
+    local box = container(t)
+    VP.obj, VP.containers = {}, jlist({box})
+    frames(15)
+    -- B42 keeps the ArrayList object. Replacing it in a Lua stub would
+    -- change Kahlua's tostring(box), including the row keys under test.
+    box.items.t = kept
+    P.contentsChanged()
+    frames(1)
+    local ok = #P.rows == #t and #P.pick == #kept
+    for i, r in ipairs(P.rows) do
+        if r.item ~= t[i] or (r.leaveMs ~= nil) ~= (i % 4 ~= 0) then ok = false break end
+    end
+    check("consecutive departures stay in their places", ok)
+    frames(20)
+    check("only the surviving rows remain", #P.rows == #kept)
+end)
+
+run("live inspection key strip", function()
+    local T, M = KnoxTheme, KnoxCrosshairLook
+    local layer, prior = P.layer, M.keysList
+    local make, draw, finish, fn = T.newList, T.listDraw, T.listEnd, knoxListDraw
+    local recordings, replays = 0, 0
+    function T.newList() return {} end
+    function knoxListDraw() return 2 end
+    function T.listDraw(ui, l, ...)
+        local same, args = l.ok and l.ui == ui, {...}
+        for i = 1, 8 do if same and l.args[i] ~= args[i] then same = false end end
+        if same then replays = replays + 1 return true end
+        recordings = recordings + 1
+        l.args, l.ui = args, ui
+        return false
+    end
+    function T.listEnd(l) l.ok = true end
+    P.layer, M.keysList = UI, nil
+    VP.obj, VP.shown, VP.kind, VP.loot, VP.locked, VP.actions = {}, true, 3, true, false, {}
+    VP.containers = jlist({container({item("Hammer")}, "crate")})
+    frames(30)
+    glance()
+    check("settled glance recorded", M.keysList and M.keysList.ok and replays > 0)
+    local base = recordings
+    frames(3)
+    check("glance replayed", recordings == base)
+    reveal()
+    frames(20)
+    check("inspection recorded anew", recordings > base and P.hintAt[1] and P.hintAt[2] > P.hintAt[1])
+    local function drawNow()
+        DRAWN.begin()
+        P.paint(UI, P.box.x, P.box.y, 960, 540, clock)
+    end
+    base = recordings
+    local old = P.shownKeys[1]
+    P.shownKeys[1] = "ALT"
+    drawNow()
+    check("live binding change", recordings == base + 1)
+    P.shownKeys[1] = old
+    P.L.searchHints = true
+    drawNow()
+    check("waiting does not claim keys", recordings == base + 2 and not P.hintAt[1])
+    P.L.searchHints = false
+    drawNow()
+    check("same text after waiting", recordings == base + 3 and P.hintAt[1])
+    P.hintAt = {}
+    drawNow()
+    check("replaced hit rectangles", recordings == base + 4 and P.hintAt[1])
+    P.lastPress, P.pressAt = 1, clock
+    drawNow()
+    check("no recording during a press", recordings == base + 4 and not M.keysList.ok)
+    clock = clock + 155
+    drawNow()
+    check("strip settles again", recordings == base + 5)
+    T.newList, T.listDraw, T.listEnd, knoxListDraw = make, draw, finish, fn
+    P.layer, M.keysList = layer, prior
+end)
 
 run("all along: no clip left on", function()
     check("left", STENCIL.left == 0, STENCIL.left)

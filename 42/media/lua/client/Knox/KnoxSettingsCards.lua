@@ -97,28 +97,7 @@ local function say(s, x, y, h, px, weight, c, a, em, align)
 end
 S.say = say
 
---- A blurred box for shadows and glows (media/ui/firstrun/shadow.png: the box at 60..196 of 256, blurred - a CSS
---- blur of 40 px), in nine parts round the box x, y, w, h (screen), `k` screen pixels to one of its own.
-function S.shadow(ui, x, y, w, h, k, c, a)
-    local t = KnoxFirstRunPics.tex("media/ui/firstrun/shadow.png")
-    if not t or a <= 0.003 then return end
-    local jo = ui.javaObject
-    local o, cw = 60 * k, 100 * k
-    local mw, mh = w + 2 * o - 2 * cw, h + 2 * o - 2 * cw
-    if mw < 0 or mh < 0 then return end
-    local x0, y0 = x - o, y - o
-    local xs1, xs2, xs3 = x0, x0 + cw, x0 + cw + mw
-    local ys1, ys2, ys3 = y0, y0 + cw, y0 + cw + mh
-    jo:DrawSubTextureRGBA(t, 0, 0, 100, 100, xs1, ys1, cw, cw, c.r, c.g, c.b, a)
-    jo:DrawSubTextureRGBA(t, 100, 0, 56, 100, xs2, ys1, mw, cw, c.r, c.g, c.b, a)
-    jo:DrawSubTextureRGBA(t, 156, 0, 100, 100, xs3, ys1, cw, cw, c.r, c.g, c.b, a)
-    jo:DrawSubTextureRGBA(t, 0, 100, 100, 56, xs1, ys2, cw, mh, c.r, c.g, c.b, a)
-    jo:DrawSubTextureRGBA(t, 100, 100, 56, 56, xs2, ys2, mw, mh, c.r, c.g, c.b, a)
-    jo:DrawSubTextureRGBA(t, 156, 100, 100, 56, xs3, ys2, cw, mh, c.r, c.g, c.b, a)
-    jo:DrawSubTextureRGBA(t, 0, 156, 100, 100, xs1, ys3, cw, cw, c.r, c.g, c.b, a)
-    jo:DrawSubTextureRGBA(t, 100, 156, 56, 100, xs2, ys3, mw, cw, c.r, c.g, c.b, a)
-    jo:DrawSubTextureRGBA(t, 156, 156, 100, 100, xs3, ys3, cw, cw, c.r, c.g, c.b, a)
-end
+S.shadow = KnoxFirstRunPics.shadow
 
 -- (scratch colours: mixed into, never made anew)
 function S.mix(out, a, b, k)
@@ -628,7 +607,11 @@ function S.mouseDown(win, x, y)
         getSoundManager():playUISound("UIActivateButton")
     elseif b.id == "slider" then
         local spec = b.arg
-        S.drag = {kind = "slider", spec = spec, x0 = b.x + math.floor(10 * cd.z + 0.5), x1 = b.x + b.w - math.floor(10 * cd.z + 0.5)}
+        -- Author, 2026-12-30. A server profile may arrive between
+        -- painting the control and pressing it, or during a drag.
+        if serverValue(spec) then return true end
+        S.drag = {kind = "slider", spec = spec, saved = T.settings[spec.key],
+            x0 = b.x + math.floor(10 * cd.z + 0.5), x1 = b.x + b.w - math.floor(10 * cd.z + 0.5)}
         local v = sliderAt(S.drag, x)
         if tostring(v) ~= T.settings[spec.key] then
             T.settings[spec.key] = tostring(v)
@@ -670,7 +653,13 @@ end
 function S.mouseUp()
     local dr = S.drag
     S.drag = nil
-    if dr and dr.kind == "slider" then T.saveSettings() end
+    if dr and dr.kind == "slider" then
+        if dr.spec and serverValue(dr.spec) then
+            T.settings[dr.spec.key] = dr.saved
+        else
+            T.saveSettings()
+        end
+    end
 end
 
 --- Each frame: a slider or a three-place switch being dragged follows the mouse.
@@ -682,6 +671,7 @@ local function follow(mx)
         return
     end
     if dr.kind == "slider" then
+        if serverValue(dr.spec) then S.mouseUp() return end
         local v = tostring(sliderAt(dr, mx))
         if T.settings[dr.spec.key] ~= v then
             T.settings[dr.spec.key] = v

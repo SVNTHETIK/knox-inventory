@@ -13,7 +13,9 @@ require "ISUI/ISToolTip"
 require "ISUI/ISInventoryPaneContextMenu"
 require "Knox/KnoxTheme"
 
-KnoxOptionTooltip = {}
+-- The game's layout and recipe hooks capture this table across DEV
+-- reloads (author's audit, 2026-12-30).
+KnoxOptionTooltip = KnoxOptionTooltip or {}
 local K = KnoxOptionTooltip
 local T = KnoxTheme
 
@@ -129,15 +131,23 @@ local vanillaRender = ISToolTip.render
 
 function ISToolTip:doLayout()
     if not styled(self) then return vanillaDoLayout(self) end
-    -- (laid out every frame by the game: the same text is laid out once)
-    local key = tostring(self.description) .. "|" .. tostring(self.name) .. "|" .. tostring(self.footNote)
-        .. "|" .. tostring(self.texture) .. "|" .. T.cell
-    if self.knoxKey == key and not self.knoxPlain then
+    -- Names, descriptions and recipes may change in a pooled tooltip.
+    -- Compare the fields directly. A '|' is legal in each (audit, 2026-12-30).
+    local key = self.knoxLayout
+    if key and key.desc == self.description and key.name == self.name and key.note == self.footNote
+            and key.texture == self.texture and key.cell == T.cell and key.title == T.fontHeader
+            and key.text == T.fontText and key.tile == T.fontTile and key.kind == self.Type
+            and (self.Type ~= "CraftTooltip" or (self.contents and self.logic == key.logic and self.recipe == key.recipe)) then
+        if self.knoxPlain then return vanillaDoLayout(self) end
         self:setWidth(self.knoxW)
         self:setHeight(self.knoxH)
         return
     end
-    self.knoxKey = key
+    key = key or {}
+    key.desc, key.name, key.note, key.texture = self.description, self.name, self.footNote, self.texture
+    key.cell, key.title, key.text, key.tile = T.cell, T.fontHeader, T.fontText, T.fontTile
+    key.kind, key.logic, key.recipe = self.Type, self.logic, self.recipe
+    self.knoxLayout = key
     local runs
     if self.Type == "ISToolTip" then
         runs = runsOf(self.description or "")
@@ -159,6 +169,7 @@ function ISToolTip:doLayout()
     local cw, ch = 0, 0
     if self.Type == "CraftTooltip" then
         -- (its own list of icons and names; its margins: 20 at the left, 10 above and below)
+        if self.logic then self.contents = nil end  -- B42 also caches the row positions
         cw, ch = self:layoutContents(x - 12, top - 10)
         cw, ch = cw - 12, ch - 10
     else
@@ -170,7 +181,7 @@ function ISToolTip:doLayout()
         if ch > 0 then ch = ch - 3 end
     end
     local w = math.max(x + cw, PAD + nameW) + PAD
-    local h = math.max(top + ch, PAD + texH) + PAD
+    local h = top + math.max(ch, texH) + PAD
     if self.footNote then
         w = math.max(w, T.measure(T.fontTile, self.footNote) + PAD * 2)
         h = h + T.fontH(T.fontTile) + 6
@@ -185,7 +196,8 @@ end
 local vanillaReset = ISToolTip.reset
 function ISToolTip:reset()
     vanillaReset(self)
-    self.knoxKey, self.knoxLines, self.knoxTop, self.knoxNeeds = nil, nil, nil, nil
+    self.knoxLayout, self.knoxLines, self.knoxTop, self.knoxPlain = nil, nil, nil, nil
+    self.knoxNeeds = nil  -- KnoxContextMenu's recipe requirements
 end
 
 -- Drawing -------------------------------------------------------------------------

@@ -127,4 +127,64 @@ hover(p, 2)
 check("the width stays under the mouse", p:getWidth() == w1)
 check("as wide as the widest word", w1 >= T.measure(T.fontCaps, T.upper("Battery")) + w.width + pad * 3)
 
+-- Closed screen: the shared frame runs only on demand (audit, 2026-12-30).
+do
+    local hotbar = false
+    T.on = function(k) return k == "tooltips" or (k == "hotbar" and hotbar) end
+    local function frame(ms)
+        clock = clock + ms
+        if KnoxGrid.slotFrame then KnoxGrid.slotFrame() end
+    end
+    P.close()
+    check("closing wakes the grid", KnoxGrid.slotFrame ~= nil)
+    frame(150)
+    check("disabled hotbar: finish closing", #P.dying == 0 and not KnoxGrid.slotFrame)
+    hotbar = true
+    P.wantBattery(owner, "Battery", b, 0)
+    frame(16)
+    check("closed screen opens on demand", P.instance and P.instance.owner == owner and KnoxGrid.slotFrame)
+    P.instance.isMouseOver = function() return false end
+    frame(100)
+    check("keeps grace time", P.instance ~= nil)
+    frame(130)
+    check("fade even after pointer leaves", not P.instance and #P.dying == 1 and KnoxGrid.slotFrame)
+    frame(120)
+    check("no work after fade", #P.dying == 0 and not KnoxGrid.slotFrame)
+    P.wantBattery(owner, "Battery", b, 0)
+    frame(16)
+    local old = P.instance
+    P.wantBattery(owner, "Battery", b, 0)
+    hotbar = false
+    frame(16)
+    frame(150)
+    check("disabled while open: release current and queued panels", old and not P.instance and not P.request
+        and not KnoxGrid.slotFrame and #P.dying == 0 and not luaHolds(P, old))
+    hotbar = true
+    local n = 0
+    KnoxTooltip.wanted = {}
+    function KnoxTooltip.apply()
+        n = n + 1
+        KnoxTooltip.lastHover, KnoxTooltip.wanted = KnoxTooltip.wanted, nil
+    end
+    P.wake()
+    P.wake()
+    frame(16)
+    check("repeated tooltip request: one frame", n == 1 and KnoxGrid.slotFrame)
+    frame(16)
+    frame(16)
+    check("hides and goes idle", n == 2 and not KnoxGrid.slotFrame)
+    KnoxScreen = {instance = {}}
+    P.wantBattery(owner, "Battery", b, 0)
+    check("screen will apply its own request", not KnoxGrid.slotFrame)
+    P.dismiss()
+    KnoxScreen.instance = nil
+    frame(16)
+    check("dismiss clears the last request", not P.instance and not P.request)
+    local openPanel = open(true, 2)
+    P.reset()
+    check("death: no live or fading panels", not P.instance and not P.request and #P.dying == 0
+        and not KnoxGrid.slotFrame and not luaHolds(P, openPanel))
+end
+
 print("picker: " .. pass .. " pass, " .. fail .. " fail")
+if fail > 0 then error("picker checks failed") end

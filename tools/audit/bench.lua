@@ -332,6 +332,7 @@ function ISTextEntryBox:new(text, x, y, w, h)
 end
 function ISTextEntryBox:getText() return self.text end
 function ISTextEntryBox:setText(t) self.text = t end
+function ISTextEntryBox:unfocus() self.focusReleased = true end
 local missing = {}
 T.active = true
 for _, lang in ipairs({"EN", "RU"}) do
@@ -410,6 +411,7 @@ check("bench not yet in UI, preserve list", #uiOrder == 2 and uiOrder[1] == sett
 
 press(Keyboard.KEY_INSERT)
 check("insert closes", not B.instance)
+check("closing releases the bench text entry", panel.note.focusReleased)
 local openReads = reads
 drawFrame()
 check("closed bench does not touch the UI list", reads == openReads)

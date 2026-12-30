@@ -36,7 +36,8 @@ local function settingsOpen()
 end
 
 local function menuInputBlocked()
-    return settingsOpen() or (KnoxFirstRun and KnoxFirstRun.busy())
+    return settingsOpen() or (MainScreen.instance and MainScreen.instance.checkSavefileModal)
+        or (KnoxFirstRun and KnoxFirstRun.busy())
 end
 
 function MainScreen:updateBottomPanelButtons()
@@ -144,9 +145,9 @@ local function menuAlpha(focused)
         m.stamp = now
         return m.alpha
     end
-    if now - m.stamp > 1000 then m.alpha, m.last, m.inAt = 1, now, now end   -- the menu has just come up
+    if now < m.stamp or now - m.stamp > 1000 then m.alpha, m.last, m.inAt = 1, now, now end
     if m.alpha <= 0 then m.inAt = nil end                                    -- (gone: comes in again next time)
-    local dt = math.min(100, now - m.stamp) / 1000
+    local dt = math.max(0, math.min(100, now - m.stamp)) / 1000
     if now ~= m.stamp then
         m.stamp = now
         local main = MainScreen.instance
@@ -1011,12 +1012,13 @@ function R:render()
     local now = getTimestampMs()
     if self.fadeInAt then
         local k = (now - self.fadeInAt) / SWITCH_IN
-        if k >= 1 then self.fadeInAt = nil else self:veil(1 - k * k * (3 - 2 * k)) end
+        if k < 0 or k >= 1 then self.fadeInAt = nil else self:veil(1 - k * k * (3 - 2 * k)) end
     end
     local to = self.switchTo
     if to then
-        local k = self.switchAt > 0 and (now - self.switchAt) / SWITCH_OUT or 1
-        self:veil(k * k * (3 - 2 * math.min(1, k)))
+        -- getTimestampMs uses the wall clock. A rollback must not leave the reader stuck.
+        local k = self.switchAt > 0 and now >= self.switchAt and math.min(1, (now - self.switchAt) / SWITCH_OUT) or 1
+        self:veil(k * k * (3 - 2 * k))
         if k >= 1 then R.open(to.post, to.back, true) end
     end
 end
@@ -1032,7 +1034,7 @@ function R:drawFades()
     local v, pnl = self.view, self.panel
     if not v or not pnl then return end
     local now = getTimestampMs()
-    local dt = math.min(100, now - (self.fadeMs or now))
+    local dt = math.max(0, math.min(100, now - (self.fadeMs or now)))
     self.fadeMs = now
     local step = T.anim(math.min(1, dt / 120))
     local below = (self.scrollMax or 0) - (self.scroll or 0) > 1
@@ -1227,7 +1229,7 @@ function C:arrange()
     end
     self.newsTarget = target
     if self.newsY ~= target then
-        local k = math.min(1, (now - self.newsAt) / 260)
+        local k = now >= self.newsAt and math.min(1, (now - self.newsAt) / 260) or 1
         self.newsY = self.newsFrom + (target - self.newsFrom) * k * k * (3 - 2 * k)
     end
     self:setY(math.floor(self.newsY + 0.5))
@@ -1380,7 +1382,7 @@ local function openNewOnce()
     if KnoxFirstRun and KnoxFirstRun.waits and KnoxFirstRun.waits() then return end
     if KnoxSettingsTab and KnoxSettingsTab.returnHint then return end
     local main = MainScreen.instance
-    if not (main and not main.inGame and main:getIsVisible() and main.bottomPanel
+    if not (main and not main.inGame and not main.checkSavefileModal and main:getIsVisible() and main.bottomPanel
         and main.bottomPanel:getIsVisible() and (not KnoxMenuScene or not KnoxMenuScene.instance
         or KnoxMenuScene.instance.mode == "idle")) then return end
     if fontsPending(T.fontHeader, T.fontTile) then return end
@@ -1400,6 +1402,7 @@ local function openNewOnce()
         end
     end
     autoTried = true
+    Events.OnPreUIDraw.Remove(openNewOnce)
 end
 
 Events.OnPreUIDraw.Add(showOrHide)

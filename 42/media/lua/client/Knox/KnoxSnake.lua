@@ -414,7 +414,10 @@ function S.icon(ui, x, y, side, hot)
 end
 
 function S.tongue(ui, x, y, side)
-    if getTimestampMs() % 830 < 340 then
+    -- Kahlua's % narrows the quotient to int, already too small for this
+    -- clock at 830 ms per cycle (author, 30 Dec 2026).
+    local now = getTimestampMs()
+    if now - floor(now / 830) * 830 < 340 then
         local k
         x, y, k = glyphOrigin(x, y, side)
         T.rect(ui, x + floor(9 * k + 0.5), y + floor(2 * k + 0.5),
@@ -433,7 +436,7 @@ local function face(g, x, y, d, now)
     local u, v = abs(d) == 1 and d or 0, abs(d) == W and d / W or 0
     local r = floor(s * 0.27 + 0.5)
     local px = math.max(1, floor(r / 6 + 0.5))
-    if now % 1650 < 270 then
+    if now - floor(now / 1650) * 1650 < 270 then
         local tx, ty = x + u * (r + px), y + v * (r + px)
         T.rect(g, tx - (1 + abs(u)) * px, ty - (1 + abs(v)) * px,
             (2 + 2 * abs(u)) * px, (2 + 2 * abs(v)) * px, C.badText)

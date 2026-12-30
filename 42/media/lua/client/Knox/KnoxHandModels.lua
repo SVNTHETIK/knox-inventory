@@ -11,6 +11,25 @@
 require "TimedActions/ISDrinkFluidAction"
 require "Knox/KnoxTheme"
 
+if not KnoxTheme.on("inventory") then return end
+
+-- A dedicated B42.23 server sends the empty bottle before the final
+-- action reply (measured at 97% in two MP test runs, 2026-12-30).
+-- If valid() fails here, the game stops the whole queue before update()
+-- can see the reply. Only keep a started full drink of this exact bottle
+-- valid. B42 still owns completion, rejection and manual cancellation.
+local valid = ISDrinkFluidAction.isValid
+function ISDrinkFluidAction:isValid()
+    local ok = valid(self)
+    if ok or not self.knoxFullDrink or self.knoxFullDrink ~= self.action then return ok end
+    local player, item = self.character, self.item
+    if not isClient() or not KnoxTheme.on("inventory") or not player:isLocalPlayer() or player:isDead()
+            or not self.action:isStarted() or not self.fluidContainer:isEmpty() then return false end
+    local inv = player:getInventory()
+    return item:getContainer() == inv and item:getFluidContainer() == self.fluidContainer
+        and item:getJobDelta() > 0 and inv:contains(item)
+end
+
 -- Author, 2026-12-29: B42 rounds a tiny remainder down to zero. If the
 -- last sip empties the bottle before the timer ends, the next isValid
 -- stops the whole queue, including transfers from unrelated containers.
@@ -38,6 +57,13 @@ function ISDrinkFluidAction:start()
     if not (KnoxTheme and KnoxTheme.on("inventory")) then return end
     local item = self.item
     if not item then return end
+    self.knoxFullDrink = nil
+    if isClient() and self.action and self.character:isLocalPlayer() and self.Type == "ISDrinkFluidAction"
+            and self.startRatio and self.startRatio > 0 and self.targetConsumedRatio == self.startRatio
+            and item:getContainer() == self.character:getInventory()
+            and item:getFluidContainer() == self.fluidContainer and not self.fluidContainer:isEmpty() then
+        self.knoxFullDrink = self.action
+    end
     local own = item:getStaticModel()
     if own and own ~= "" then return end                 -- the game has shown it itself
     local world = item:getWorldStaticModel()

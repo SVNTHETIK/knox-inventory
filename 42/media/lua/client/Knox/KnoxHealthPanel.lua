@@ -342,13 +342,15 @@ function P:refresh(player, force)
     local m = self.m
     local D = {}
     D.recs, D.byIndex = W.parts(player)
-    local items = Care.reachable(player)
+    -- Author, 2026-12-30. An empty treatment list needs only the carried
+    -- kit. Resolve each recommended tool once for this read of the tab.
+    local items = #D.recs > 0 and Care.reachable(player) or {}
+    items.choices = {}
     local counts = {}
     for _, it in ipairs(items) do
         local ft = it:getFullType()
         counts[ft] = (counts[ft] or 0) + 1
     end
-    D.items = items
 
     -- the words that stay
     D.tState, D.tBody, D.tKit = T.upper(tx("State")), T.upper(tx("Body")), T.upper(tx("Kit"))
@@ -1396,7 +1398,7 @@ function P:prerender()
     if s then
         local dt = math.min(0.1, math.max(0, (now - (self.tickMs or now)) / 1000))
         local down = self.gameDown == true and isMouseButtonDown(0)
-        G.tick(player, self.mx - (self.picX or 0), self.my - (self.picY or 0), down, self.gamePressed == true, dt)
+        G.tick(player, self.mx - (self.picX or 0), self.my - (self.picY or 0), down, self.gamePressed == true, dt, self)
         self.gamePressed = false
     end
     self.tickMs = now
@@ -1405,7 +1407,7 @@ function P:prerender()
         if isMouseButtonDown(1) and self.model then
             local steps = math.floor((self.mx - self.rmbX) / px(ROT_PX) + 0.5)
             if steps ~= 0 then self.rmbMoved = true end
-            local i = ((self.rmbDir - 1 + steps) % 8) + 1
+            local i = T.mod(self.rmbDir - 1 + steps, 8) + 1
             if self.rmbI ~= i then
                 self.rmbI = i
                 self.model.knoxDir = DIRS[i] ~= IsoDirections.S and DIRS[i] or nil
@@ -1462,13 +1464,16 @@ function P:doStep(player, i, prefer)
         -- (the author 2026-11-11: with its mini-game too, as every step)
         if not Care.undoable(rec.bp, s.id) then return end
         if G.start(self, player, rec, "x" .. s.id, nil) then
-            if s.id == "stitch" then W.forgetStitch(player, rec.index) end
             self.dirty = true
         end
         return
     end
-    if not Care.stepCan(Care.reachable(player), rec.bp, s.id) then return end
     if G.start(self, player, rec, s.id, prefer) then self.dirty = true end
+end
+
+-- Do not close over this screen: it may be gone by the next step.
+local function nextStep(panel, player, index)
+    if panel and panel:player() == player then panel:quick(player, index) end
 end
 
 --- The quick treatment of a part: its steps one after another, each with its mini-game.
@@ -1478,15 +1483,10 @@ function P:quick(player, index)
     local bp = bps:get(index)
     local rec = W.record(player, index, bp)
     if not (rec and rec.cur) then return end
-    if not Care.stepCan(Care.reachable(player), bp, rec.cur.id) then
-        if HaloTextHelper and HaloTextHelper.addBadText then HaloTextHelper.addBadText(player, tx("NothingToQuick")) end
-        return
+    local started = G.start(self, player, rec, rec.cur.id, nil, nextStep)
+    if not started and HaloTextHelper and HaloTextHelper.addBadText then
+        HaloTextHelper.addBadText(player, tx("NothingToQuick"))
     end
-    local panel = self
-    G.start(self, player, rec, rec.cur.id, nil, function()
-        local p = panel:player()
-        if p then panel:quick(p, index) end
-    end)
     self.dirty = true
 end
 
@@ -1499,7 +1499,7 @@ end
 --- Esc: the step being played stops; else the part goes off the table. False: nothing to do here.
 function P:escape()
     local player = self:player()
-    if player and G.cancel(player) then
+    if player and G.cancel(player, self) then
         self.dirty = true
         return true
     end
@@ -1516,9 +1516,9 @@ function P:kitClick(player, t)
     if t.whole then
         if self.lastKit == t.key and now - (self.lastKitMs or 0) < DBL_MS then
             self.lastKit = nil
-            Care.take(player, t.item)
+            local taken = Care.take(player, t.item)
             self.dirty = true
-            getSoundManager():playUISound("UIActivateButton")
+            if taken then getSoundManager():playUISound("UIActivateButton") end
         else
             self.lastKit, self.lastKitMs = t.key, now
         end
@@ -1585,7 +1585,7 @@ function P:onMouseUp(x, y)
     local session = G.session(player)
     if kind and h and h.kind == kind and h.a == a then
         if kind == "back" then
-            if session then G.cancel(player) end
+            if session then G.cancel(player, self) end
             self:select(nil)
         elseif session then
             -- (a step going: the rest of the tab waits)
@@ -1649,6 +1649,7 @@ function P:onRightMouseUp(x, y)
     local bps = player:getBodyDamage():getBodyParts()
     if k == "kit" then
         local item = h.b.g.items[1] or h.b.item
+        if not Care.inKit(player, item) then self.dirty = true return true end
         if KnoxContextMenu and KnoxContextMenu.setTarget then KnoxContextMenu.setTarget({item}, self.playerNum) end
         ISInventoryPaneContextMenu.createMenu(self.playerNum, true, {item}, getMouseX(), getMouseY())
     elseif k == "imp" or k == "loss" then

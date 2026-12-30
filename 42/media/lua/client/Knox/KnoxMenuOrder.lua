@@ -50,7 +50,6 @@ function O:new(snap, playerNum)
     o.background = false
     o.moveWithMouse = false
     o.headName = snap.head.name
-    o.headItem = snap.head.item
     -- where each option stands in the game's own order (for "As it was" and the marks)
     o.gameSec, o.gameIdx = {}, {}
     for _, sec in ipairs(snap.game) do
@@ -140,6 +139,8 @@ function O:relayout()
     end
     self.L = L
     self.contentH = y
+    -- Moving an option into an empty section can remove a placeholder row.
+    if self.scroll > 0 then self:scrollBy(0) end
     self.resetW = T.buttonW(getText("IGUI_Knox_MO_Reset"), T.fontTile)
 end
 
@@ -264,15 +265,12 @@ end
 
 --- Where a dragged option would go for the mouse at y: section and place, and the line's y.
 function O:dropAt(y)
-    local best = nil
+    -- 30 Dec, author's audit. The small gap after a section belongs to
+    -- its last row. Dropping there used to send the option to the very top.
+    local best = self.L[1]
     for _, e in ipairs(self.L) do
-        local ey = self:yOf(e)
-        if y >= ey and y < ey + e.h then best = e end
-    end
-    if not best then
-        local last = self.L[#self.L]
-        if last and y >= self:yOf(last) then best = last end
-        if not best then best = self.L[1] end
+        if y < self:yOf(e) then break end
+        best = e
     end
     if not best then return nil end
     local ey = self:yOf(best)

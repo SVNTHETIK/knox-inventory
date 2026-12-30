@@ -88,7 +88,7 @@ end
 -- ub = a bandage to come off was on the list, uo = it came off}
 local function memory(player)
     local md = player:getModData()
-    md.KnoxTable = md.KnoxTable or {}
+    if type(md.KnoxTable) ~= "table" then md.KnoxTable = {} end
     return md.KnoxTable
 end
 
@@ -98,7 +98,7 @@ W.force = W.force or {}
 --- Stitches taken out by hand (the tab's undo, the author 2026-11-11): the stitch step is to do again.
 function W.forgetStitch(player, index)
     local m = memory(player)[index]
-    if m then m.st = nil end
+    if type(m) == "table" then m.st = nil end
 end
 
 local function alcohol(bp)
@@ -119,7 +119,7 @@ function W.record(player, index, bp)
         mem[index] = nil
         return nil
     end
-    if not m then
+    if type(m) ~= "table" or type(m.k) ~= "string" then
         m = {k = ""}
         mem[index] = m
     end
@@ -149,7 +149,9 @@ function W.record(player, index, bp)
     -- a bandage to come off: dirty, or over what has to be seen to under it
     if bandaged and (dirtyBand or now.glass or now.bullet or (now.deep and not stitched)
             or (now.burn and bp:isNeedBurnWash()) or (infected and not m.cl)) then
-        if not m.ub then m.ub, m.uo = true, nil end
+        -- Author, 2026-12-30. The replacement can get dirty before the
+        -- wound heals. Removing its predecessor doesn't remove this one.
+        if not m.ub or dirtyBand then m.ub, m.uo = true, nil end
     end
     if m.ub and not bandaged then m.uo = true end
 

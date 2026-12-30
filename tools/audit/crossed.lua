@@ -82,7 +82,11 @@ check(not X.mode, "no MPFix")
 mods.CrossedMPFix = true
 X.knoxHotReload()
 check(X.mp and not X.risk(it), "MP bag")
+it.blood = 20
+X.refresh(v,layout)
+check(not d.crossed and not d.crossWatch, "SP bag is no longer a watched item after MP reload")
 it.kind, it.md.CrossedCorpseBlood, it.blood = "Clothing", nil, 5
+X.tile(d,it)
 check(not X.risk(it), "MP boundary")
 it.blood = 5.01
 check(X.risk(it), "MP trace over threshold")
@@ -119,5 +123,52 @@ last(Events.OnClothingUpdated)(PLAYER)
 md.CrossedInfection = {source="skin",facePart="mouth",startHour=75,active=true}
 advance()
 check(logged("infection source=skin face=mouth") and logged("worn-candidates=0"), "different route")
+
+-- Author, 2026-12-30. A large grid may keep its layout but throw away
+-- every appearance during a periodic check. Only the new drawing counts.
+local e = {item=it, x=1, y=0, draw={}}
+local L = {placed={{},e,{},{},{},{},{},{}}, cells={[2]=e}, cols=4}
+local view = {tileRun={ok=true}}
+X.tile(e.draw,it,e,L)
+X.refresh(view,L)
+check(e.draw.crossed and L.crossCount == 1, "sparse grid watches a marked tile")
+local old = e.draw
+e.draw, it.blood = nil, 0
+advance()
+X.refresh(view,L)
+check(old.crossed and view.tileRun.ok, "dropped appearance is not retained or rewritten")
+e.draw = {}
+X.tile(e.draw,it,e,L)
+check(not e.draw.crossed and L.crossCount == 1, "fresh appearance, same watch")
+it.blood = 25
+advance()
+X.refresh(view,L)
+check(e.draw.crossed and not view.tileRun.ok, "fresh appearance receives the mark")
+L.cells[2], L.cells[3], e.x, it.blood, view.tileRun.ok = nil, e, 2, 0, true
+advance()
+X.refresh(view,L)
+check(not e.draw.crossed and not view.tileRun.ok, "repacked grid falls back to live entries")
+local ghost = {item=it, ghost=true, x=0, y=0, draw={}}
+local moving = {placed={ghost}, cells={ghost}, cols=1, transient=true}
+X.tile(ghost.draw,it,ghost,moving)
+check(not ghost.crossCell and not ghost.crossNext, "temporary tiles are not indexed")
+
+-- A clothing update can be followed by player removal before its second look.
+last(Events.OnClothingUpdated)(PLAYER)
+local previous = PLAYER
+PLAYER = nil
+worn[1], it.blood = it, 25
+before = #lines
+advance()
+check(#lines == before, "do not observe a removed character")
+PLAYER, worn[1] = previous, nil
+recv("CrossedMPFix","crossedInfected",true)
+md.CrossedInfection = true
+advance()
+check(#lines == before, "malformed notices cannot create infection reports")
+KnoxTheme.on = function() return false end
+X.knoxHotReload()
+advance()
+check(not X.active and not X.mode and not X.risk(it), "no observer after disabling inventory and tooltips")
 print = out
 print("crossed: " .. passed .. " pass, 0 fail")

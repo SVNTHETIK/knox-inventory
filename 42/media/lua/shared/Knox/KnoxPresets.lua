@@ -23,6 +23,7 @@
 -- In a game with others the server's presets are everyone's (KnoxNet).
 
 if not KnoxStorage then require "Knox/KnoxStorage" end
+if not KnoxSort then require "Knox/KnoxSort" end
 require "Knox/KnoxFootprint"
 
 KnoxPresets = KnoxPresets or {}
@@ -165,7 +166,7 @@ end
 local function sortedKeys(t)
     local out = {}
     for k in pairs(t) do table.insert(out, k) end
-    table.sort(out)
+    KnoxSort(out)
     return out
 end
 P.sortedKeys = sortedKeys
@@ -183,48 +184,104 @@ end
 
 -- Files ------------------------------------------------------------------------------
 
-local function readLines(name)
-    local r = KnoxStorage.reader(name)
-    if not r then return nil end
+local function closeFile(file) return file:close() end
+
+local function readAll(r)
     local out = {}
     local line = r:readLine()
     while line do
         table.insert(out, line)
         line = r:readLine()
     end
-    r:close()
     return out
 end
+
+local function readLines(name)
+    local r = KnoxStorage.reader(name)
+    if not r then return nil end
+    local ok, lines = pcall(readAll, r)
+    local closed, result = pcall(closeFile, r)
+    if not ok or not closed or result == false then
+        KnoxStorage.blocked[name] = true
+        print("[Knox] presets: cannot read " .. name)
+        return nil
+    end
+    return lines
+end
 P.readLines = readLines
+
+local function sameLines(a, b)
+    if a == b then return true end
+    if not a or not b or #a ~= #b then return false end
+    for i, line in ipairs(a) do if b[i] ~= line then return false end end
+    return true
+end
+P.sameLines = sameLines
+
+local function writeAll(w, lines)
+    for _, l in ipairs(lines) do
+        if w:write(l .. "\r\n") == false then return false end
+    end
+    return true
+end
 
 local function writeLines(name, lines)
     local w = KnoxStorage.writer(name)
     if not w then return false end
-    for _, l in ipairs(lines) do w:write(l .. "\r\n") end
-    if w:close() == false then return false end
+    local ok, done = pcall(writeAll, w, lines)
+    local closed, result = pcall(closeFile, w)
+    if not ok or not done or not closed or result == false then return false end
     -- Server-only installs have no client jar. Check the game writer too.
     if getModStorage and (not knoxCommitProfile or (isServer and isServer())) then
-        local saved = readLines(name)
-        if not saved or #saved ~= #lines then return false end
-        for i, line in ipairs(lines) do if saved[i] ~= line then return false end end
+        return sameLines(readLines(name), lines)
     end
     return true
 end
 P.writeLines = writeLines
 
+-- Local, imported and server presets share the same index (author's audit,
+-- 2026-12-30). Never let a preset replace the index or another profile file.
+local function reserved(base)
+    local stem = string.lower(string.match(base, "^([^%.]*)") or "")
+    stem = string.gsub(stem, "%s+$", "")
+    return stem == "con" or stem == "prn" or stem == "aux" or stem == "nul"
+        or string.match(stem, "^com[1-9]$") ~= nil or string.match(stem, "^lpt[1-9]$") ~= nil
+end
+
+function P.validFile(file)
+    if type(file) ~= "string" or not string.match(file, "^%S.*%.[tT][xX][tT]$")
+            or string.find(file, "[\\/:%*%?\"<>|%c]") or string.find(file, "..", 1, true) then return false end
+    return string.lower(file) ~= "index.txt" and not reserved(file)
+end
+
 --- A file name for a preset's name: the name, without what a file's name can't have.
-function P.fileFor(name, store)
+function P.fileFor(name, store, checkDisk)
     local base = string.gsub(name or "preset", "[\\/:%*%?\"<>|%.%c]", "_")
     base = string.gsub(base, "^%s+", "")
     if base == "" or string.lower(base) == "index" then base = "preset" end
+    if reserved(base) then base = "_" .. base end
     local taken = {}
     for _, q in ipairs(store and store.list or {}) do taken[string.lower(q.file)] = true end
     local file, n = base .. ".txt", 1
-    while taken[string.lower(file)] do
+    while true do
+        if not taken[string.lower(file)] then
+            if not checkDisk then return file end
+            local path = P.DIR .. file
+            local lines = readLines(path)
+            if not lines or #lines == 0 then return file end
+            if type(checkDisk) == "table" and sameLines(checkDisk, lines) then return file, true end
+        end
         n = n + 1
         file = base .. " " .. n .. ".txt"
     end
-    return file
+end
+
+-- Export is a copy. Writing a draft (especially a server preset) to an
+-- active local file used to apply it even after closing without saving.
+function P.export(p, store)
+    local lines = P.text(p)
+    local file, existing = P.fileFor(p.name, store, lines)
+    if existing or writeLines(P.DIR .. file, lines) then return file end
 end
 
 --- The files in knox_presets and when each was written: {{name, date}} (newest first),
@@ -241,7 +298,7 @@ function P.listFiles()
     local out = {}
     for line in string.gmatch(s, "[^\n]+") do
         local name, date = string.match(line, "^(.-)\t(.*)$")
-        if name and name ~= "index.txt" then table.insert(out, {name, date}) end
+        if P.validFile(name) then table.insert(out, {name, date}) end
     end
     return out
 end
@@ -249,22 +306,37 @@ end
 -- A store: the presets of this game (the player's own, or the server's for its admin)
 --   {list = {{file, name, scope, on, items, n}}, edit = file}
 
+function P.indexEntry(line)
+    if type(line) ~= "string" then return nil end
+    local file, flag = string.match(line, "^%s*preset%s*=%s*(.-%.[tT][xX][tT])%s*(%a*)%s*$")
+    if P.validFile(file) and (flag == "" or flag == "on" or flag == "off") then return file, flag end
+end
+
 --- A store from the index's lines and the files' lines (by file name).
 function P.storeFrom(indexLines, files)
     local store = {list = {}, edit = nil}
+    local loaded = {}
     for _, l in ipairs(indexLines or {}) do
-        local file, flags = string.match(l, "^%s*preset%s*=%s*(.-%.txt)%s*(%a*)%s*$")
+        local file, flags = P.indexEntry(l)
         local edit = string.match(l, "^%s*edit%s*=%s*(.-)%s*$")
         if file then
             local lines = files[file]
-            if lines and #lines > 0 then
+            local key = string.lower(file)
+            if lines and #lines > 0 and not loaded[key] then
+                loaded[key] = true
                 local p = P.parse(lines)
+                if #p.bad > 0 then store.blocked = true end
                 p.file, p.on = file, flags == "on"
-                p.name = p.name or string.gsub(file, "%.txt$", "")
+                p.name = p.name or string.sub(file, 1, -5)
                 table.insert(store.list, p)
+            else
+                store.blocked = true
             end
         elseif edit then
+            if store.edit or not P.validFile(edit) then store.blocked = true end
             store.edit = edit
+        elseif not string.match(l, "^%s*#") and not string.match(l, "^%s*$") then
+            store.blocked = true
         end
     end
     -- (one in use a kind: the general ones, each tab's, each mod's - the first wins)
@@ -274,7 +346,10 @@ function P.storeFrom(indexLines, files)
             if seen[p.scope] then p.on = false else seen[p.scope] = true end
         end
     end
-    if not P.find(store, store.edit) then store.edit = store.list[1] and store.list[1].file or nil end
+    if not P.find(store, store.edit) then
+        if store.edit then store.blocked = true end
+        store.edit = store.list[1] and store.list[1].file or nil
+    end
     return store
 end
 
@@ -303,16 +378,15 @@ function P.loadLocal()
         if KnoxStorage.blocked[P.INDEX] then return {list = {}, blocked = true} end
         return nil
     end
-    local files, incomplete = {}, #index == 0
+    local files = {}
     for _, l in ipairs(index) do
-        local file = string.match(l, "^%s*preset%s*=%s*(.-%.txt)")
+        local file = P.indexEntry(l)
         if file then
             files[file] = readLines(P.DIR .. file)
-            if not files[file] or #files[file] == 0 then incomplete = true end
         end
     end
     local store = P.storeFrom(index, files)
-    if incomplete then
+    if store.blocked or #index == 0 then
         print("[Knox] presets: incomplete profile, keeping its index untouched")
         store.blocked = true
     end
@@ -355,14 +429,8 @@ function P.migrate()
     end
     -- A failed index save can leave this exact preset on disk. Reuse it
     -- on retry. Never overwrite another export with the same display name.
-    local taken, expected = {list = {}}, table.concat(P.text(p), "\n")
-    while true do
-        p.file = P.fileFor(name, taken)
-        local found = readLines(P.DIR .. p.file)
-        if KnoxStorage.blocked[P.DIR .. p.file] then store.blocked = true return store end
-        if not found or table.concat(found, "\n") == expected then break end
-        table.insert(taken.list, {file = p.file})
-    end
+    p.file = P.fileFor(name, nil, P.text(p))
+    if KnoxStorage.blocked[P.DIR .. p.file] then store.blocked = true return store end
     table.insert(store.list, p)
     store.edit = p.file
     -- Commit the preset first, then its index. Until both are readable the
@@ -377,23 +445,76 @@ function P.migrate()
     return store
 end
 
+-- Author's audit, 2026-12-30. Take the whole before-image before opening even
+-- one writer (the dedicated server truncates on open). Include the failed
+-- file in the rollback. A rejected edit must not appear on the next login.
+local function prepare(changes, name, lines, remove)
+    local before = readLines(name)
+    if KnoxStorage.blocked[name] then return false end
+    if not sameLines(before, lines) and (not remove or before) then
+        changes[#changes + 1] = {name = name, before = before, lines = lines, remove = remove}
+    end
+    return true
+end
+
+local function commit(change)
+    if change.remove and not getModStorage and knoxPresetDelete then
+        local ok, deleted = pcall(knoxPresetDelete, change.remove)
+        if ok and deleted then return true end
+    end
+    -- A zero-length modern copy hides the old file without deleting it.
+    return writeLines(change.name, change.lines)
+end
+
+local function restore(change)
+    local name, before = change.name, change.before
+    local now = readLines(name)
+    if KnoxStorage.blocked[name] then return false end
+    if sameLines(now, before) then return true end
+    if before then return writeLines(name, before) end
+    -- Only remove a file that was absent (including legacy fallback).
+    if getModStorage then
+        getModStorage():delete(name)
+        return not readLines(name) and not KnoxStorage.blocked[name]
+    end
+    if name ~= P.INDEX then
+        return commit({name = name, lines = {}, remove = string.sub(name, #P.DIR + 1)})
+    end
+    return false
+end
+
 --- Write the store here: the index, and the presets named in `which` (file -> true),
 --- or all of them; `gone`: files of presets taken away (emptied, or deleted by the Java part).
 function P.saveLocal(store, which, gone)
     if store.blocked or KnoxStorage.blocked[P.INDEX] then return false end
+    -- Check the entire set before the first write. A case-only rename must
+    -- not empty the file we just saved on a case-insensitive file system.
+    local live = {}
     for _, p in ipairs(store.list) do
-        if not which or which[p.file] then
-            if not writeLines(P.DIR .. p.file, P.text(p)) then return false end
-        end
+        if not P.validFile(p.file) or live[string.lower(p.file)] then return false end
+        live[string.lower(p.file)] = true
     end
-    if not writeLines(P.INDEX, P.indexLines(store)) then return false end
+    for file in pairs(gone or {}) do if not P.validFile(file) then return false end end
+    if store.edit and not P.find(store, store.edit) then return false end
+    local changes = {}
+    for _, p in ipairs(store.list) do
+        if (not which or which[p.file]) and not prepare(changes, P.DIR .. p.file, P.text(p)) then return false end
+    end
+    if not prepare(changes, P.INDEX, P.indexLines(store)) then return false end
     for file in pairs(gone or {}) do
-        if not P.find(store, file) then
-            -- A zero-length modern copy hides the old file without deleting it.
-            -- Deleting just the new copy would make the old one reappear.
-            local ok, deleted = false, false
-            if not getModStorage and knoxPresetDelete then ok, deleted = pcall(knoxPresetDelete, file) end
-            if not (ok and deleted) and not writeLines(P.DIR .. file, {}) then return false end
+        if not live[string.lower(file)] and not prepare(changes, P.DIR .. file, {}, file) then return false end
+    end
+    for i, change in ipairs(changes) do
+        local ok, done = pcall(commit, change)
+        if not ok or not done then
+            for j = i, 1, -1 do
+                local restored, success = pcall(restore, changes[j])
+                if not restored or not success then
+                    KnoxStorage.blocked[P.INDEX] = true
+                    print("[Knox] presets: could not restore " .. changes[j].name .. ", further saves disabled")
+                end
+            end
+            return false
         end
     end
     return true

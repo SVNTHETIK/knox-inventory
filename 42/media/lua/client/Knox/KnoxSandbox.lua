@@ -511,9 +511,14 @@ local function drawHelp(self)
     local advanced = tick ~= nil and self.knoxAdvancedTip ~= nil and tick:isMouseOver()
     if advanced then label = tick end
     if label then
-        if self.knoxHelpFor ~= label then
-            self.knoxHelpFor = label
-            self.knoxHelpT0 = T.animOn("anim.newgame") and getTimestampMs() or nil   -- (the help comes up)
+        -- Reflow even the same setting after a resize. A reflow alone does
+        -- not restart the highlight (author's audit, 30 Dec 2026).
+        if self.knoxHelpFor ~= label or not k.helpReady then
+            if self.knoxHelpFor ~= label then
+                self.knoxHelpFor = label
+                self.knoxHelpT0 = T.animOn("anim.newgame") and getTimestampMs() or nil
+            end
+            k.helpReady = true
             self.knoxHelpText = {}
             if advanced then
                 self.knoxHelpTitle = T.wrap(getText("Sandbox_Advanced"), T.fontHeader, k.textW)
@@ -539,7 +544,7 @@ local function drawHelp(self)
         end
         local e = 1
         if self.knoxHelpT0 then
-            local t = math.min(1, (getTimestampMs() - self.knoxHelpT0) / 160)
+            local t = S.progress(self.knoxHelpT0, 160)
             if t >= 1 then self.knoxHelpT0 = nil else e = 1 - (1 - t) * (1 - t) end
         end
         for _, line in ipairs(self.knoxHelpTitle) do
@@ -563,7 +568,9 @@ local function drawHelp(self)
             T.text(self, T.fit(self.knoxHelpDefault, T.fontText, k.textW), x, y, T.color.bright, T.fontText, e)
         end
     else
-        for _, line in ipairs(T.wrap(getText("IGUI_Knox_Sandbox_Hint"), T.fontText, k.textW)) do
+        local text = getText("IGUI_Knox_Sandbox_Hint")
+        if not k.hintLines or k.hint ~= text then k.hint, k.hintLines = text, T.wrap(text, T.fontText, k.textW) end
+        for _, line in ipairs(k.hintLines) do
             T.text(self, line, x, y, T.color.dim, T.fontText)
             y = y + lh
         end
@@ -596,9 +603,7 @@ function SandboxOptionsScreen:prerender(...)
     vanillaPrerender(self, ...)
     if not ours() then return end
     T.ensure()
-    local key = tostring(T.cell) .. "/" .. tostring(T.javaFonts) .. "/" .. self.width .. "x" .. self.height
-    if self.knoxKey ~= key then
-        self.knoxKey = key
+    if S.layoutChanged(self) then
         local ok, err = pcall(layout, self)
         if not ok then
             print("[Knox] sandbox screen: " .. tostring(err))
@@ -617,7 +622,7 @@ local vanillaRender = SandboxOptionsScreen.render
 function SandboxOptionsScreen:render(...)
     vanillaRender(self, ...)
     if not ours() or not self.knox or not self.knoxPageT0 then return end
-    local t = math.min(1, (getTimestampMs() - self.knoxPageT0) / PAGE_MS)
+    local t = S.progress(self.knoxPageT0, PAGE_MS)
     if t >= 1 then
         self.knoxPageT0 = nil
         return

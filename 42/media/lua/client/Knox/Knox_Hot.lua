@@ -29,7 +29,6 @@ local function devFile()
     r:close()
     return true
 end
-if not devFile() then return end
 
 --- dev.hot=0 in knox_settings.txt: off (the same file and format as KnoxTheme's)
 local function wanted()
@@ -45,7 +44,11 @@ local function wanted()
     r:close()
     return on
 end
-if not wanted() then return end
+-- A previous Lua session can still have an active DEV watcher (30 Dec 2026).
+if not devFile() or not wanted() then
+    if knoxHotStop then knoxHotStop() end
+    return
+end
 
 KnoxHot = KnoxHot or {}
 local H = KnoxHot
@@ -400,6 +403,8 @@ local function handle(s, quiet)
     if lang then
         local res = knoxHotLang()
         local ok = res == "ok"
+        -- The wound pictures keep their own translated words (author, 30 Dec 2026).
+        if ok and knoxWoundWords then knoxWoundWords() end
         langDone = ok
         remember("translations", ok, res)
         table.insert(lines, {ok and (txt("IGUI_KnoxHot_Lang") or "Texts read again") or ("Texts: " .. tostring(res)), ok and "ok" or "bad"})
@@ -431,6 +436,11 @@ local function handle(s, quiet)
         end
     end
 
+    -- A failed Lua replacement can leave both a partially changed module
+    -- and old list keys. Commands alone must leave the current frame alone.
+    if (#luas > 0 or langDone or javaDone) and KnoxTheme and KnoxTheme.releaseLists then
+        pcall(KnoxTheme.releaseLists)
+    end
     if #done > 0 or langDone or javaDone then
         -- the Knox screen failed to open earlier (Knox.failed: the game's inventory till a
         -- restart) - the change may be the fix: Knox's screen is tried again

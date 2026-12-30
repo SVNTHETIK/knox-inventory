@@ -26,6 +26,7 @@ require "Knox/KnoxSoundLevelData"
 KnoxSearchSound = KnoxSearchSound or {}
 local SS = KnoxSearchSound
 local T = KnoxTheme
+if SS.stop then SS.stop() end   -- author, 2026-12-30: release the old loop on DEV reload
 
 -- loudness at 100 %, over the levelled event: a thing found, and the hands'
 -- rummage under it (a background, some 7 dB below)
@@ -48,12 +49,22 @@ end
 -- (FMOD takes volumes over 1: a quiet recording is raised, not only loud ones lowered)
 local MAX_VOL = 4
 
-local function play(player, name, vol)
-    if vol <= 0 then return nil end
+local function play(player, name, vol, ui)
+    if vol <= 0 or not name or name == "" then return nil end
     local level = KnoxSoundLevel and KnoxSoundLevel[name] or 1
     local em = player:getEmitter()
-    local id = em:playSound(name)
-    if id and id ~= 0 then em:setVolume(id, math.min(MAX_VOL, vol * level)) end
+    if not em then return nil end
+    -- Author, 2026-12-30. B42's playSound forwards even a tile rotation
+    -- to other players. The local variant uses the same character emitter.
+    -- Leave the game's invisible-player rule and action sounds alone.
+    local id
+    if ui and isClient and isClient() and not player:isInvisible() then
+        id = player:playSoundLocal(name)
+    else
+        id = em:playSound(name)
+    end
+    if not id or id == 0 then return nil end
+    em:setVolume(id, math.min(MAX_VOL, vol * level))
     return id
 end
 SS.play = play   -- (KnoxUISound)
@@ -72,7 +83,8 @@ function SS.found(item)
 end
 
 local function stopLoop()
-    if loop and loopPlayer then loopPlayer:getEmitter():stopSound(loop) end
+    local em = loop and loopPlayer and loopPlayer:getEmitter()
+    if em then em:stopSound(loop) end
     loop, loopPlayer = nil, nil
 end
 
@@ -84,27 +96,30 @@ local function watch()
     Events.OnTick.Remove(watch)
 end
 
+--- The search is over or left. Remove the watchdog even if ticks are paused.
+function SS.stop()
+    if not loop then return end
+    stopLoop()
+    Events.OnTick.Remove(watch)
+end
+
 --- Every frame of a search: the hands going through the container.
 function SS.rummage()
     loopSeen = getTimestampMs()
-    if loop then
-        if not loopPlayer:getEmitter():isPlaying(loop) then loop = nil end   -- (ran out: again)
-        if loop then return end
-    end
     local v = volume()
     local player = getPlayer()
-    if v <= 0 or not player or isGamePaused() then return end
-    loopPlayer = player
+    if v <= 0 or not player or isGamePaused() then SS.stop(); return end
+    if loop then
+        local em = loopPlayer == player and player:getEmitter()
+        if em and em:isPlaying(loop) then return end
+        SS.stop()
+    end
     loop = play(player, "RummageInInventory", VOL.rummage * v)
     if loop then
+        loopPlayer = player
         Events.OnTick.Remove(watch)
         Events.OnTick.Add(watch)
     end
-end
-
---- The search is over or left.
-function SS.stop()
-    stopLoop()
 end
 
 return KnoxSearchSound

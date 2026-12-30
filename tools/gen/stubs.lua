@@ -238,8 +238,11 @@ end
 -- the game
 rand = 0.99
 function ZombRandFloat(a, b) return a + (b - a) * rand end
-function isClient() return false end
-function isServer() return false end
+function isClient() return netClient == true end
+function isServer() return netServer == true end
+SafeHouse = {isSafehouseAllowInteract = function() return not privateHouse end}
+local here = {getX = function() return 10 end, getY = function() return 10 end,
+    getZ = function() return floorZ or 0 end, canReachTo = function() return not wall end}
 Fluid = {Petrol = "Petrol", Water = "Water"}
 Keyboard = {KEY_ESCAPE = 1}
 screenW, screenH = 1920, 1080
@@ -248,6 +251,9 @@ Events = {OnGameStart = {Add = function(f) onGameStart = f end}, OnClientCommand
     OnFillWorldObjectContextMenu = {Add = function(f) onFillMenu = f end}, OnObjectLeftMouseButtonUp = {Add = function(f) onLeftClick = f end}}
 function instanceof(o, c) return type(o) == "table" and o.class == c end
 function getSpecificPlayer() return player end
+function T.windowPlayer(actor)
+    return actor and not (JoypadState and JoypadState.players[1]) and actor == player and not actor:isDead()
+end
 luautils = {walkAdj = function() return true end}
 Knox = {forPlayer = function() return true end}
 queue = {}
@@ -308,10 +314,12 @@ function makeGen(g)
         return {size = function() return #list end, get = function(_, i) return list[i + 1] end}
     end
     o.getModData = function() return md end
-    o.transmitModData = function() end
+    o.transmitModData = function() g.synced = (g.synced or 0) + 1 end
     o.getObjectIndex = function() return g.gone and -1 or 3 end
-    o.getSquare = function() return {isOutside = function() return not g.inside end, getBuilding = function() return g.inside and {} or nil end,
-        getX = function() return 10 end, getY = function() return 10 end, getZ = function() return 0 end} end
+    local sq = {isOutside = function() return not g.inside end, getBuilding = function() return g.inside and {} or nil end,
+        getX = function() return 10 end, getY = function() return 10 end, getZ = function() return 0 end,
+        getGenerator = function() return not g.gone and o or nil end}
+    o.getSquare = function() return sq end
     o.class = "IsoGenerator"
     o.getX = function() return 10 end
     o.getY = function() return 10 end
@@ -321,8 +329,11 @@ cans = {}
 sounds, stopped = {}, nil
 player = {
     vars = {},
+    getOnlineID = function() return 1 end,
     getPlayerNum = function() return 0 end,
-    isDead = function() return false end,
+    isDead = function() return dead == true end,
+    isAsleep = function() return sleeping == true end,
+    getCurrentSquare = function() return here end,
     DistTo = function() return playerDist or 1 end,
     getPrimaryHandItem = function() return nil end,
     getSecondaryHandItem = function() return nil end,
@@ -358,6 +369,8 @@ function makeCan(fluid, amount, id)
     local fc = {contains = function(_, f) return f == fluid end, getAmount = function() return can.amount end,
         adjustAmount = function(_, v) can.amount = v end}
     can.getFluidContainer = function() return fc end
+    can.getIsCraftingConsumed = function() return can.consumed end
+    can.isHidden = function() return can.hidden end
     can.getID = function() return can.id end
     can.syncItemFields = function() end
     can.getStaticModel = function() return "GasCan" end

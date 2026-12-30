@@ -42,7 +42,7 @@ local function emit(name, vol, player)
     player = player or getPlayer()
     if not player then return end
     last[name] = now
-    return SS.play(player, name, v)
+    return SS.play(player, name, v, true)
 end
 
 --- A thing lifted with the mouse (KnoxDrag.start).

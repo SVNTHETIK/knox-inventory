@@ -6,11 +6,10 @@ import java.awt.image.DataBufferInt;
 import java.nio.ByteBuffer;
 import java.util.ArrayList;
 import java.util.HashMap;
-import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicReference;
+import java.util.concurrent.locks.LockSupport;
 
 import org.lwjgl.opengl.GL11;
-import org.lwjgl.opengl.GL15;
-import org.lwjgl.opengl.GL21;
 import org.lwjglx.BufferUtils;
 
 import se.krka.kahlua.integration.annotations.LuaMethod;
@@ -42,7 +41,7 @@ public final class KnoxWoundCanvas {
     // what happened to the pictures, for knoxWoundDebug (the author's game 2026-11-11: the words came,
     // the pictures did not - where they stop)
     static volatile long dbgRendered, dbgTexCalls, dbgQueued, dbgUploads, dbgSkipped, dbgMade;
-    static volatile String dbgLast = "";
+    static volatile int dbgId, dbgWidth, dbgHeight, dbgError, dbgPixel;
     static volatile int dbgPbo;
     static volatile int dbgFormat, dbgRespec;
 
@@ -72,6 +71,20 @@ public final class KnoxWoundCanvas {
 
     // ------------------------------------------------------------------ a picture
 
+    // Audit, 30 Dec 2026. A queued upload owns the actual buffer until
+    // postRender, even after a resize, a skipped draw or a long stall.
+    static final class Frame {
+        final int w, h;
+        final ByteBuffer bytes;
+        volatile boolean busy;
+
+        Frame(int w, int h) {
+            this.w = w;
+            this.h = h;
+            bytes = BufferUtils.createByteBuffer(w * h * 4);
+        }
+    }
+
     /** A picture of the tab: what it shows, its pixels, its texture. */
     static final class Canvas {
         final int id;
@@ -87,15 +100,11 @@ public final class KnoxWoundCanvas {
         BufferedImage img;
         final KnoxWoundArt art = new KnoxWoundArt();
         double s = 1, tx, ty;                                        // units -> pixels (the slice of the viewBox)
-        // three frames: 0 free, 1 ready, 2 being uploaded
-        ByteBuffer[] bufs;
-        final AtomicInteger[] state = {new AtomicInteger(), new AtomicInteger(), new AtomicInteger()};
-        final long[] stateNs = new long[3];
-        long[] frameNo = new long[3];
-        long frames;
+        final Frame[] bufs = new Frame[3];
+        final AtomicReference<Frame> ready = new AtomicReference<>();
         int bufW, bufH;
         // the game thread's
-        Texture tex;
+        volatile Texture tex;
         int texW, texH;
         boolean uploaded;
         // the words of the last frame (Lua copies them into `table` when `textVer` moved)
@@ -109,7 +118,12 @@ public final class KnoxWoundCanvas {
     }
 
     private static final HashMap<Integer, Canvas> CANVASES = new HashMap<>();
-    private static Thread worker;
+    private static volatile Thread worker;
+
+    static void changed(Canvas c) {
+        c.dirty = true;
+        LockSupport.unpark(worker);
+    }
 
     static Canvas canvas(int id) {
         synchronized (CANVASES) {
@@ -118,13 +132,17 @@ public final class KnoxWoundCanvas {
                 c = new Canvas(id);
                 CANVASES.put(id, c);
             }
-            c.touchedNs = System.nanoTime();
+            long now = System.nanoTime();
+            boolean resume = now - c.touchedNs > IDLE_NS;
+            c.touchedNs = now;
+            if (worker == null || !worker.isAlive()) startWorker();
+            else if (resume) LockSupport.unpark(worker);
             return c;
         }
     }
 
     static void startWorker() {
-        if (worker != null || MAC) return;
+        if (MAC) return;
         worker = new Thread(KnoxWoundCanvas::work, "Knox wound pictures");
         worker.setDaemon(true);
         worker.setPriority(Thread.NORM_PRIORITY - 1);
@@ -133,29 +151,59 @@ public final class KnoxWoundCanvas {
 
     // ------------------------------------------------------------------ the worker
 
+    static void retire(Texture texture) {
+        if (texture == null) return;
+        try {
+            RenderThread.queueInvokeOnRenderContext(texture::destroy);
+        } catch (RuntimeException | LinkageError unavailable) {
+            System.out.println("[Knox] wound texture release: " + unavailable);
+        }
+    }
+
     private static void work() {
         ArrayList<Canvas> list = new ArrayList<>();
         while (true) {
             try {
-                long now = System.nanoTime();
+                long now = System.nanoTime(), delay = DROP_NS;
                 list.clear();
                 synchronized (CANVASES) {
-                    CANVASES.values().removeIf(c -> now - c.touchedNs > DROP_NS);
+                    if (CANVASES.isEmpty()) {
+                        worker = null;
+                        return;
+                    }
                     list.addAll(CANVASES.values());
                 }
-                boolean any = false;
                 for (Canvas c : list) {
-                    if (now - c.touchedNs > IDLE_NS || c.w <= 0 || c.h <= 0) continue;
+                    long age = now - c.touchedNs;
+                    if (age >= DROP_NS) {
+                        // A new visit can race the expiry. Detach first, and
+                        // never call the render thread under the map lock.
+                        boolean dropped;
+                        synchronized (CANVASES) {
+                            dropped = now - c.touchedNs >= DROP_NS && CANVASES.remove(c.id, c);
+                        }
+                        if (dropped) retire(c.tex);
+                        delay = 0;
+                        continue;
+                    }
+                    delay = Math.min(delay, DROP_NS - age);
+                    if (age > IDLE_NS || c.w <= 0 || c.h <= 0) continue;
                     boolean moving;
                     synchronized (c) {
                         moving = c.kind == KIND_ECG || c.game != null || c.scene.animated();
                     }
-                    if (!c.dirty && !(moving && now - c.renderedNs >= FRAME_NS)) continue;
-                    if (render(c, now)) any = true;
+                    long due = FRAME_NS - (now - c.renderedNs);
+                    if (c.dirty || (moving && due <= 0)) {
+                        if (!render(c, now)) delay = Math.min(delay, 4_000_000L);
+                        due = FRAME_NS;
+                    }
+                    if (moving) delay = Math.min(delay, due);
                 }
-                if (!any) Thread.sleep(4);
-            } catch (InterruptedException e) {
-                return;
+                // Still frames wait for a change or expiry. Animated ones
+                // keep the original period, including time spent drawing.
+                delay -= System.nanoTime() - now;
+                if (delay > 0) LockSupport.parkNanos(delay);
+                if (Thread.interrupted()) return;
             } catch (Throwable t) {
                 System.out.println("[Knox] wound pictures: " + t);
                 t.printStackTrace(System.out);
@@ -170,37 +218,44 @@ public final class KnoxWoundCanvas {
 
     /** One frame of a picture into a free buffer. */
     static boolean render(Canvas c, long now) {
-        int w = c.w, h = c.h;
-        if (c.bufs == null || c.bufW != w || c.bufH != h) {
-            // (a new size: new frames; the old ones are dropped once nothing uploads them)
-            for (AtomicInteger st : c.state) if (st.get() == 2) return false;
-            c.bufs = new ByteBuffer[]{BufferUtils.createByteBuffer(w * h * 4), BufferUtils.createByteBuffer(w * h * 4), BufferUtils.createByteBuffer(w * h * 4)};
-            for (AtomicInteger st : c.state) st.set(0);
+        c.dirty = false;
+        int w, h, kind, rgb;
+        synchronized (c) {
+            w = c.w;
+            h = c.h;
+            kind = c.kind;
+            rgb = c.ecgRgb;
+        }
+        if (c.bufW != w || c.bufH != h) {
+            c.img = new BufferedImage(w, h, BufferedImage.TYPE_INT_ARGB_PRE);
+            java.util.Arrays.fill(c.bufs, null);
             c.bufW = w;
             c.bufH = h;
-            c.img = new BufferedImage(w, h, BufferedImage.TYPE_INT_ARGB_PRE);
         }
-        int free = -1;
-        for (int i = 0; i < 3; i++) {
-            int st = c.state[i].get();
-            // (a frame given to the render thread that never came back: free again)
-            if (st == 2 && now - c.stateNs[i] > 2_000_000_000L) c.state[i].set(0);
-            if (c.state[i].get() == 0) {
-                free = i;
+        Frame free = null;
+        for (int i = 0; i < c.bufs.length; i++) {
+            if (c.bufs[i] == null) c.bufs[i] = new Frame(w, h);
+            if (!c.bufs[i].busy) {
+                free = c.bufs[i];
                 break;
             }
         }
-        if (free < 0) return false;
-        c.dirty = false;
+        if (free == null) {
+            c.dirty = true;
+            return false;
+        }
         c.renderedNs = now;
         Graphics2D g = c.img.createGraphics();
         try {
             double ph = beatPhase();
-            if (c.kind == KIND_ECG) {
+            if (kind == KIND_ECG) {
                 double k = h / 84.0;
-                KnoxWoundArt.ecg(g, w, h, ph, period(), c.ecgRgb, k);
+                KnoxWoundArt.ecg(g, w, h, ph, period(), rgb, k);
                 synchronized (c.words) {
-                    c.words.clear();
+                    if (!c.words.isEmpty()) {
+                        c.words.clear();
+                        c.wordsVer++;
+                    }
                 }
             } else {
                 drawWound(c, g, now, ph);
@@ -209,7 +264,7 @@ public final class KnoxWoundCanvas {
             g.dispose();
         }
         int[] px = ((DataBufferInt) c.img.getRaster().getDataBuffer()).getData();
-        ByteBuffer b = c.bufs[free];
+        ByteBuffer b = free.bytes;
         b.clear();
         for (int p : px) {
             int a = p >>> 24, r = (p >> 16) & 255, gg = (p >> 8) & 255, bb = p & 255;
@@ -221,11 +276,10 @@ public final class KnoxWoundCanvas {
             b.put((byte) r).put((byte) gg).put((byte) bb).put((byte) a);
         }
         b.flip();
-        c.frameNo[free] = ++c.frames;
         dbgRendered++;
-        // the new frame ready; an older ready one free again
-        for (int i = 0; i < 3; i++) if (i != free) c.state[i].compareAndSet(1, 0);
-        c.state[free].set(1);
+        free.busy = true;
+        Frame previous = c.ready.getAndSet(free);
+        if (previous != null) previous.busy = false;
         return true;
     }
 
@@ -239,13 +293,15 @@ public final class KnoxWoundCanvas {
             game = c.game;
         }
         double[] vb = sc.view == KnoxWoundArt.VIEW_MINI ? VB_MINI : sc.view == KnoxWoundArt.VIEW_THUMB ? VB_THUMB : VB_TABLE;
-        int w = c.w, h = c.h;
+        int w = c.bufW, h = c.bufH;
         // (the SVG's preserveAspectRatio="xMidYMid slice")
         double s = Math.max(w / vb[2], h / vb[3]);
         double tx = (w - vb[2] * s) / 2 - vb[0] * s, ty = (h - vb[3] * s) / 2 - vb[1] * s;
-        c.s = s;
-        c.tx = tx;
-        c.ty = ty;
+        synchronized (c) {
+            c.s = s;
+            c.tx = tx;
+            c.ty = ty;
+        }
         g.setColor(new java.awt.Color(0x0b0c0c));
         g.fillRect(0, 0, w, h);
         g.translate(tx, ty);
@@ -315,7 +371,7 @@ public final class KnoxWoundCanvas {
             WORDS.clear();
         }
         synchronized (CANVASES) {
-            for (Canvas c : CANVASES.values()) c.dirty = true;
+            for (Canvas c : CANVASES.values()) changed(c);
         }
     }
 
@@ -336,10 +392,10 @@ public final class KnoxWoundCanvas {
     @LuaMethod(name = "knoxWoundScene", global = true)
     public static void knoxWoundScene(double id, double w, double h, double view, double kind, double flags, double progress, double rgb) {
         if (MAC) return;
-        startWorker();
         Canvas c = canvas((int) id);
         int f = (int) flags;
         synchronized (c) {
+            boolean switched = c.kind != KIND_WOUND;
             c.kind = KIND_WOUND;
             KnoxWoundArt.Scene s = c.scene;
             s.view = (int) view;
@@ -360,12 +416,12 @@ public final class KnoxWoundCanvas {
             s.hide = 0;
             s.noNotes = false;
             long sig = s.sig();
-            if (sig != c.sceneSig) {
+            if (switched || sig != c.sceneSig) {
                 c.sceneSig = sig;
-                c.dirty = true;
+                changed(c);
             }
+            size(c, (int) Math.round(w), (int) Math.round(h));
         }
-        size(c, (int) Math.round(w), (int) Math.round(h));
     }
 
     static void size(Canvas c, int w, int h) {
@@ -374,7 +430,7 @@ public final class KnoxWoundCanvas {
         if (c.w != w || c.h != h) {
             c.w = w;
             c.h = h;
-            c.dirty = true;
+            changed(c);
         }
     }
 
@@ -383,13 +439,13 @@ public final class KnoxWoundCanvas {
     public static void knoxWoundEcg(double id, double w, double h, double bpm, double rgb) {
         setBpm(bpm);
         if (MAC) return;
-        startWorker();
         Canvas c = canvas((int) id);
         synchronized (c) {
+            if (c.kind != KIND_ECG || c.ecgRgb != (int) rgb) changed(c);
             c.kind = KIND_ECG;
             c.ecgRgb = (int) rgb;
+            size(c, (int) Math.round(w), (int) Math.round(h));
         }
-        size(c, (int) Math.round(w), (int) Math.round(h));
     }
 
     /** The heart's beats a minute (the model's light beats with it too). */
@@ -408,34 +464,33 @@ public final class KnoxWoundCanvas {
         Canvas c;
         synchronized (CANVASES) {
             c = CANVASES.get((int) id);
+            if (c == null) return null;
+            c.touchedNs = System.nanoTime();
         }
-        if (c == null) return null;
-        c.touchedNs = System.nanoTime();
         dbgTexCalls++;
-        int ready = -1;
-        for (int i = 0; i < 3; i++) if (c.state[i].get() == 1) ready = i;
-        if (ready >= 0) {
-            int w = c.bufW, h = c.bufH;
-            if (c.tex == null || c.texW != w || c.texH != h) {
-                if (c.tex != null) {
-                    final Texture old = c.tex;
-                    try {
-                        RenderThread.queueInvokeOnRenderContext(old::destroy);
-                    } catch (Throwable t) {
-                        // (an old picture's texture left: only when the screen's size changed)
-                    }
+        Frame frame = c.ready.getAndSet(null);
+        if (frame != null) {
+            boolean queued = false;
+            try {
+                if (frame.w != c.w || frame.h != c.h) return c.uploaded ? c.tex : null;
+                if (c.tex == null || c.texW != frame.w || c.texH != frame.h) {
+                    Texture old = c.tex;
+                    c.tex = make(frame.w, frame.h);
+                    retire(old);
+                    dbgMade++;
+                    c.texW = frame.w;
+                    c.texH = frame.h;
+                    c.uploaded = false;
                 }
-                c.tex = make(w, h);
-                dbgMade++;
-                c.texW = w;
-                c.texH = h;
-                c.uploaded = false;
-            }
-            if (c.state[ready].compareAndSet(1, 2)) {
-                c.stateNs[ready] = System.nanoTime();
-                SpriteRenderer.instance.drawGeneric(new Upload(c, ready, c.tex, w, h));
+                SpriteRenderer.instance.drawGeneric(new Upload(c, frame, c.tex));
+                queued = true;
                 dbgQueued++;
                 c.uploaded = true;
+            } finally {
+                if (!queued) {
+                    frame.busy = false;
+                    changed(c);
+                }
             }
         }
         return c.uploaded ? c.tex : null;
@@ -466,81 +521,66 @@ public final class KnoxWoundCanvas {
     static Texture make(int w, int h) {
         int pw = pow2(w), ph = pow2(h);
         ByteBuffer empty = BufferUtils.createByteBuffer(pw * ph * 4);
-        final TextureID id = new TextureID(pw, ph, empty);
+        TextureID[] made = new TextureID[1];
         RenderThread.invokeOnRenderContext(() -> {
-            int prev = GL11.glGetInteger(GL11.GL_TEXTURE_BINDING_2D);
-            GL11.glBindTexture(GL11.GL_TEXTURE_2D, id.getID());
-            // (the author's game 2026-11-11, confirmed: every upload GL_INVALID_OPERATION - the texture made
-            // for us came out DXT5 (0x83F3: Viewpoint's texture compression);
-            // its storage set again as plain RGBA8, which glTexSubImage2D can fill)
-            dbgFormat = GL11.glGetTexLevelParameteri(GL11.GL_TEXTURE_2D, 0, GL11.GL_TEXTURE_INTERNAL_FORMAT);
-            GL11.glTexImage2D(GL11.GL_TEXTURE_2D, 0, GL11.GL_RGBA8, pw, ph, 0, GL11.GL_RGBA, GL11.GL_UNSIGNED_BYTE, (ByteBuffer) null);
-            dbgRespec = GL11.glGetError();
-            GL11.glTexParameteri(GL11.GL_TEXTURE_2D, GL11.GL_TEXTURE_MIN_FILTER, GL11.GL_LINEAR);
-            GL11.glTexParameteri(GL11.GL_TEXTURE_2D, GL11.GL_TEXTURE_MAG_FILTER, GL11.GL_LINEAR);
-            GL11.glBindTexture(GL11.GL_TEXTURE_2D, prev);
-            Texture.lastTextureID = -1;
+            try (var state = KnoxPixels.unpack()) {
+                TextureID id = made[0] = new TextureID(pw, ph, empty);
+                state.bind(id.getID());
+                // (the author's game 2026-11-11, confirmed: every upload GL_INVALID_OPERATION - the texture made
+                // for us came out DXT5 (0x83F3: Viewpoint's texture compression);
+                // its storage set again as plain RGBA8, which glTexSubImage2D can fill)
+                dbgFormat = GL11.glGetTexLevelParameteri(GL11.GL_TEXTURE_2D, 0, GL11.GL_TEXTURE_INTERNAL_FORMAT);
+                GL11.glTexImage2D(GL11.GL_TEXTURE_2D, 0, GL11.GL_RGBA8, pw, ph, 0, GL11.GL_RGBA, GL11.GL_UNSIGNED_BYTE, (ByteBuffer) null);
+                dbgRespec = GL11.glGetError();
+                GL11.glTexParameteri(GL11.GL_TEXTURE_2D, GL11.GL_TEXTURE_MIN_FILTER, GL11.GL_LINEAR);
+                GL11.glTexParameteri(GL11.GL_TEXTURE_2D, GL11.GL_TEXTURE_MAG_FILTER, GL11.GL_LINEAR);
+            } finally {
+                Texture.lastTextureID = -1;
+            }
         });
-        return new Made(id, w, h, pw, ph);
+        return new Made(made[0], w, h, pw, ph);
     }
 
     /** Takes a frame into the picture's texture (render thread). */
     static final class Upload extends TextureDraw.GenericDrawer {
         final Canvas c;
-        final int buf;
+        final Frame frame;
         final Texture tex;
-        final int w, h;
+        boolean rendered;
 
-        Upload(Canvas c, int buf, Texture tex, int w, int h) {
+        Upload(Canvas c, Frame frame, Texture tex) {
             this.c = c;
-            this.buf = buf;
+            this.frame = frame;
             this.tex = tex;
-            this.w = w;
-            this.h = h;
         }
 
         @Override
         public void render() {
-            try {
-                ByteBuffer b = c.bufs != null && c.bufW == w && c.bufH == h ? c.bufs[buf] : null;
-                if (b != null && tex.getID() > 0) {
-                    while (GL11.glGetError() != GL11.GL_NO_ERROR) { /* (others' errors: not ours) */ }
-                    int prev = GL11.glGetInteger(GL11.GL_TEXTURE_BINDING_2D);
-                    // (the author's game 2026-11-11: GL_INVALID_OPERATION on every upload - a pixel
-                    // unpack buffer left bound by others takes the pointer for an offset; and the
-                    // unpack rows / skips others set: all off for ours, then back as they were)
-                    int pbo = GL11.glGetInteger(GL21.GL_PIXEL_UNPACK_BUFFER_BINDING);
-                    int rowLen = GL11.glGetInteger(GL11.GL_UNPACK_ROW_LENGTH);
-                    int skipP = GL11.glGetInteger(GL11.GL_UNPACK_SKIP_PIXELS), skipR = GL11.glGetInteger(GL11.GL_UNPACK_SKIP_ROWS);
-                    int align = GL11.glGetInteger(GL11.GL_UNPACK_ALIGNMENT);
-                    if (pbo != 0) GL15.glBindBuffer(GL21.GL_PIXEL_UNPACK_BUFFER, 0);
-                    if (rowLen != 0) GL11.glPixelStorei(GL11.GL_UNPACK_ROW_LENGTH, 0);
-                    if (skipP != 0) GL11.glPixelStorei(GL11.GL_UNPACK_SKIP_PIXELS, 0);
-                    if (skipR != 0) GL11.glPixelStorei(GL11.GL_UNPACK_SKIP_ROWS, 0);
-                    GL11.glBindTexture(GL11.GL_TEXTURE_2D, tex.getID());
-                    GL11.glPixelStorei(GL11.GL_UNPACK_ALIGNMENT, 4);
-                    GL11.glTexSubImage2D(GL11.GL_TEXTURE_2D, 0, 0, 0, w, h, GL11.GL_RGBA, GL11.GL_UNSIGNED_BYTE, b);
-                    int err = GL11.glGetError();
-                    GL11.glPixelStorei(GL11.GL_UNPACK_ALIGNMENT, align);
-                    if (rowLen != 0) GL11.glPixelStorei(GL11.GL_UNPACK_ROW_LENGTH, rowLen);
-                    if (skipP != 0) GL11.glPixelStorei(GL11.GL_UNPACK_SKIP_PIXELS, skipP);
-                    if (skipR != 0) GL11.glPixelStorei(GL11.GL_UNPACK_SKIP_ROWS, skipR);
-                    if (pbo != 0) GL15.glBindBuffer(GL21.GL_PIXEL_UNPACK_BUFFER, pbo);
-                    dbgPbo = pbo;
-                    GL11.glBindTexture(GL11.GL_TEXTURE_2D, prev);
-                    Texture.lastTextureID = -1;
-                    dbgUploads++;
-                    dbgLast = String.format("tex %d %dx%d glError %d pbo %d madeFormat 0x%x respec %d pixel %x", tex.getID(), w, h, err,
-                        dbgPbo, dbgFormat, dbgRespec, b.getInt((h / 2 * w + w / 2) * 4));
-                } else {
-                    dbgSkipped++;
-                    dbgLast = "skipped: buffer " + (b != null) + ", tex id " + tex.getID();
-                }
+            if (tex != c.tex || tex.getID() <= 0) {
+                dbgSkipped++;
+                return;
+            }
+            try (var state = KnoxPixels.unpack()) {
+                state.bind(tex.getID());
+                GL11.glTexSubImage2D(GL11.GL_TEXTURE_2D, 0, 0, 0, frame.w, frame.h, GL11.GL_RGBA, GL11.GL_UNSIGNED_BYTE, frame.bytes);
+                rendered = true;
+                dbgUploads++;
+                dbgPbo = state.pbo;
+                dbgId = tex.getID();
+                dbgWidth = frame.w;
+                dbgHeight = frame.h;
+                dbgPixel = frame.bytes.getInt((frame.h / 2 * frame.w + frame.w / 2) * 4);
+                dbgError = GL11.glGetError();
             } catch (Throwable t) {
                 System.out.println("[Knox] wound picture upload: " + t);
             } finally {
-                c.state[buf].compareAndSet(2, 0);
+                Texture.lastTextureID = -1;
             }
+        }
+
+        @Override public void postRender() {
+            frame.busy = false;
+            if (!rendered && c.tex == tex) changed(c);
         }
     }
 
@@ -591,17 +631,23 @@ public final class KnoxWoundCanvas {
         // (String.format, not "+": a "+" keeps its first recipe through a class swapped in the DEV reloader)
         String own = c == null ? "no canvas" : String.format("kind %d %dx%d buf %dx%d tex %s uploaded %s", c.kind, c.w, c.h, c.bufW, c.bufH,
             c.tex == null ? "none" : String.valueOf(c.tex.getID()), String.valueOf(c.uploaded));
+        String last = String.format("tex %d %dx%d glError %d pbo %d madeFormat 0x%x respec %d pixel %x",
+            dbgId, dbgWidth, dbgHeight, dbgError, dbgPbo, dbgFormat, dbgRespec, dbgPixel);
+        Thread active = worker;
         return String.format("worker %s rendered %d texCalls %d made %d queued %d uploads %d skipped %d | %s | %s | format 0x%x respec %d",
-            String.valueOf(worker != null && worker.isAlive()), dbgRendered, dbgTexCalls, dbgMade, dbgQueued, dbgUploads, dbgSkipped,
-            dbgLast, own, dbgFormat, dbgRespec);
+            String.valueOf(active != null && active.isAlive()), dbgRendered, dbgTexCalls, dbgMade, dbgQueued, dbgUploads, dbgSkipped,
+            last, own, dbgFormat, dbgRespec);
     }
 
-    /** Let a picture go (its texture stays until the tab draws it again). */
+    /** Let a picture go, including its private GL texture. */
     @LuaMethod(name = "knoxWoundRelease", global = true)
     public static void knoxWoundRelease(double id) {
         synchronized (CANVASES) {
             Canvas c = CANVASES.get((int) id);
-            if (c != null) c.touchedNs = 0;
+            if (c != null) {
+                c.touchedNs = System.nanoTime() - DROP_NS;
+                LockSupport.unpark(worker);
+            }
         }
     }
 
@@ -621,7 +667,7 @@ public final class KnoxWoundCanvas {
         synchronized (c) {
             c.game = g;
         }
-        c.dirty = true;
+        changed(c);
         return true;
     }
 
@@ -648,14 +694,17 @@ public final class KnoxWoundCanvas {
         }
         if (c == null) return false;
         KnoxWoundGame g;
+        double s, tx, ty;
         synchronized (c) {
             g = c.game;
+            s = c.s > 0 ? c.s : 1;
+            tx = c.tx;
+            ty = c.ty;
         }
         if (g == null) return false;
-        double s = c.s > 0 ? c.s : 1;
         synchronized (g) {
             g.shake = shake;
-            g.input((mxPx - c.tx) / s, (myPx - c.ty) / s, down, pressed);
+            g.input((mxPx - tx) / s, (myPx - ty) / s, down, pressed);
             g.tick(Math.max(0, Math.min(.1, dt)));
         }
         return true;
@@ -729,7 +778,7 @@ public final class KnoxWoundCanvas {
         synchronized (c) {
             c.game = null;
         }
-        c.dirty = true;
+        changed(c);
     }
 
     /** Sets a timed action's whole time (ticks): a mini-game's step takes the mockup's time. */

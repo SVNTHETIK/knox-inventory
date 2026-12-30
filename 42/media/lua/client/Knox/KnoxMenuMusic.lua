@@ -20,17 +20,13 @@ local T = KnoxTheme
 KnoxMenuMusic = KnoxMenuMusic or {}
 local MM = KnoxMenuMusic
 
--- (Knox's own CC0 music and a "camp only" theme were tried and taken out: the
--- author, 2026-10-15 - pause or the volume give the camp alone)
-MM.THEMES = {"game", "mine"}
-
 local GAP_S = 3      -- quiet between two tracks
 
-MM.list = {}         -- the tracks of the theme on: {name, title, kind}
-MM.at = 0            -- the one playing (index in list)
-MM.paused = false
-MM.playing = nil     -- what plays now: {kind = "file" | "sound", name, handle}
-MM.nextAt = 0
+-- A DEV reload must not lose the running car's list or the handle it owns.
+MM.list = MM.list or {}         -- the tracks of the theme on: {name, title, kind}
+MM.at = MM.at or 0              -- the one playing (index in list)
+MM.paused = MM.paused or false
+MM.nextAt = MM.nextAt or 0
 
 local function now() return getTimestampMs() / 1000 end
 
@@ -40,7 +36,7 @@ local function now() return getTimestampMs() / 1000 end
 -- radio's broadcast (the game's own radio, its window), "mine" the player's
 -- music from its speaker; the volume, shuffle, repeat and the radio's sound are
 -- the same settings. The car's theme is kept apart (car.music).
-MM.ctx = "menu"
+MM.ctx = MM.ctx or "menu"
 local function themeKey() return MM.ctx == "car" and "car.music" or "menu.music" end
 local function volKey() return MM.ctx == "car" and "car.music.vol" or "menu.music.vol" end
 -- The car's side (KnoxCarRadio fills these in): MM.carAllowed() - a radio set
@@ -73,8 +69,7 @@ local function readRoot()
     end
 end
 
-function MM.theme()
-    local v = T.settings[themeKey()] or ""
+local function parseTheme(v)
     local base, folder = string.match(v, "^([^:]+):(.+)$")
     base = base or v
     if MM.ctx == "car" then
@@ -86,6 +81,18 @@ function MM.theme()
         if base == "knox" or base == "extra" then return "mine", folder, base end
     end
     return "game", nil, "game"
+end
+
+-- Several controls ask every frame, also while the radio is closed.
+-- A new desktop library can change the meaning of the old "mine" value.
+local themeCtx, themeSetting, themeExtra, themeId, themeFolder, themeRoot
+function MM.theme()
+    local v = T.settings[themeKey()] or ""
+    if v ~= themeSetting or MM.ctx ~= themeCtx or extra ~= themeExtra then
+        themeId, themeFolder, themeRoot = parseTheme(v)
+        themeCtx, themeSetting, themeExtra = MM.ctx, v, extra
+    end
+    return themeId, themeFolder, themeRoot
 end
 
 function MM.vol()
@@ -410,6 +417,9 @@ function MM.choose(value)
     T.settings[themeKey()] = value
     T.saveSettings()
     local id, _, root = MM.theme()
+    -- 30 Dec, author's audit. End-of-list and the car's power-off index
+    -- belong to the old list, not to the source just chosen.
+    MM.ended, MM.resumeAt = false, nil
     if was == "mine" and id == "mine" and cur and cur.kind == "file" and cur.root == root then
         -- one's own folder to another (or to all of one's music): the track playing
         -- goes on, the new folder's list after it (the author, 2026-10-21: switching
@@ -419,7 +429,6 @@ function MM.choose(value)
         for i, tr in ipairs(MM.list) do
             if tr.name == cur.name then MM.at = i end
         end
-        MM.ended = false
     else
         MM.apply()
     end
@@ -689,7 +698,7 @@ local function seekable()
     return MM.playing ~= nil and MM.playing.kind ~= "sound" and knoxMusicLength ~= nil and knoxMusicLength() > 0
 end
 
-KnoxRadioCard = ISPanel:derive("KnoxRadioCard")
+KnoxRadioCard = KnoxRadioCard or ISPanel:derive("KnoxRadioCard")
 local RC = KnoxRadioCard
 
 function RC:new()
@@ -734,9 +743,20 @@ end
 function RC:layout()
     T.ensure()
     local pad, cell = T.pad, T.cell
+    local fn, ft = T.fontH(T.fontText), T.fontTileH
+    local numW = T.measure(T.fontTile, "100%")
+    local picker = MM.ctx ~= "car" and knoxMenuLibrary ~= nil
+    local rows = math.min(LIST_ROWS, #MM.list)
+    local chips = chipList(self)
+    -- The song list itself can change every frame. Only its row count
+    -- affects geometry. Keep chipList's two-second refresh (author, 30 Dec 2026).
+    local L = self.L
+    if L and L.source == chips and L.picker == picker and L.listRows == rows
+            and L.cell == cell and L.pad == pad and L.textH == fn and L.tileH == ft
+            and L.tile == T.fontTile and L.volNum[3] == numW then return L end
     local half = math.floor(pad / 2)
-    local fh, fn, ft = T.fontH(T.fontHeader), T.fontH(T.fontText), T.fontTileH
-    local L = {}
+    L = {source = chips, picker = picker, listRows = rows, cell = cell, pad = pad,
+         textH = fn, tileH = ft, tile = T.fontTile}
     L.frame = 4
     L.w = math.floor(cell * 6.6)
     local f = L.frame
@@ -772,20 +792,15 @@ function RC:layout()
     local vh = math.max(L.icon, 16)
     local first, second = L.buttons.loop, L.buttons.shuffle
     L.volIcon = {first[1], y, first[3], vh}
-    local numW = T.measure(T.fontTile, "100%")
     L.volNum = {inX + inW - numW, y, numW, vh}
     L.vol = {second[1], y, inX + inW - numW - pad - second[1], vh}
     y = y + vh + pad
 
     -- tracks
     L.rowH = fn + half + 2
-    local n = #MM.list
-    L.listRows = math.min(LIST_ROWS, n)
-    if n > 0 then
+    if rows > 0 then
         L.list = {inX, y, inW, L.listRows * L.rowH}
         y = y + L.listRows * L.rowH + pad
-    else
-        L.list = nil
     end
 
     -- themes: chips as tall as the buttons above, on their columns (two or more,
@@ -797,9 +812,8 @@ function RC:layout()
     for i, n in ipairs(names) do cols[i] = L.buttons[n][1] end
     local nc = #names
     local function spanW(c1, k) return cols[c1 + k - 1] + L.btn - cols[c1] end
-    local picker = MM.ctx ~= "car" and knoxMenuLibrary ~= nil
     local col, cy, last = 1, y, nc - (picker and 2 or 1)
-    for _, c in ipairs(chipList(self)) do
+    for _, c in ipairs(chips) do
         local need = T.measure(T.fontTile, T.upper(c.label)) + pad * 2
         local k = 2
         while k < nc and spanW(1, k) < need do k = k + 1 end
@@ -822,6 +836,7 @@ end
 function RC.track(r, over, sceneW)
     local card = RC.instance
     if not card then
+        if not over then return end
         card = RC:new()
         card:initialise()
         card:instantiate()
@@ -852,7 +867,7 @@ end
 function RC.hide()
     local card = RC.instance
     if not card then return end
-    card.shownAt, card.goneAt, card.drag = nil, nil, nil
+    card.shownAt, card.goneAt, card.drag, card.seekTo = nil, nil, nil, nil
     card:setVisible(false)
 end
 
@@ -1371,6 +1386,7 @@ Events.OnGameStart.Add(function()
     if (muted or fading) and knoxMusicMuteGame and knoxMusicGameVolume then
         knoxMusicMuteGame(true)
         gameInAt = nil
+        tickEvent.Remove(intoGameTick)
         tickEvent.Add(intoGameTick)
     end
     RC.destroy()

@@ -487,6 +487,7 @@ function B:updatePhotos()
     if ready then p.readyAt = p.readyAt or now end
     -- Author, 21 Dec. A dropped final take must not consume this save's slot.
     if (last and ready) or now - p.since > PHOTO_GIVE_UP then
+        if T.releaseAvatars then T.releaseAvatars(self, p.camera) end
         table.remove(q, 1)
     end
 end
@@ -991,6 +992,7 @@ end
 --- gives way to it in the middle (QA, 2026-11-04).
 function B:menuTaken(pointing)
     if self.mode ~= "idle" or self.ctxMenu or self.tuning or self.switchK or self.walking or UIManager.isModalVisible() then return true end
+    if MainScreen.instance and MainScreen.instance.checkSavefileModal then return true end
     if (KnoxMenuKeep and KnoxMenuKeep.drag) or (KnoxBagCard and KnoxBagCard.isUp()) then return true end
     -- (the radio's card stays up by itself while the mouse is on it: QA, 2026-11-04)
     local radio = KnoxRadioCard and KnoxRadioCard.instance
@@ -1031,7 +1033,7 @@ function B:walkTuneKeys()
     local by = (m and not self.walkM) and -1 or (p and not self.walkP) and 1 or 0
     self.walkL, self.walkR, self.walkM, self.walkP = l, r, m, p
     if move == 0 and by == 0 then return end
-    self.walkTuned = ((self.walkTuned or 0) + move) % knoxBarWalkTunes()
+    self.walkTuned = T.mod((self.walkTuned or 0) + move, knoxBarWalkTunes())
     if by ~= 0 then
         knoxBarWalkTuneBy(self.walkTuned, by)
         walkSave()

@@ -394,6 +394,28 @@ local newBat2 = bag.inv:add(thing("T.Battery"))
 L = G.build(bag.inv, player)
 check("battery: full stack - its own tile", newBat2.md.knoxS == nil and newBat2.md.knox
     and not (newBat2.md.knox.x == 5 and newBat2.md.knox.y == 5), newBat2.md.knox)
+-- A temporary pickup in solo can join a stack without a transfer action.
+-- A preview never changes it. Save the actual pocket cell while keeping
+-- the source, then confirm the member when the game puts it back itself.
+do
+    local lead = player.inv:add(thing("T.Battery"))
+    lead.md.knoxS = "s1"
+    G.build(player.inv, player)
+    gameTakes(newBat)
+    G.build(player.inv, player, true)
+    check("stack preview keeps source", newBat.md.knox.k == BAG and not newBat.md.knoxH)
+    G.build(player.inv, player)
+    local p, h = newBat.md.knox, newBat.md.knoxH
+    check("temporary member keeps both cells", p.k == "p" and p.x == lead.md.knox.x and p.y == lead.md.knox.y
+        and h and h.k == BAG and h.x == 5 and h.y == 5)
+    player.inv:remove(newBat)
+    bag.inv:add(newBat)
+    G.build(bag.inv, player)
+    ticks(1)
+    check("stacked return releases origin", not H.homes[newBat] and not newBat.md.knoxH
+        and newBat.md.knox.k == BAG and newBat.md.knox.x == 5 and newBat.md.knox.y == 5)
+    player.inv:remove(lead)
+end
 G.isStackable = function() return false end
 
 -- Old/broken home data must not hold an invalid cell or keep a retry alive.
@@ -408,4 +430,133 @@ check("damaged home forgotten", not damaged.md.knoxH and not H.homes[damaged])
 local damagedView = G.build(player.inv, player)
 check("invalid old position replaced", G.validPlace(damaged.md.knox) and damagedView:cellAt(damaged.md.knox.x, damaged.md.knox.y))
 
+-- A bag several layers deep still belongs to the player. A dead character's
+-- transient lists should not keep the inventory or clear saved homes.
+do
+    local inner = bag
+    for i = 1, 8 do
+        local b = inner.inv:add(thing("T.Pack"))
+        b.classes.InventoryContainer = true
+        b.inv = container("bag")
+        b.inv.holder = b
+        function b:getInventory() return self.inv end
+        inner = b
+    end
+    local held = player.inv:add(thing("T.Torch"))
+    held.md.knox = {k = "i" .. inner:getID(), x = 1, y = 1, r = 0}
+    H.note(held, player)
+    check("nested bag: remember the original place", H.homes[held] and held.md.knoxH)
+    H.fast[held], H.notOn[damaged] = true, "i0"
+    H.releasePlayer(player)
+    check("death: clear only cached references", not H.homes[held] and not H.fast[held] and not H.notOn[damaged]
+        and held.md.knoxH and held.md.knoxH.k == held.md.knox.k)
+end
+
+-- A weapon part can keep the original bag's address on the gun, cross
+-- player inventories and return as a new item instance in multiplayer.
+-- A place must never be shown in a bag left in the world or on a body.
+do
+    local oldPlayer, oldCount = getSpecificPlayer, getNumActivePlayers
+    local oldInv, oldBag = player.inv, bag.inv
+    player.inv, bag.inv = container("none"), container("bag")
+    bag.inv.holder = bag
+    player.inv:add(bag)
+    local other = setmetatable({inv = container("none"), worn = {}}, {__index = player})
+    function other:getPlayerNum() return 1 end
+    getSpecificPlayer = function(n) return n == 1 and other or player end
+    getNumActivePlayers = function() return 2 end
+    local function scope()
+        local it = thing("T.Apple")
+        it.classes.WeaponPart = true
+        function it:getWorldItem() return nil end
+        return it
+    end
+    local function held(p, it)
+        local cells = H.heldIn({key = BAG, container = bag.inv}, p)
+        for _, cell in ipairs(cells or {}) do if cell.item == it then return true end end
+        return false
+    end
+    local it = player.inv:add(scope())
+    it.md.knox = {k = BAG, x = 1, y = 2, r = 0}
+    player.hand1 = it
+    H.note(it, player)
+    check("part before fitting: own carried bag", held(player, it))
+    local body = container("inventorymale")
+    player.inv:remove(bag)
+    body:add(bag)
+    check("lost bag: no silhouette on the body", not held(player, it))
+    body:remove(bag)
+    player.inv:add(bag)
+    player.hand1 = nil
+    it.md.knox = {k = "p", x = 0, y = 0, r = 0}
+    player.inv:remove(it)
+    H.poke()
+    ticks(1)
+    check("fitted part: release cache, retain place", not H.homes[it] and not held(player, it) and it.md.knoxH)
+    local received = other.inv:add(scope())
+    received.md.knox, received.md.knoxH = it.md.knox, {k = BAG, x = 1, y = 2, r = 0}
+    other.hand1 = received
+    TEST_MOVES = {}
+    H.poke()
+    ticks(1)
+    check("other survivor: no claim on the first bag", not held(other, received)
+        and not received.md.knoxH and not H.homes[received] and #TEST_MOVES == 0)
+    other.hand1 = nil
+    other.inv:remove(received)
+    player.inv:add(it)
+    H.poke()
+    ticks(1)
+    check("part removed by owner: goes back", it:getContainer() == bag.inv and #TEST_MOVES == 1)
+
+    -- One local player's check must not forget the other player's hand.
+    player.inv:remove(bag)
+    other.inv:add(bag)
+    local heldPart = other.inv:add(scope())
+    heldPart.md.knox = {k = BAG, x = 1, y = 2, r = 0}
+    other.hand1 = heldPart
+    H.note(heldPart, other)
+    H.poke()
+    ticks(1)
+    check("second local survivor: still held", held(other, heldPart) and heldPart.md.knoxH)
+    H.releasePlayer(player)
+    check("death of first survivor keeps second's place", held(other, heldPart))
+    other.inv:remove(bag)
+    body:add(bag)
+    H.releasePlayer(other)
+    H.poke()
+    ticks(1)
+    check("lost bag after death: no old claim", not held(other, heldPart) and not heldPart.md.knoxH)
+    other.hand1 = nil
+    body:remove(bag)
+    player.inv:add(bag)
+    player.inv, bag.inv, bag.container = oldInv, oldBag, oldInv
+    getSpecificPlayer, getNumActivePlayers = oldPlayer, oldCount
+end
+
+-- A world bag picked up after its contents gives no personal home.
+do
+    local old = player.inv
+    player.inv, TEST_MOVES = container("none"), {}
+    local loose = player.inv:add(thing("T.Battery"))
+    local hand = player.inv:add(thing("T.Torch"))
+    player.hand1 = hand
+    for _, it in ipairs({loose, hand}) do
+        it.md.knox = {k=BAG, x=4, y=1, r=0}
+    end
+    bag.container = nil
+    ISBaseTimedAction.perform({Type="ISInventoryTransferAction", character=player, item=hand,
+        srcContainer=bag.inv, destContainer=player.inv})
+    player.inv:add(bag)
+    ticks(1)
+    check("closed pickup: pocket cell", loose.md.knox and loose.md.knox.k == "p" and not hand.md.knox
+        and not H.notOn[loose] and not H.notOn[hand])
+    H.releasePlayer(player)
+    player.hand1 = nil
+    H.poke()
+    ticks(1)
+    check("closed pickup: no claim on the bag", #TEST_MOVES == 0 and not loose.md.knoxH and not hand.md.knoxH)
+    player.inv, bag.container = old, old
+end
+
 print("home: " .. pass .. " pass, " .. fail .. " fail")
+if fail > 0 then error("home checks failed") end

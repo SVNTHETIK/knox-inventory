@@ -599,7 +599,6 @@ public final class KnoxBarFrame {
     private final org.joml.Quaternionf capTurn = new org.joml.Quaternionf();
     // the cigarette's ember: where, and how it glows (-1: none)
     private float emberX, emberY, emberZ, emberGlow = -1, emberShown = 1;
-    private static final float[] EMBER_COLOR = {0xff / 255f, 0x7a / 255f, 0x30 / 255f};
 
     // --- what lives (stage 5, the author 2026-10-31): the door, the snow blown in, the smoke, the
     // breath are KnoxBarLife's; the snow driven past the openings is the shader's. The wind's clocks:
@@ -853,8 +852,11 @@ public final class KnoxBarFrame {
             int first = part.size / STRIDE;
             int count = mesh.vertices.length / 8;
             part.grow(count * STRIDE);
-            part.finish = part.finish == null ? new byte[part.data.length / STRIDE]
-                : Arrays.copyOf(part.finish, part.data.length / STRIDE);
+            // Match grow(): another prop on this atlas usually fits the
+            // existing material buffer (audit, 30 Dec 2026).
+            int capacity = part.data.length / STRIDE;
+            if (part.finish == null) part.finish = new byte[capacity];
+            else if (part.finish.length < capacity) part.finish = Arrays.copyOf(part.finish, capacity);
             for (int i = 0; i < count; i++) {
                 int at = i * 8;
                 part.finish[first+i] = surfaceFinish(p.model, f.texture, mesh.vertices[at+6], mesh.vertices[at+7],mesh.vertices[at],mesh.vertices[at+1],mesh.vertices[at+2],i);
@@ -1456,20 +1458,22 @@ public final class KnoxBarFrame {
 
     /** The last watched frame: a look along three rows of what goes to the screen. */
     private void lookAtPicture() {
-        int pack = glGetInteger(GL_PIXEL_PACK_BUFFER_BINDING);
-        glBindBuffer(GL_PIXEL_PACK_BUFFER, 0);
         glBindFramebuffer(GL_READ_FRAMEBUFFER, watchFbo);
         int need = width * 4;
         if (watchRow == null || watchRow.capacity() < need) watchRow = BufferUtils.createFloatBuffer(need);
         boolean alive = false;
-        for (int r = 1; r <= 3 && !alive; r++) {
-            watchRow.clear();
-            glReadPixels(0, height * r / 4, width, 1, GL_RGBA, GL_FLOAT, watchRow);
-            for (int x = 0; x < width && !alive; x += 4) {
-                alive = watchRow.get(x * 4) + watchRow.get(x * 4 + 1) + watchRow.get(x * 4 + 2) > ALIVE;
+        KnoxPixels pack = KnoxPixels.pack();
+        try {
+            for (int r = 1; r <= 3 && !alive; r++) {
+                watchRow.clear();
+                glReadPixels(0, height * r / 4, width, 1, GL_RGBA, GL_FLOAT, watchRow);
+                for (int x = 0; x < width && !alive; x += 4) {
+                    alive = watchRow.get(x * 4) + watchRow.get(x * 4 + 1) + watchRow.get(x * 4 + 2) > ALIVE;
+                }
             }
+        } finally {
+            pack.close();
         }
-        glBindBuffer(GL_PIXEL_PACK_BUFFER, pack);
         cardOk("the look at the picture");
         if (!alive) throw new IllegalStateException("the picture stayed black");
     }
@@ -3588,6 +3592,7 @@ public final class KnoxBarFrame {
         if (white1 != 0) glDeleteTextures(white1);
         if (black1 != 0) glDeleteTextures(black1);
         noMeshVao = white1 = black1 = 0;
+        for (int id : queries) if (id != 0) glDeleteQueries(id);
     }
     // 16 Dec. The original lighting and passes I through VI share the room and scene buffers.
     private static final int CONTACT=1, SKYMAP=2, BOUNCE=4, LOCAL=8, FINISH=16, AIR=32;
@@ -5505,11 +5510,16 @@ public final class KnoxBarFrame {
     // Only the standalone verifier reads these. No readback on the live path.
     public float exposureForCheck(){
         int bound=glGetInteger(GL_READ_FRAMEBUFFER_BINDING);
-        glBindFramebuffer(GL_READ_FRAMEBUFFER,meterFbo[meterIndex]);
-        float[] ev=new float[1];
-        glReadPixels(0,0,1,1,GL_RED,GL_FLOAT,ev);
-        glBindFramebuffer(GL_READ_FRAMEBUFFER,bound);
-        return ev[0];
+        KnoxPixels pack=KnoxPixels.pack();
+        try{
+            glBindFramebuffer(GL_READ_FRAMEBUFFER,meterFbo[meterIndex]);
+            float[] ev=new float[1];
+            glReadPixels(0,0,1,1,GL_RED,GL_FLOAT,ev);
+            return ev[0];
+        }finally{
+            pack.close();
+            glBindFramebuffer(GL_READ_FRAMEBUFFER,bound);
+        }
     }
     public void wireForCheck(float[] samples){
         for(int i=1;i<LAMPS;i++){
@@ -6794,14 +6804,13 @@ private static final boolean CPU_T=false;
     public long depthStampT(int bits){
         int active=glGetInteger(GL_ACTIVE_TEXTURE);
         glActiveTexture(GL_TEXTURE0+8);
-        int binding=glGetInteger(GL_TEXTURE_BINDING_2D);
         var digest=new java.util.zip.CRC32C();
-        try{
+        try(var state=KnoxPixels.pack()){
             for(int j=0;j<5;j++){
                 if((bits&(1<<j))==0)continue;
                 int texture=switch(j){case 0->shadowNow;case 1->pointDepth;case 2->sillDepth;case 3->touchDepth;default->zTableVI;};
                 if(texture==0)continue;
-                glBindTexture(GL_TEXTURE_2D,texture);
+                state.bind(texture);
                 int w=glGetTexLevelParameteri(GL_TEXTURE_2D,0,GL_TEXTURE_WIDTH);
                 int h=glGetTexLevelParameteri(GL_TEXTURE_2D,0,GL_TEXTURE_HEIGHT);
                 int size=w*h*4;
@@ -6812,7 +6821,7 @@ private static final boolean CPU_T=false;
             }
             return digest.getValue();
         }finally{
-            glBindTexture(GL_TEXTURE_2D,binding);glActiveTexture(active);
+            glActiveTexture(active);
         }
     }
 
@@ -6820,10 +6829,12 @@ private static final boolean CPU_T=false;
         if(builtMS)throw new IllegalStateException("Select native single sample for HDR comparison");
         int active=glGetInteger(GL_ACTIVE_TEXTURE);
         glActiveTexture(GL_TEXTURE0+8);
-        int binding=glGetInteger(GL_TEXTURE_BINDING_2D);
-        glBindTexture(GL_TEXTURE_2D,hdrColor);
-        glGetTexImage(GL_TEXTURE_2D,0,GL_RGBA,GL_HALF_FLOAT,image);
-        glBindTexture(GL_TEXTURE_2D,binding);glActiveTexture(active);
+        try(var state=KnoxPixels.pack()){
+            state.bind(hdrColor);
+            glGetTexImage(GL_TEXTURE_2D,0,GL_RGBA,GL_HALF_FLOAT,image);
+        }finally{
+            glActiveTexture(active);
+        }
     }
 
 
@@ -7683,7 +7694,8 @@ private static final boolean CPU_T=false;
         p.size=n*STRIDE;p.data=new float[p.size];p.finish=new byte[n];
         b.asFloatBuffer().get(p.data);b.position(b.position()+p.size*4);
         p.indexCount=indices;p.indices=new int[indices];b.asIntBuffer().get(p.indices);
-        pictures.put(p.texture,KnoxBarMesh.upright(new File(path,"canopy.png")));
+        // Same top-first decoder and lifetime as the rest of the room (30 Dec 2026).
+        pictures.put(p.texture,KnoxBarMesh.picture(new File(path,"canopy.png")));
         still.add(p);
     }
     private String noCard(String fs) throws IOException{

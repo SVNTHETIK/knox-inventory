@@ -2,6 +2,7 @@
 -- Colors match the approved mockup (dark Tarkov palette, sand accent).
 
 if not KnoxStorage then require "Knox/KnoxStorage" end
+if not KnoxSort then require "Knox/KnoxSort" end
 KnoxTheme = KnoxTheme or {}
 local T = KnoxTheme
 
@@ -19,13 +20,16 @@ T.MOD_ID = KnoxModId or "KnoxInventory"
 -- the game is replaced - the player gets the game's own UI and a message.
 -- (raised with every change of the jar: Lua of one release with the jar of
 -- another, both "22", failed on calls the older jar lacked - 0.9.5, 14.10.2026)
-T.JAVA_NEEDED = 242
+T.JAVA_NEEDED = 263
 -- A DEV reload can arrive before a new jar is running. Keep the current
 -- session on its loaded Java and let guarded features wait for the restart.
 function T.refreshJavaAvailability()
     T.javaVersion = knoxJavaVersion and tonumber(knoxJavaVersion()) or nil
-    local activeBeforeReload = T.gameStarted and T.active
-    T.active = activeBeforeReload or (T.javaVersion ~= nil and T.javaVersion >= T.JAVA_NEEDED)
+    -- Either transition after startup would leave the wrong inventory
+    -- key handlers and window hooks installed (author's audit, 2026-12-30).
+    if not T.gameStarted or T.active == nil then
+        T.active = T.javaVersion ~= nil and T.javaVersion >= T.JAVA_NEEDED
+    end
 end
 T.refreshJavaAvailability()
 
@@ -54,7 +58,7 @@ function T.saveSettings()
     if not w then return end
     local keys = {}
     for k in pairs(T.settings) do table.insert(keys, k) end
-    table.sort(keys)
+    KnoxSort(keys)
     for _, k in ipairs(keys) do w:write(k .. "=" .. tostring(T.settings[k]) .. "\r\n") end
     w:close()
 end
@@ -98,9 +102,13 @@ if T.settings["module.ingame"] == "0" then
     end
 end
 T.settings["module.ingame"] = nil
-T.modules = {}
-for _, name in ipairs(T.MODULES) do T.modules[name] = T.settings["module." .. name] ~= "0" end
-T.modules.health = T.settings["dev.health"] == "1"
+-- A DEV reload of the theme cannot re-install the world's hooks. Keep
+-- switches pending until a full Lua reset (author's audit, 2026-12-30).
+if not T.gameStarted or not T.modules then
+    T.modules = {}
+    for _, name in ipairs(T.MODULES) do T.modules[name] = T.settings["module." .. name] ~= "0" end
+    T.modules.health = T.settings["dev.health"] == "1"
+end
 
 --- Does this part of the mod replace the game's? (Never without the Java part.)
 function T.on(name)
@@ -111,7 +119,8 @@ end
 -- of the named modules ("game": any in a game) is on. Lua is loaded anew on the way back to the menu (IngameState.exit),
 -- so there it is back. (A player with the menus only saw Knox at half the game's calls in a
 -- profiler - near-empty handlers, but none of them had any reason to run: 2026-11-06.)
-local offInGame = {}
+-- Keep registrations from the other files across a menu-time DEV reload.
+T.pendingOff = T.pendingOff or {}
 local function anyGameModule()
     local any = false
     for _, name in ipairs(T.MODULE_GROUPS[1].list) do any = any or T.on(name) end
@@ -127,13 +136,13 @@ function T.offInGame(event, fn, ...)
     -- (a file run again in a game that has started - the DEV reloader: off at once, as it was
     -- at the start; otherwise its handler would be back. 2026-11-10)
     if T.gameStarted then takeOff(o, anyGameModule()) return end
-    table.insert(offInGame, o)
+    table.insert(T.pendingOff, o)
 end
 Events.OnGameStart.Add(function()
     T.gameStarted = true
     local any = anyGameModule()
-    for _, o in ipairs(offInGame) do takeOff(o, any) end
-    offInGame = {}
+    for _, o in ipairs(T.pendingOff) do takeOff(o, any) end
+    T.pendingOff = {}
 end)
 
 --- Is the switch as the player left it (which may differ from what runs until the Lua reloads)?
@@ -143,6 +152,14 @@ end
 
 function T.setModule(name, on)
     T.settings["module." .. name] = on and "1" or "0"
+end
+
+-- A local slot can be empty or have a new character before its previous
+-- actor reports death. Never finish a control for the old actor (audit, 2026-12-30).
+function T.windowPlayer(player, number)
+    number = number or 0
+    return player and not (JoypadState and JoypadState.players and JoypadState.players[number + 1])
+        and getSpecificPlayer(number) == player and not player:isDead()
 end
 
 -- Look of the inventory screen, the player's to set (the settings window's sliders):
@@ -1379,6 +1396,30 @@ T.listEpoch = T.listEpoch or 0
 T.listCount = T.listCount or 0
 T.liveLists = T.liveLists or {}
 
+-- Register before instantiate: if the rest of the build fails, the new native
+-- model can already be in OutfitManager (author, 30 Dec 2026). All the models
+-- of an inventory or scene belong to that instance, including detached cameras.
+function T.ownAvatar(owner, model)
+    if not owner or not knoxAvatarRelease then return end
+    if not rawget(owner, "knoxAvatars") then owner.knoxAvatars = {} end
+    owner.knoxAvatars[model] = true
+end
+
+function T.releaseAvatars(owner, one)
+    local models = rawget(owner, "knoxAvatars")
+    if not models then return end
+    if not knoxAvatarRelease then owner.knoxAvatars = nil return end
+    if one then
+        if models[one] and one.javaObject then knoxAvatarRelease(one.javaObject) end
+        models[one] = nil
+        return
+    end
+    owner.knoxAvatars = nil
+    for model in pairs(models) do
+        if model.javaObject then knoxAvatarRelease(model.javaObject) end
+    end
+end
+
 function T.newList()
     T.listCount = T.listCount + 1
     return {id = T.listCount, fails = 0}
@@ -1430,7 +1471,7 @@ end
 function T.listEnd(L)
     if not L.writing then return end
     L.writing = false
-    L.ok = knoxListEnd()
+    if knoxListEndFor then L.ok = knoxListEndFor(L.id) else L.ok = knoxListEnd() end
 end
 
 function T.drawTextRight(ui, s, x, y, r, g, b, a, font)
@@ -1441,10 +1482,9 @@ function T.drawTextCentre(ui, s, x, y, r, g, b, a, font)   -- uilint: ok (old co
     T.drawText(ui, s, x - math.floor(T.measure(font or T.fontText, s) / 2), y, r, g, b, a, font)
 end
 
--- Upper case, Cyrillic included. Labels in capitals: tabs, buttons, section
--- titles, tile names. Kahlua strings are Java strings (one character per
--- string.byte code); Cyrillic is shifted by hand in case string.upper leaves it.
--- (the text caches below are emptied when they grow large: item names, widths)
+-- B42 StringLib delegates both operations to Java String, including
+-- Cyrillic. A second Lua pass rebuilt every name one character at a time
+-- (audit, 2026-12-30). Keep the same bounded caches for frequent captions.
 local CACHE_MAX = 4000
 local upperCache, upperCount = {}, 0
 
@@ -1454,15 +1494,7 @@ function T.upper(s)
     if hit then return hit end
     upperCount = upperCount + 1
     if upperCount > CACHE_MAX then upperCache, upperCount = {}, 1 end
-    local src = string.upper(s)
-    local parts = {}
-    for i = 1, string.len(src) do
-        local b = string.byte(src, i)
-        if b >= 1072 and b <= 1103 then b = b - 32          -- а..я
-        elseif b >= 1104 and b <= 1119 then b = b - 80 end  -- ѐ..џ (ё, є, і, ї, ў)
-        parts[i] = string.char(b)
-    end
-    local out = table.concat(parts)
+    local out = string.upper(s)
     upperCache[s] = out
     return out
 end
@@ -1476,15 +1508,7 @@ function T.lower(s)
     if hit then return hit end
     lowerCount = lowerCount + 1
     if lowerCount > CACHE_MAX then lowerCache, lowerCount = {}, 1 end
-    local src = string.lower(s)
-    local parts = {}
-    for i = 1, string.len(src) do
-        local b = string.byte(src, i)
-        if b >= 1040 and b <= 1071 then b = b + 32          -- А..Я
-        elseif b >= 1024 and b <= 1039 then b = b + 80 end  -- Ѐ..Џ (Ё, Є, І, Ї, Ў)
-        parts[i] = string.char(b)
-    end
-    local out = table.concat(parts)
+    local out = string.lower(s)
     lowerCache[s] = out
     return out
 end
@@ -1589,6 +1613,11 @@ end
 --- The look of the camp's menu: the sand (T.skin). Off with T.barLook(false), as any scene goes.
 function T.campLook()
     menuSkinIs("sand")
+end
+
+-- A transient menu's proxies can close before the scene does (audit, 2026-12-30).
+function T.releaseFrost(ui)
+    if ui then frostState[ui] = nil end
 end
 
 --- An edge frosting: call each frame as it is drawn, `hot` under the mouse (a: its alpha; onPlate:

@@ -40,6 +40,10 @@ ISInventoryPaneContextMenu = {
 ISHotbar = {removeItem = function() end, attachItem = function() end}
 ISInventoryPage = {}
 ISFluidContainerMenu = {}
+ISWorldObjectContextMenu = {}
+function ISWorldObjectContextMenu.createMenu(...)
+    return ISWorldObjectContextMenu.build(...)
+end
 
 KnoxTheme = {cell = 48, pad = 8, javaFonts = true, color = {},
              fontTile = {key = "tile"}, fontHeader = {key = "header"}, fontText = {key = "text"}}
@@ -147,7 +151,22 @@ function ISContextMenu:calcWidth() return 100 end
 function ISContextMenu:prerender() end
 function ISContextMenu:render() end
 function ISContextMenu:getItemY(i) return 0 end
-function ISContextMenu:onMouseUp() end
+-- The game's scroll arrows take priority over the last highlighted row.
+function ISContextMenu:onMouseUp(x, y)
+    if self:getScrollHeight() > self:getScrollAreaHeight() then
+        local top = self.padTopBottom + self.scrollIndicatorHgt - self:getYScroll()
+        if y < top then self:setYScroll(self:getYScroll() + self.itemHgt) return end
+        if y >= top + self:getScrollAreaHeight() then self:setYScroll(self:getYScroll() - self.itemHgt) return end
+    end
+    local o = self.options[self.mouseOver]
+    if o and o.onSelect and not o.notAvailable and not o.isDisabled then
+        self:closeAll()
+        o.onSelect(o.target, o.param1, o.param2)
+    end
+end
+function ISContextMenu:closeAll() self.closed = (self.closed or 0) + 1 end
+function ISContextMenu:checkHighlightedOption() end
+function ISContextMenu:hideToolTip() end
 function ISContextMenu:setX(x) self.x = x end
 function ISContextMenu:setY(y) self.y = y end
 function ISContextMenu:getX() return self.x end

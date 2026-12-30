@@ -30,7 +30,34 @@ end
 -- one (a Discord player's request, the author 2026-11-06). Their rounds go in by the
 -- action's own argument, as the packs' menus do it. Without the mod nothing changes.
 local gunworks = nil     -- its Ammo module, false when it isn't here
-local familyRounds = {}  -- family -> {round type = true}, made once a family
+local familyRounds       -- family -> current registry and accepted round types
+
+-- A pack can register its ammunition after the first magazine has already
+-- been inspected. Invalidate once at registration, never scan on a tick.
+-- Wrappers keep only the original function, not a Knox table or a player.
+-- Author's audit, 2026-12-30.
+function C.ammoChanged()
+    familyRounds = nil
+    if KnoxLoad and KnoxLoad.invalidateAmmo then KnoxLoad.invalidateAmmo() end
+end
+
+local function registered(...)
+    if KnoxCompat and KnoxCompat.ammoChanged then KnoxCompat.ammoChanged() end
+    return ...
+end
+
+local function watchRegistration(ammo, name)
+    local original = ammo[name]
+    local marker = "knox" .. name
+    if type(original) ~= "function" or ammo[marker] then return end
+    ammo[name] = function(...) return registered(original(...)) end
+    ammo[marker] = true
+end
+
+function C.knoxHotReload()
+    gunworks = nil
+    C.ammoChanged()
+end
 
 local function gunworksAmmo()
     if gunworks == nil then
@@ -38,9 +65,12 @@ local function gunworksAmmo()
         local mods = getActivatedMods and getActivatedMods()
         if mods and (mods:contains("SWMG") or mods:contains("\\SWMG")) then
             local ok, ammo = pcall(require, "WeaponSystems/Utils/Ammo")
-            if ok and type(ammo) == "table" and ammo.GetFamilyForItem and ammo.GetBulletTypesForFamily
-                    and ammo.GetAutomaticReloadAmmoType then
+            if ok and type(ammo) == "table" and type(ammo.GetFamilyForItem) == "function"
+                    and type(ammo.GetBulletTypesForFamily) == "function"
+                    and type(ammo.GetAutomaticReloadAmmoType) == "function" then
                 gunworks = ammo
+                watchRegistration(ammo, "RegisterAmmoFamily")
+                watchRegistration(ammo, "RegisterItemWithFamily")
             end
         end
     end
@@ -60,13 +90,20 @@ function C.roundFits(item, key)
     local ammo = gunworksAmmo()
     local family = ammo and ammo.GetFamilyForItem(item)
     if not family then return false end
-    local set = familyRounds[family]
-    if not set then
-        set = {}
+    -- Some packs also replace a whole family without using the public
+    -- registration calls. Only look at the family being asked for.
+    local entries = ammo.AmmoFamilies and ammo.AmmoFamilies[family]
+    local n = entries and #entries
+    local cached = familyRounds and familyRounds[family]
+    if not cached or cached.entries ~= entries or cached.n ~= n then
+        if cached then C.ammoChanged() end
+        local set = {}
         for _, t in ipairs(ammo.GetBulletTypesForFamily(family) or {}) do set[t] = true end
-        familyRounds[family] = set
+        cached = {entries = entries, n = n, set = set}
+        familyRounds = familyRounds or {}
+        familyRounds[family] = cached
     end
-    return set[key] == true
+    return cached.set[key] == true
 end
 
 --- The rounds Gunworks would load next into this magazine, by the player's own order of
@@ -77,7 +114,9 @@ function C.nextRound(player, item)
     return nil
 end
 
-local vp = nil
+-- Author, 2026-12-30. The Java probe also releases the cursor and the
+-- loot panel. Only a fresh Lua VM needs that, not a single-file DEV reload.
+local vp = C.viewpointParts
 
 --- What there is of Viewpoint: {present, version, oldpoint, oldpointVersion,
 --- has = {part = true}, missing = "..."}. The Java parts (KnoxViewpoint.knoxViewpointParts):
@@ -104,6 +143,7 @@ function C.viewpoint()
         vp.oldpoint = vp.has.topdown == true or vp.has.oldpoint == true
         vp.oldpointVersion = vp.oldpoint and modVersion("OldPoint") or nil
     end
+    C.viewpointParts = vp
     return vp
 end
 
@@ -155,6 +195,62 @@ function C.vpChosen(container)
     return container
 end
 
+local function nativeScreen()
+    return ViewpointInventory and ViewpointInventory.knoxNative
+end
+
+local function routeInventory(inv)
+    if inv.knoxOpen == inv.open then return end
+    local open, close, release, up = inv.open, inv.close, inv.release, inv.up
+    -- Author's audit, 2026-12-30. An input switch (or a failed build)
+    -- must not change who answers for an already open screen. Keep a
+    -- flag only. No window, character or container is retained here.
+    local function native(how, ...)
+        local shown = open(how, ...)
+        inv.knoxNative = shown == true
+        return shown
+    end
+    inv.open = function(how, ...)
+        if not Knox.forPlayer(0) or (inv.knoxNative and how == "back") then return native(how, ...) end
+        inv.knoxNative = false
+        -- (the key is one toggle: a screen opened otherwise - a click in the world, Knox's
+        -- own key - closes with it, and Viewpoint isn't told one is up)
+        if KnoxScreen.instance then
+            KnoxScreen.instance:close()
+            return false
+        end
+        Knox.viewpointLookAfter = true
+        if Knox.open(0) and KnoxScreen.instance then return true end
+        Knox.viewpointLookAfter = false
+        return native(how, ...)   -- (failed: Viewpoint's own)
+    end
+    inv.knoxOpen = inv.open
+    inv.close = function(...)
+        if inv.knoxNative then
+            inv.knoxNative = false
+            return close(...)
+        end
+        if KnoxScreen.instance then
+            KnoxScreen.instance:close()
+            return
+        end
+        return close(...)
+    end
+    -- (asked each frame while it is open: closed by Knox itself - Esc - Viewpoint lets go)
+    inv.up = function(...)
+        if inv.knoxNative then return up(...) end
+        if KnoxScreen.instance then return true end
+        if Knox.forPlayer(0) then return false end
+        return up(...)
+    end
+    -- (Viewpoint letting go without closing: its view was switched off - Knox's screen stays)
+    inv.release = function(...)
+        if not inv.knoxNative and (KnoxScreen.instance or Knox.forPlayer(0)) then return end
+        inv.knoxNative = false
+        return release(...)
+    end
+end
+
 --- Viewpoint 0.1.7 has an inventory screen of its own: in its views it keeps the
 --- inventory key from the game and asks ViewpointInventory to open, close and say
 --- whether it is up; the sidebar's bag and heart ask it too (the players' report, the
@@ -166,54 +262,28 @@ function C.routeViewpointScreen()
     if type(inv) ~= "table" then return false end
     local has = C.luaHas("ViewpointInventory", inv, {"open", "close", "release", "up"})
     if not C.luaHas("ViewpointLoot", ViewpointLoot, {"select"}) or not has then return true end
-    local open, close, release, up = inv.open, inv.close, inv.release, inv.up
+    routeInventory(inv)
     local select = ViewpointLoot.select
-    inv.open = function(how, ...)
-        if not Knox.forPlayer(0) then return open(how, ...) end
-        -- (the key is one toggle: a screen opened otherwise - a click in the world, Knox's
-        -- own key - closes with it, and Viewpoint isn't told one is up)
-        if KnoxScreen.instance then
-            KnoxScreen.instance:close()
-            return false
+    if ViewpointLoot.knoxSelect ~= select then
+        -- (right after open, for its loot key: Knox's screen goes to that container)
+        ViewpointLoot.select = function(player, container, ...)
+            local n = player and player:getPlayerNum() or 0
+            if nativeScreen() or not Knox.forPlayer(n) then return select(player, container, ...) end
+            return Knox.open(n, C.vpChosen(container) or ISInventoryPage.GetFloorContainer(n))
         end
-        Knox.viewpointLookAfter = true
-        if Knox.open(0) and KnoxScreen.instance then return true end
-        Knox.viewpointLookAfter = false
-        return open(how, ...)   -- (failed: Viewpoint's own)
-    end
-    inv.close = function(...)
-        if KnoxScreen.instance then
-            KnoxScreen.instance:close()
-            return
-        end
-        return close(...)
-    end
-    -- (asked each frame while it is open: closed by Knox itself - Esc - Viewpoint lets go)
-    inv.up = function(...)
-        if Knox.forPlayer(0) then return KnoxScreen.instance ~= nil end
-        return up(...)
-    end
-    -- (Viewpoint letting go without closing: its view was switched off - Knox's screen stays)
-    inv.release = function(...)
-        if Knox.forPlayer(0) then return end
-        return release(...)
-    end
-    -- (right after open, for its loot key: Knox's screen goes to that container)
-    ViewpointLoot.select = function(player, container, ...)
-        local n = player and player:getPlayerNum() or 0
-        if not Knox.forPlayer(n) then return select(player, container, ...) end
-        return Knox.open(n, C.vpChosen(container) or ISInventoryPage.GetFloorContainer(n))
+        ViewpointLoot.knoxSelect = ViewpointLoot.select
     end
     -- the sidebar's bag and heart: the game's own click, which Knox already answers, as
     -- without Viewpoint (its screen's "character" and "health" tabs are not Knox's)
     local loot = Viewpoint and Viewpoint.Loot
     local ask = type(loot) == "table" and loot.openScreen or nil
-    if ask then
+    if ask and loot.knoxAsk ~= ask then
         local ok = pcall(function()
             loot.openScreen = function(tab)
-                if Knox.forPlayer(0) then return false end
+                if not nativeScreen() and Knox.forPlayer(0) then return false end
                 return ask(tab)
             end
+            loot.knoxAsk = loot.openScreen
         end)
         if not ok then table.insert(C.luaMissing, "Viewpoint.Loot.openScreen") end
     end
@@ -241,7 +311,7 @@ end
 -- cursor (KnoxMain). By the name of their table; `instance` or a `list`.
 local WINDOWS = {"KnoxTVWindow", "KnoxRadioWindow", "KnoxFluidWindow", "KnoxFluidInfo", "KnoxStoveWindow",
                  "KnoxSettings", "KnoxSplitDialog", "KnoxAlarmWindow", "KnoxFoundWindow", "KnoxSlotPicker",
-                 "KnoxDevPanel", "KnoxTestBench", "KnoxStudio",
+                 "KnoxDevPanel", "KnoxTestBench", "KnoxStudio", "KnoxMenuOrder", "KnoxMenuNewsReader",
                  -- (the author, 2026-10-29: the generator's window came up without a cursor; the
                  -- item size editor the same)
                  "KnoxGeneratorWindow", "KnoxEditor"}
