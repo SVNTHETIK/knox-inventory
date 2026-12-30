@@ -511,26 +511,154 @@ local function toKeyRing(e, view, player)
     return moveInto(rings, e, player, KnoxDrag.sourceOf(e, view), true)
 end
 
---- Shift+click: the tile (or the whole selection) to the other side - from
---- the character to the open surroundings container, or back into the
---- pockets and bags. A key goes onto a key ring the character has.
+-- Author 2026-12-30. Shift+click looks for the same type on the opposite
+-- side, including known contents of closed bags. Never open a container
+-- or start a search for a hint. Build extra grids only on a real match.
+local function quickSide(base, toPlayer, player, dry)
+    local s = screen()
+    local side = {base = base, roots = {}, known = {}, dry = dry}
+    local function add(c, view, parent, holder)
+        if not c or side.known[c] then return end
+        local depth = parent and parent.depth + 1 or 0
+        if depth >= 32 then return end   -- the same limit as isReachable
+        local b = {container = c, view = view, parent = parent, holder = holder, depth = depth}
+        side.known[c] = b
+        table.insert(side.roots, b)
+    end
+    for _, v in ipairs(base) do add(v.container, v) end
+    if not toPlayer and s and s.loot then
+        for _, entry in ipairs(s.loot.containers or {}) do
+            local c = entry.container
+            -- Never turn a move into an unsolicited drop on the ground.
+            if not entry.locked and c:getType() ~= "floor" and not KnoxGrid.onCharacter(c, player) then add(c) end
+        end
+    end
+    local i = 1
+    while i <= #side.roots do
+        local b = side.roots[i]
+        local items = b.container:getItems()
+        for j = 0, items:size() - 1 do
+            local it = items:get(j)
+            if instanceof(it, "InventoryContainer") and not it:isHidden() and not KnoxGrid.pending[it]
+                    and not (KnoxSearch and KnoxSearch.unseen(it)) then
+                add(it:getInventory(), nil, b, it)
+            end
+        end
+        i = i + 1
+    end
+    return side
+end
+
+local function quickGrid(b, ft, player, dry)
+    if b.grid then return b.grid end
+    local c = b.container
+    local v = b.view or KnoxGrid.liveGrids[c]
+    if v and v.layout and v.layout.container == c and not v.dirty and v.layout.itemCount == c:getItems():size() then
+        b.grid = v
+        return v
+    end
+    local items = c:getItems()
+    for i = 0, items:size() - 1 do
+        local it = items:get(i)
+        if it:getFullType() == ft and not it:isHidden() and not (KnoxSearch and KnoxSearch.unseen(it)) then
+            b.grid = {container = c, layout = KnoxGrid.build(c, player, dry)}
+            return b.grid
+        end
+    end
+end
+
+local function quickMatch(side, e, player)
+    local ft = e.item:getFullType()
+    local partial, spare
+    for _, b in ipairs(side.roots) do
+        local v = quickGrid(b, ft, player, side.dry)
+        local L = v and v.layout
+        if L then
+            local checked
+            for _, t in ipairs(L.placed) do
+                if not t.ghost and not t.reserved and not t.overflow and t.item:getFullType() == ft
+                        and not KnoxGrid.pending[t.item] and not A.isLocked(t)
+                        and not (KnoxSearch and KnoxSearch.unseen(t.item)) then
+                    if not checked then
+                        if not takes(v, e, player) or not KnoxDrag.weightRoom(L, e, player) then break end
+                        if not spare and not partial and L:findFree(e) then spare = b end
+                        checked = true
+                    end
+                    local room = KnoxGrid.mergeRoom(e, t)
+                    if room >= #e.items then return b, true end
+                    if room > 0 then partial = partial or b end
+                end
+            end
+        end
+    end
+    return partial or spare, false
+end
+
+-- Only the hovered tile requests a hint. Reuse it across frames and
+-- recheck the actual grids on click, including earlier batch reservations.
+local hint = {lit = {}}
+function A.quickHint(e, view)
+    if not e or e.ghost or e.reserved or KnoxDrag.entity then return end
+    local now = getTimestampMs()
+    local recent = hint.frame and KnoxGrid.frame - hint.frame <= 1
+    hint.frame = KnoxGrid.frame
+    if recent and hint.item == e.item and hint.view == view and hint.epoch == KnoxGrid.pendingEpoch and now - hint.ms < 350 then return end
+    hint.item, hint.view, hint.ms = e.item, view, now
+    hint.matched, hint.epoch = false, KnoxGrid.pendingEpoch
+    table.wipe(hint.lit)
+    local player = view:player()
+    if not player or A.isLocked(e) then return end
+    local toPlayer = not isPlayerView(view)
+    if toPlayer and A.mustCarry(e.item) then return end
+    local side = quickSide(toPlayer and A.playerViews() or A.lootViews(), toPlayer, player, true)
+    local b = quickMatch(side, e, player)
+    hint.matched = b ~= nil
+    while b do
+        hint.lit[b.container] = true
+        if b.holder then hint.lit[b.holder] = true end
+        b = b.parent
+    end
+end
+
+function A.quickLit()
+    if hint.matched and hint.frame and KnoxGrid.frame - hint.frame <= 1 and not KnoxDrag.entity then return hint.lit end
+end
+
+local function quickViews(side, e, player)
+    local b, whole = quickMatch(side, e, player)
+    if not b then return side.base end
+    local views = {b.grid}
+    if not whole then
+        for _, v in ipairs(side.base) do
+            if v.container ~= b.container then table.insert(views, v) end
+        end
+    end
+    return views
+end
+
+--- Shift+click: preserve the direction of each selected tile. Only matching
+--- containers extend the usual destinations. Keep the dedicated key-ring path.
 function A.quickTransfer(entity, view, player)
+    hint.frame = nil
     local group = KnoxSelect.group(entity, view, A.allViews())
     local moved, failed = 0, 0
     local batch = #group > 1 and {}
     local bags, loot
     for _, g in ipairs(group) do
         local toPlayer = not isPlayerView(g.view)
-        if toPlayer then bags = bags or A.playerViews() else loot = loot or A.lootViews() end
-        local targets = toPlayer and bags or loot
         if A.isLocked(g.entity) then
             -- (a locked tile stays, and is no failure)
-        elseif toKeyRing(g.entity, g.view, player) then
-            moved = moved + 1
-        elseif moveInto(targets, g.entity, player, KnoxDrag.sourceOf(g.entity, g.view), toPlayer, batch) then
+        elseif toPlayer and toKeyRing(g.entity, g.view, player) then
             moved = moved + 1
         else
-            failed = failed + 1
+            if toPlayer then bags = bags or quickSide(A.playerViews(), true, player, false)
+            else loot = loot or quickSide(A.lootViews(), false, player, false) end
+            local targets = quickViews(toPlayer and bags or loot, g.entity, player)
+            if moveInto(targets, g.entity, player, KnoxDrag.sourceOf(g.entity, g.view), toPlayer, batch) then
+                moved = moved + 1
+            else
+                failed = failed + 1
+            end
         end
     end
     if failed > 0 then say(player, "IGUI_Knox_NoRoom") end

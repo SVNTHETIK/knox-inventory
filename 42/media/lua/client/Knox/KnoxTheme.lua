@@ -19,7 +19,7 @@ T.MOD_ID = KnoxModId or "KnoxInventory"
 -- the game is replaced - the player gets the game's own UI and a message.
 -- (raised with every change of the jar: Lua of one release with the jar of
 -- another, both "22", failed on calls the older jar lacked - 0.9.5, 14.10.2026)
-T.JAVA_NEEDED = 240
+T.JAVA_NEEDED = 242
 -- A DEV reload can arrive before a new jar is running. Keep the current
 -- session on its loaded Java and let guarded features wait for the restart.
 function T.refreshJavaAvailability()
@@ -186,7 +186,7 @@ T.LOOK = {
     -- vp.scale  the size of Knox's crosshair panel, Viewpoint's Loot Menu (KnoxCrosshair sizes:
     --           its rows, pictures, keys and letters; the author, 2026-11-13) - listed only with
     --           Viewpoint's panel here; new: marked so in the settings
-    {key = "vp.scale", min = 60, max = 160, step = 10, default = 100, unit = "%", page = "game", new = true, only = "viewpoint"},
+    {key = "vp.scale", min = 60, max = 160, step = 10, default = 150, unit = "%", page = "game", new = true, only = "viewpoint"},
 }
 
 -- (by key: T.look is asked many times a frame - every grid, panel and slot's alpha)
@@ -232,6 +232,15 @@ T.TILE_SETTLE_MS = 160
 function T.tileSettle(t, cell)
     local k = (1 - t) * (1 - t)
     return math.floor(cell * 0.22 * k + 0.5), 0.35 + 0.65 * t
+end
+
+-- Author 2026-10-15, shared with Viewpoint 2026-12-30. At most one
+-- pixel, out of step across cells. Move only the icon inside its frame.
+function T.itemShake(ms, x, y)
+    local t = ms / 1000
+    local seed = x * 1.7 + y * 2.3
+    return math.floor(0.45 * math.sin(t * 19 + seed) + 0.35 * math.sin(t * 11 + seed * 2.1) + 0.5),
+        math.floor(0.4 * math.sin(t * 15 + seed * 1.3) + 0.3 * math.sin(t * 9 + seed * 0.7) + 0.5)
 end
 
 --- Where a scrolled panel's grids go on past its edge, they fade into the column
@@ -1884,13 +1893,14 @@ end
 --- Progress of a move: the faded tile fills up from the bottom with a light
 --- tint and a 3 px sand line on the fill's edge (the author, 2026-12-11).
 --- The condition bar stays visible.
-function T.progress(ui, x, y, w, h, frac)
+function T.progress(ui, x, y, w, h, frac, alpha)
     frac = math.max(0, math.min(1, frac))
     local fh = math.floor(h * frac)
     if fh <= 0 then return end
     local c = T.color.accent
-    ui:drawRect(x, y + h - fh, w, fh, 0.16, c.r, c.g, c.b)
-    ui:drawRect(x, y + h - fh, w, math.min(3, fh), 0.9, c.r, c.g, c.b)
+    alpha = alpha or 1
+    ui:drawRect(x, y + h - fh, w, fh, 0.16 * alpha, c.r, c.g, c.b)
+    ui:drawRect(x, y + h - fh, w, math.min(3, fh), 0.9 * alpha, c.r, c.g, c.b)
 end
 
 --- Text with a 1 px dark outline (readable over any icon), right-aligned at x.
@@ -2185,9 +2195,9 @@ end
 
 --- An item the character is using right now (eating, drinking, bandaging...):
 --- a 2 px sand frame, like a selected tile, and the fill of the action's progress.
-function T.inUse(ui, x, y, w, h, frac, thickness)
-    T.tileFrame(ui, x, y, w, h, T.color.accent, 1, thickness)
-    T.progress(ui, x, y, w, h, frac)
+function T.inUse(ui, x, y, w, h, frac, thickness, alpha)
+    T.tileFrame(ui, x, y, w, h, T.color.accent, alpha or 1, thickness)
+    T.progress(ui, x, y, w, h, frac, alpha)
 end
 
 --- Turn of a move among several (on its faded copy): a sand square with the
@@ -2325,7 +2335,7 @@ end
 --- to that clip's level, or it stays a hole in it (the game's clips nest, see
 --- KnoxCrosshair's pushClip).
 local MARQUEE_HOLD, MARQUEE_SPEED = 1300, 45   -- ms at each end, px a second
-function T.marquee(ui, st, s, x, y, w, c, font, a, outer)
+function T.marquee(ui, st, s, x, y, w, c, font, a, outer, soft)
     a = a or 1
     local over = T.measure(font, s) - w
     if over <= 0 then
@@ -2334,6 +2344,23 @@ function T.marquee(ui, st, s, x, y, w, c, font, a, outer)
     end
     local now = getTimestampMs()
     if st.text ~= s then st.text, st.since = s, now end
+    -- Viewpoint inspection (author 2026-12-30). Keep the reading pauses,
+    -- then move at a constant speed regardless of the length of the title.
+    -- The first and last letters rest just inside the two faded margins.
+    if soft and knoxDrawMarquee and ui.javaObject and T.animOn() then
+        local jo, custom = ui.javaObject, type(font) == "table"
+        local size = custom and font.size or T.fontH(font)
+        local fade = math.min(w * 0.2, math.ceil(size * 0.85))
+        local distance = over + 2 * fade
+        local speed = 60 / 1000   -- pixels per millisecond
+        local half = MARQUEE_HOLD + distance / speed
+        local t = (now - st.since) % (2 * half)
+        local offset = math.max(0, math.min(distance, (t % half - MARQUEE_HOLD) * speed))
+        if t >= half then offset = distance - offset end
+        if knoxDrawMarquee(custom and font.style or font, size, s,
+                jo:getAbsoluteX() + x + jo:getXScroll(), jo:getAbsoluteY() + y + jo:getYScroll(),
+                w, fade, offset, c.r, c.g, c.b, a) then return end
+    end
     local move = over / MARQUEE_SPEED * 1000
     local t = (now - st.since) % (2 * (MARQUEE_HOLD + move))
     local p

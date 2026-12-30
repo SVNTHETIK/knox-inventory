@@ -596,7 +596,10 @@ local function drawSectionHeader(self, s, headerH, player, isActive, hover, box,
     local sy = s.y
     T.rect(self, hx, sy, vw, headerH, T.color.header, T.bgAlpha())
     if hover == s and not isActive then self:drawRect(hx, sy, vw, headerH, 0.05, 1, 1, 1) end
-    if isActive then
+    local lit = not transitioning and KnoxActions.quickLit and KnoxActions.quickLit()
+    if lit and lit[L.container] then
+        T.target(self, hx, sy, vw, headerH, T.color.ok, 1, HEADER_FRAME)
+    elseif isActive then
         T.tileFrame(self, hx, sy, vw, headerH, T.color.accent, 1, HEADER_FRAME)
     end
     -- how full it is: cubes of the cells and of the weight (see drawMeters);

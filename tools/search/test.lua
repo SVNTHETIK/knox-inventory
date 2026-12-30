@@ -324,6 +324,45 @@ clock = clock + 1000
 emitted = {}
 U.bag(newThing({ft = "Base.Apple"}), true)
 check("ui: not a bag - nothing", #emitted == 0)
+do
+    local pack, belt, coat = newBag("pack"), newBag("belt"), newThing({name = "coat"})
+    pack.inv.open, belt.inv.open = "OpenBag", "OpenLeatherBag"
+    pack.inv.close, belt.inv.close = "CloseBag", "CloseLeatherBag"
+    local worn = {coat, belt, pack}
+    function worn:size() return #self end
+    function worn:get(i) return {getItem = function() return self[i + 1] end} end
+    local player = {back = pack, hand = sack, getEmitter = getPlayer().getEmitter}
+    function player:getClothingItem_Back() return self.back end
+    function player:getWornItems() return worn end
+    function player:isDead() return false end
+    local screen = {}
+    local function enter()
+        clock, emitted = clock + 1000, {}
+        U.inventory(player, screen)
+    end
+    enter()
+    check("ui: only the backpack, even with a belt bag first", #emitted == 1 and emitted[1] == "OpenBag")
+    player.back, worn[3] = nil, nil
+    U.closeInventory(player, screen)
+    clock = clock + 1000
+    U.closeInventory(player, screen)
+    check("ui: close once with the original backpack even after removing it", #emitted == 2 and emitted[2] == "CloseBag")
+    enter()
+    check("ui: worn belt bag after taking off the backpack", #emitted == 1 and emitted[1] == "OpenLeatherBag")
+    U.closeInventory(player, screen)
+    check("ui: matching belt bag close", #emitted == 2 and emitted[2] == "CloseLeatherBag")
+    uiSound = 0
+    enter()
+    check("ui: inventory respects the sound slider", #emitted == 0)
+    uiSound, belt.inv.open = 100, ""
+    U.closeInventory(player, screen)
+    check("ui: no close after silent entry", #emitted == 0)
+    enter()
+    check("ui: no generic sound for a silent bag", #emitted == 0)
+    worn[2] = nil
+    enter()
+    check("ui: no worn bag, no sound", #emitted == 0)
+end
 uiSound = 0
 clock = clock + 1000
 U.pick(newThing({ft = "Base.Book", is = {"Literature"}}))

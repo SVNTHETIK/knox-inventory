@@ -768,11 +768,8 @@ end
 --- grid build (a tile is a new table each build) instead of every frame. A
 --- floor of 270 things drew ~60 tiles with some 30 calls into the game each,
 --- every frame: 180 FPS fell to 130 (the author's test, 2026-10-15).
-function KnoxGridView:tileInfo(e)
-    local d = e.draw
-    if d then return d end
-    local item = e.item
-    d = {}
+-- Shared with Viewpoint's visible item tiles (author 2026-12-30).
+function KnoxGridView.itemAppearance(d, item, items)
     d.cat = T.category[T.categoryOf(item)]
     d.cookBase, d.cookBar, d.cookFrac = T.cookState(item)
     d.frozen = d.cookBar == T.COOK_BLUE
@@ -788,22 +785,30 @@ function KnoxGridView:tileInfo(e)
     -- a stack of batteries, tape...: what is left in all of them together
     local kind = T.levelKind(item)
     d.mag = kind == "m"
-    if kind == "u" and not d.broken then
+    if kind == "u" and items and not d.broken then
         local sum = 0
-        for _, it in ipairs(e.items) do sum = sum + it:getCurrentUsesFloat() end
-        d.level = sum / math.max(1, #e.items)
-    elseif kind == "m" and #e.items > 1 then
+        for _, it in ipairs(items) do sum = sum + it:getCurrentUsesFloat() end
+        d.level = sum / math.max(1, #items)
+    elseif kind == "m" and items and #items > 1 then
         -- a stack of magazines: what is left in all of them, stripes if any is not checked
         local sum = 0
-        for _, it in ipairs(e.items) do
+        for _, it in ipairs(items) do
             local l = T.magLevel(it)
             if l == T.LEVEL_UNKNOWN then sum = nil break end
             sum = sum + l
         end
-        d.level = sum and sum / #e.items or T.LEVEL_UNKNOWN
+        d.level = sum and sum / #items or T.LEVEL_UNKNOWN
     else
         d.level = T.itemLevel(item, kind)
     end
+end
+
+function KnoxGridView:tileInfo(e)
+    local d = e.draw
+    if d then return d end
+    local item = e.item
+    d = {}
+    KnoxGridView.itemAppearance(d, item, e.items)
     -- the icon: as ISInventoryItem.renderItemIcon draws it (a thing with a liquid
     -- mask is drawn opaque, whatever the tile's fade)
     d.hasTex = item:getTex() ~= nil
@@ -862,6 +867,17 @@ function KnoxGridView:isMine()
 end
 
 function KnoxGridView:drawStackHints(top, bottom)
+    -- The enclosing bag stays visible even when its matching stack is
+    -- several windows deep (author 2026-12-30).
+    local lit = KnoxActions.quickLit and KnoxActions.quickLit()
+    if lit and not self.previewOnly then
+        for _, e in ipairs(self.layout.placed) do
+            if lit[e.item] and not e.ghost and not e.reserved and e.y < bottom then
+                local x, y, w, h = self:tileRect(e)
+                if x then T.target(self, x, y, w, h, T.color.ok, 1, 3) end
+            end
+        end
+    end
     local probe = KnoxGridView.probe()
     if not probe or not self:isMine() then return end
     local ft = probe.item:getFullType()
@@ -1230,12 +1246,7 @@ function KnoxGridView:drawTile(e, alpha)
     -- don't shake in step (the author's wish, 2026-10-15)
     local jx, jy = 0, 0
     if e.ghost and not e.from and (not T.animOn or T.animOn()) then
-        -- (a pixel at most, and only now and then: the first try, 2 px and fast,
-        -- shook too hard - the author, 2026-10-15)
-        local t = getTimestampMs() / 1000
-        local seed = (e.x or 0) * 1.7 + (e.y or 0) * 2.3
-        jx = math.floor(0.45 * math.sin(t * 19 + seed) + 0.35 * math.sin(t * 11 + seed * 2.1) + 0.5)
-        jy = math.floor(0.4 * math.sin(t * 15 + seed * 1.3) + 0.3 * math.sin(t * 9 + seed * 0.7) + 0.5)
+        jx, jy = T.itemShake(getTimestampMs(), e.x or 0, e.y or 0)
     end
     -- a count shown (magazines with their panel: rounds in them / what they can hold - the author,
     -- 2026-11-05; by the key's press, and on with the mouse on the panel, 2026-11-06):
@@ -1680,6 +1691,7 @@ function KnoxGridView:renderGrid(foldBottom, foldTop)
         self.hovered = nil
     else
         self.hovered = self:entityUnderMouse()
+        if self.hovered and not self.previewOnly and KnoxActions.quickHint then KnoxActions.quickHint(self.hovered, self) end
         self:updateLift()
         self:offerKinds()
         self:offerBattery()

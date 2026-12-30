@@ -99,11 +99,17 @@ local function screenFailed(err)
 end
 
 --- Open the Knox screen (on a container, or as it was), guarded: see screenFailed.
-function Knox.open(playerNum, container)
+function Knox.open(playerNum, container, quiet)
+    local entering = not quiet and not KnoxScreen.instance
     local ok, err = pcall(function()
         if container then KnoxScreen.openWith(playerNum, container) else KnoxScreen.toggle(playerNum) end
     end)
-    if not ok then screenFailed(err) end
+    if not ok then
+        screenFailed(err)
+    elseif entering and KnoxScreen.instance and KnoxUISound and KnoxUISound.inventory then
+        -- Author 2026-12-30. A missing modded sound must never disable the screen.
+        pcall(KnoxUISound.inventory, getSpecificPlayer(playerNum or 0), KnoxScreen.instance)
+    end
     return ok
 end
 
@@ -175,8 +181,12 @@ end
 local function onResolutionChange()
     KnoxTheme.refresh()
     if KnoxScreen.instance then
+        -- Rebuilding the UI doesn't close the player's bag.
+        local sound = KnoxScreen.instance.bagCloseSound
+        KnoxScreen.instance.bagCloseSound = nil
         KnoxScreen.instance:close()
-        Knox.open(0)
+        Knox.open(0, nil, true)
+        if KnoxScreen.instance then KnoxScreen.instance.bagCloseSound = sound end
     end
 end
 

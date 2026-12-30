@@ -1685,7 +1685,7 @@ function KnoxHealthPanel.openTab(playerNum)
         return
     end
     if not s then
-        Knox.open(playerNum)
+        Knox.open(playerNum, nil, true)   -- Opening Health directly leaves the bag shut.
         s = KnoxScreen.instance
     end
     if s then s:setTab("Health") end

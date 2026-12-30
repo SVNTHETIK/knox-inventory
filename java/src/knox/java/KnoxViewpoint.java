@@ -215,6 +215,7 @@ public class KnoxViewpoint {
     public static void knoxViewpointKeep() {
         Field f = field();
         if (f == null || !viewOn()) return;
+        if (KnoxInput.screenOpen && viewEnabled != null) KnoxViewpointUi.requestFrame();
         if (!held) {
             // (the view was turned on with the window open - it was opened in the
             // game's camera: closed, the view looks around, as a view just turned on does)

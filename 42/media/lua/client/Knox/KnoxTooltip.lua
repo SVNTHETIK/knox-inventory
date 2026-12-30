@@ -643,6 +643,30 @@ end
 -- without the Java part the game's tooltips stay as they are (see KnoxTheme.active)
 if not T.on("tooltips") then return KnoxTooltip end
 
+-- Author 2026-12-30. Starlit temporarily replaces DoTooltip while rendering.
+-- Its embedded layout starts at line + 5 (no top pad), and adds half a
+-- vanilla digit below. Measure that digit outside Knox's font override.
+local starlitFile, starlitLayout, starlitFont, starlitPad
+local function bodyPadding(tip)
+    local pad = tip.knoxPadY
+    local draw = tip.item.DoTooltip
+    if not draw or not instanceof(draw, "LuaClosure") then return pad, pad end
+    local file = getFilenameOfClosure(draw)
+    if file ~= starlitFile then
+        starlitFile = file
+        local path = string.lower(string.gsub(file or "", "\\", "/"))
+        starlitLayout = string.find(path, "starlit/client/ui/inventoryui.lua", 1, true) ~= nil
+    end
+    if not starlitLayout then return pad, pad end
+    local opt = getCore():getOptionTooltipFont()
+    local font = opt == "Large" and UIFont.Large or opt == "Medium" and UIFont.Medium or UIFont.Small
+    if font ~= starlitFont then
+        starlitFont = font
+        starlitPad = getTextManager():MeasureStringX(font, "0")
+    end
+    return 0, math.floor(starlitPad / 2), starlitPad
+end
+
 local function renderTip(self, fold)
     -- like the game's: no item tooltip while a context menu is up (but while it folds into the menu)
     local preview = self.knoxPreview
@@ -699,16 +723,18 @@ local function renderTip(self, fold)
     -- bottom padding + footer, the same GAP between all parts
     local W, H, cut, bodyH, desc, descH = tw, th, 0, 0, nil, 0
     local descLineH = T.fontH(T.fontText) + 3
-    local rows, rowsH = nil, 0
+    local rows, rowsH, bodyX = nil, 0, 0
     local quick, quickRow = nil, false
     if header then
-        cut = self.knoxPadY + self.knoxLine + 5                 -- where its lines start under its name
+        local topPad, bottomPad, sidePad = bodyPadding(self)
+        cut = topPad + self.knoxLine + 5
         -- the game's last line ends with its line spacing below the text; cut
         -- it too, so the space under the last line is GAP like everywhere else
         local leading = self.knoxLine - knoxFontHeight("body", fontSize())
-        bodyH = math.max(0, th - cut - self.knoxPadY - math.max(0, leading))
+        bodyH = math.max(0, th - cut - bottomPad - math.max(0, leading))
         if bodyH < self.knoxLine / 2 then bodyH = 0 end         -- nothing left but the name
         W = math.max(tw, baseW)
+        if sidePad then bodyX = math.min(W - tw, math.max(0, m - sidePad)) end
         -- a stats line wider than planned widened the plate: refill the header at that width
         if W > baseW then hd = headerAt(W) end
         -- the quick items' key: after the hints, or under them
@@ -840,7 +866,7 @@ local function renderTip(self, fold)
     drawHeader(self, hd, GAP, GAP, W - GAP * 2, k, reserve)
 
     -- the game's lines under it
-    self.tooltip:setX(x)
+    self.tooltip:setX(x + bodyX)
     self.tooltip:setY(y + GAP + hd.h + GAP - cut)
     if bodyH > 0 then doTooltip(self, true, wrapW, k) end
 

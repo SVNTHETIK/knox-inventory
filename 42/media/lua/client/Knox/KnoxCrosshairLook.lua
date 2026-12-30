@@ -14,7 +14,7 @@ end
 
 -- All distances from the approved drawing are for a 48 px cell.
 function M.sizes(z, scale)
-    if z.scale == scale and z.java == T.javaFonts and z.font == T.fontText then return end
+    if z.scale == scale and z.java == T.javaFonts and z.font == T.fontText and z.itemSide then return end
     z.scale, z.java, z.font = scale, T.javaFonts, T.fontText
     local function px(n) return math.max(1, round(n * scale)) end
     local function font(style, size, fallback)
@@ -23,16 +23,17 @@ function M.sizes(z, scale)
     end
     z.name, z.count = font("body", 16, T.fontText), font("head", 14, T.fontTile)
     z.title, z.meta = font("title", 16, T.fontHeader), font("body", 14, T.fontTile)
-    z.caption, z.detail = font("body", 13, T.fontTile), font("title", 20, T.fontHeader)
+    z.detail = font("title", 20, T.fontHeader)
     z.key, z.verb = font("title", 14, T.fontTile), font("body", 15, T.fontText)
     z.width, z.head, z.row = px(335), px(22), px(56)
     z.sight, z.above, z.gap, z.left = px(12), px(14), px(26), px(10)
-    z.cellH, z.ic, z.big, z.mark, z.cover = px(54), px(21), px(23), px(13), px(20)
+    z.ic, z.big, z.cover = px(21), px(23), px(20)
+    z.itemSide, z.itemMark = px(32), px(10)
     z.cap, z.keyW, z.space, z.dot = px(17), px(19), px(6), px(17)
     z.one, z.two, z.three, z.four, z.five, z.six, z.eight = px(1), px(2), px(3), px(4), px(5), px(6), px(8)
     z.gridY, z.extra, z.foot, z.detailH = px(27), px(107), px(24), px(76)
     z.tipY, z.moreY, z.line, z.small = px(31), px(58), px(21), px(17)
-    z.icY, z.captionY, z.heading = px(18), px(33), px(24)
+    z.heading = px(24)
     z.vignetteW, z.vignetteH = px(176), px(148)
     z.pill, z.tabH = px(18), px(13)
 end
@@ -42,8 +43,7 @@ local function words()
     if not S then
         S = {
             dot = string.char(183), join = "  " .. string.char(183) .. "  ",
-            more = getText("IGUI_Knox_VPWheel"), scan = getText("IGUI_Knox_VPScan"),
-            fold = "Esc   " .. getText("IGUI_Knox_VPFold"), group = getText("IGUI_Knox_VPGroup"),
+            more = getText("IGUI_Knox_VPWheel"), group = getText("IGUI_Knox_VPGroup"),
             risk = getText("IGUI_Knox_VPRisk"), danger = getText("IGUI_Knox_VPDanger"),
             locked = getText("IGUI_Knox_VPLocked"), empty = getText("IGUI_Knox_VPEmpty")
         }
@@ -67,101 +67,290 @@ local function bevel(ui, x, y, w, h, d, c, a)
     end
 end
 
-local function corners(ui, x, y, w, h, z, c, a)
-    local l, t = z.eight, z.two
-    for i = 0, 1 do
-        local u, v = x + i * (w - t), y + i * (h - t)
-        T.rect(ui, u, y, t, l, c, a)
-        T.rect(ui, u, y + h - l, t, l, c, a)
-        T.rect(ui, x, v, l, t, c, a)
-        T.rect(ui, x + w - l, v, l, t, c, a)
-    end
+local ITEM_FRAME = 3   -- physical pixels at every HUD scale (author 2026-12-30)
+
+-- Author 2026-12-30. Items, search and actions share one square grid.
+-- Only the selected entry has a name, below the grid.
+local function itemTile(r)
+    return r.kind == "item" or (r.item and not r.icon)
 end
 
--- Bounds at the two edges of every column also drive the demo hit test.
--- Round the endpoints, not each width: the fifth tile must end on the panel.
-local function edge(z, cols, i)
-    return round(z.width * (0.5 + (i - cols * 0.5) / 5))
-end
-
-function M.tileAt(L, z, x, y)
+function M.tileAt(L, _, x, y)
     if not L.grid or y < L.viewY or y >= L.viewY + L.viewH then return nil end
-    local row = math.floor((y - L.viewY) / z.row)
-    for i = 1, L.cols do
-        if x >= edge(z, L.cols, i - 1) + z.two and x < edge(z, L.cols, i) - z.two then
-            local j = L.first + row * 5 + i - 1
-            if j <= L.last then return j end
+    for i = L.first, L.last do
+        local b = L.cells[i - L.first + 1]
+        if i ~= L.scanAt and x >= b.x and x < b.x + b.w and y >= b.y and y < b.y + b.h then
+            return L.scanAt and i > L.scanAt and i - 1 or i
         end
     end
+end
+
+-- Author 2026-12-30. The two edges share one clock. Reversing the
+-- wheel mid-wrap trades the entering and leaving parts in place.
+local SLIDE_MS = 145
+function M.wrapProgress(L, now, dir)
+    if dir then
+        local elapsed = L.wrapAt and now - L.wrapAt or SLIDE_MS
+        local rewind = L.wrapDir == -dir and math.max(0, SLIDE_MS - elapsed) or 0
+        L.wrapAt, L.wrapDir = now - rewind, dir
+    end
+    if not L.wrapAt then return nil end
+    local t = (now - L.wrapAt) / SLIDE_MS
+    if t >= 1 then L.wrapAt = nil return nil end
+    return M.smooth(t)
+end
+
+-- Author 2026-12-30. The wheel retargets the frame from its current
+-- position, even when wheel ticks arrive on consecutive frames.
+local function slideFrame(L, b, sel, now, animated)
+    if not b or not animated then
+        L.frameAt, L.frameX, L.frameY = nil, nil, nil
+        L.wrapAt, L.wrapK = nil, nil
+        return
+    end
+    if L.side ~= b.w or (sel ~= L.selected and L.wheelTo ~= sel) then L.wrapAt = nil end
+    local dir = L.wheelTo == sel and L.frameX and L.side == b.w and L.wheelWrap or nil
+    L.wrapK = (dir or L.wrapAt) and M.wrapProgress(L, now, dir) or nil
+    if not dir and not L.frameAt and L.frameX == b.x and L.frameY == b.y and L.side == b.w then return end
+    if L.frameAt then
+        local t = math.max(0, 1 - (now - L.frameAt) / SLIDE_MS)
+        if sel == L.selected and L.aimId == b.id then L.aimX, L.aimY = b.x, b.y end
+        L.frameX = L.aimX + (L.fromX - L.aimX) * t * t
+        L.frameY = L.aimY + (L.fromY - L.aimY) * t * t
+        if t == 0 then L.frameAt = nil end
+    end
+    if dir then
+        L.exitX, L.exitY = round(L.frameX), round(L.frameY)
+        L.frameAt = nil
+    elseif L.wheelTo == sel and L.frameX and L.side == b.w and (L.frameX ~= b.x or L.frameY ~= b.y) then
+        L.fromX, L.fromY, L.frameAt = L.frameX, L.frameY, now
+    elseif sel ~= L.selected or L.side ~= b.w or L.aimId ~= b.id then
+        L.frameAt = nil
+    end
+    L.aimX, L.aimY, L.side, L.aimId = b.x, b.y, b.w, b.id
+    if not L.frameAt then L.frameX, L.frameY = b.x, b.y end
+end
+
+-- Author 2026-12-30. Keep the last painted positions until every new
+-- slot has found its predecessor. The list itself changes immediately.
+local function placeCells(p, L, z, left, step, now, animated)
+    local cells, count = L.cells, L.last - L.first + 1
+    local prev = L.visibleCount or 0
+    local scroll = prev > 0 and L.page ~= L.first
+    local glide = animated and prev > 0 and cells[1].w == z.itemSide and not (scroll and L.wheelWrap)
+    for i = 1, count do
+        local b = cells[i]
+        if not b then b = {} cells[i] = b end
+        local at = L.first + i - 1
+        local r = at ~= L.scanAt and p.pick[L.scanAt and at > L.scanAt and at - 1 or at]
+        -- Action indices can change when an earlier option disappears.
+        local id = r and (r.label or r.key or r)
+        local x = left + ((i - 1) % 5) * step
+        local y = L.viewY + math.floor((i - 1) / 5) * step
+        if not glide or not id then
+            b.moveAt = nil
+        elseif i > prev or b.id ~= id or b.used or b.tx ~= x or b.ty ~= y then
+            local old
+            for j = 1, prev do
+                local q = cells[j]
+                if q.id == id and not q.used then old = q break end
+            end
+            b.moveAt = nil
+            if old then
+                old.used = true
+                b.fromX, b.fromY, b.fromA = old.x, old.y, old.opacity
+                -- At a row break enter from the adjacent end instead
+                -- of crossing four icons or covering the caption.
+                if old.y >= L.viewY + L.viewH or math.abs(x - old.x) > 2 * step then
+                    b.fromX, b.fromY, b.fromA = x + (x > old.x and step or -step) * 0.5, y, 0
+                end
+                b.moveAt = now
+            elseif scroll then
+                b.fromX, b.fromY, b.fromA = x, y + (L.first > L.page and 1 or -1) * z.six, 0
+                b.moveAt = now
+            end
+        else
+            b.used = true
+        end
+        b.nextId, b.tx, b.ty = id, x, y
+    end
+    for i = 1, count do
+        local b = cells[i]
+        b.id, b.used = b.nextId, nil
+        b.w, b.h = z.itemSide, z.itemSide
+        if b.moveAt and now - b.moveAt >= SLIDE_MS then b.moveAt = nil end
+        if b.moveAt then
+            local t = M.smooth((now - b.moveAt) / SLIDE_MS)
+            b.x = round(b.fromX + (b.tx - b.fromX) * t)
+            b.y = round(b.fromY + (b.ty - b.fromY) * t)
+            b.opacity = b.fromA + (1 - b.fromA) * t
+        else
+            b.x, b.y, b.opacity = b.tx, b.ty, 1
+        end
+    end
+    for i = count + 1, prev do
+        local b = cells[i]
+        b.id, b.nextId, b.used, b.moveAt = nil, nil, nil, nil
+    end
+    L.visibleCount, L.page = count, L.first
+end
+
+-- Author 2026-12-30. Follow changes from the current shade, even if a
+-- short search finishes before the first transition has settled.
+local function approach(value, target, k)
+    if not value or value == target or k == 1 then return target end
+    value = value + (target - value) * k
+    if math.abs(target - value) < 0.005 then return target end
+    return value
 end
 
 function M.layout(p, z, now, animated)
     local n, L, sel = #p.pick, p.L, p.sel
-    L.grid = p.expanded and n > 0
+    -- The active search cell has a place in the picture only. Never let
+    -- the wheel, a click or an action choose an undiscovered item.
+    L.scanAt = p.expanded and p.scan and (p.scanAt or n + 1) or nil
+    local slots = L.scanAt and n + 1 or n
+    L.grid = p.expanded and slots > 0
     L.ph, L.hasFoot = z.head, p.hintCount > 0
     L.more = not L.grid and not p.locked and (n > 1 or (n > 0 and sel == 0)) and not (p.loot and (p.count > 0 or p.scan))
-    L.cols = L.grid and math.min(5, n) or 0
+    L.cols = L.grid and math.min(5, math.max(1, n + (L.scanAt and (p.scanSlots or 0) or 0))) or 0
     if L.grid then
         -- Scroll by whole rows only, keeping a visible choice in its place.
-        local row = math.floor(math.max(0, sel - 1) / 5)
-        local top = math.min(math.max(0, math.ceil(n / 5) - 2), L.top or 0)
+        local selected = L.scanAt and sel >= L.scanAt and sel + 1 or sel
+        local row = math.floor(math.max(0, selected - 1) / 5)
+        local top = math.min(math.max(0, math.ceil(slots / 5) - 2), L.top or 0)
         L.top = math.max(row - 1, math.min(row, top))
         L.first = L.top * 5 + 1
-        L.last = math.min(n, L.first + 9)
-        L.viewY, L.viewH = z.gridY, math.min(2, math.ceil(n / 5)) * z.row
+        L.last = math.min(slots, L.first + 9)
+        L.cells = L.cells or {}
+        L.viewY = z.gridY
+        local step = z.itemSide + z.two
+        local left = round((z.width - L.cols * step + z.two) / 2)
+        L.viewH = L.last >= L.first + 5 and 2 * step or step
+        placeCells(p, L, z, left, step, now, animated)
         L.H = z.extra + L.viewH
         L.footY = L.H - z.foot
+        slideFrame(L, sel > 0 and sel <= n and L.cells[selected - L.first + 1], sel, now, animated)
+        local choice = p.pick[sel]
+        local key = choice and (choice.key or choice.name)
+        -- New finds can also push the same selected action to a later slot.
+        if not L.selected or key ~= L.choice then L.chosenAt, L.choice = now, key end
         if sel ~= L.selected or n ~= L.total then
-            L.selected, L.total, L.chosenAt = sel, n, now
+            L.selected, L.total = sel, n
             L.position = n > 10 and (sel .. " / " .. n) or nil
         end
     else
-        L.top, L.first, L.last, L.selected = 0, 1, 0, nil
+        L.top, L.first, L.last, L.selected, L.visibleCount = 0, 1, 0, nil, 0
+        L.frameAt, L.frameX, L.frameY = nil, nil, nil
+        L.wrapAt, L.wrapK = nil, nil
         L.viewY, L.viewH = z.gridY, 0
         L.footY = z.tipY
         L.H = L.hasFoot and z.tipY + z.line or z.head
         if L.more then L.H = L.H + z.gridY end
     end
-    L.open = L.grid and animated and p.openGridAt and M.smooth((now - p.openGridAt) / 157) or 1
+    L.wheelTo, L.wheelWrap = nil, nil
+    L.open = p.expanded and animated and p.openGridAt and M.smooth((now - p.openGridAt) / 157) or 1
     L.lift = round(z.six * (1 - L.open))
     L.focus = L.grid and animated and M.smooth((now - L.chosenAt) / 145) or 1
+    local k = animated and L.updatedAt and (1 - 0.5 ^ (math.max(0, now - L.updatedAt) / 36)) or 1
+    L.updatedAt = now
+    L.shadeGrid = approach(L.shadeGrid, L.grid and 1 or 0, k)
+    L.shadeH = approach(L.shadeH, L.H, k)
+    local pending = L.pendingSearch
+    if pending == nil then pending = p.scan end
+    L.pending = pending
+    -- Ground loot has no container to inspect. Preview cards have no live list.
+    if p.loot and not p.locked and (p.cover or not p.containers) then
+        if not L.counter then L.counter = {} end
+        if L.found ~= p.count then L.found, L.digits = p.count, tostring(p.count) end
+        local unknown = pending and p.count == 0 and not (L.busySearch or p.scanFrac)
+        local width = math.max(z.cover, math.ceil(T.measure(z.count, L.digits)) + z.left)
+        L.plateW = approach(L.plateW, width, k)
+        L.shown = approach(L.shown, unknown and 0 or 1, k)
+        L.done = approach(L.done, pending and 0 or 1, k)
+    else
+        L.plateW, L.shown, L.done = nil, nil, nil
+    end
 end
 
-local function header(ui, p, z, x, y, a)
+-- Author 2026-12-30. Only overflowing titles slide, with soft edges.
+local function nameBand(ui, L, key, title, x, y, w, h, color, font, a, align, outer)
+    if w <= 0 or a < 0.01 then return end
+    local st = L[key]
+    if T.measure(font, title) > w then
+        if T.animOn() then
+            if not st then st = {} L[key] = st end
+            local _, ty = T.inkOrigin(title, x, y, w, h, font, "H")
+            T.marquee(ui, st, title, x, ty, w, color, font, a, outer, true)
+            return
+        end
+        title = T.fit(title, font, w)
+    end
+    if st then st.text = nil end
+    label(ui, title, x, y, w, h, color, font, a, align)
+end
+
+-- Author 2026-12-30. Same three states as the Tab surroundings list.
+-- Count discovered items only, never actions or the contents of open bags.
+local plateBase, plateTint = {}, {}
+local function foundPlate(ui, L, z, x, y, w, a)
+    local C = T.color
+    local shown, done = L.shown, L.done
+    if shown == 0 then
+        T.rect(ui, x, y, w, z.cover, C.tileEdge, a)
+        L.counter.text, L.counter.old = nil, nil
+        return
+    end
+    local base = done == 1 and C.accent or done == 0 and C.cell or T.mixInto(plateBase, C.cell, C.accent, done)
+    if shown < 1 then base = T.mixInto(plateBase, C.tileEdge, base, shown) end
+    T.rect(ui, x, y, w, z.cover, base, a)
+    local c = T.mixInto(plateTint, C.accent, C.ink, done)
+    if done < 1 then T.tileFrame(ui, x, y, w, z.cover, C.accent, a * shown * (1 - done), ITEM_FRAME) end
+    T.rollNumber(ui, L.counter, L.digits, x, y, w, z.cover, c.r, c.g, c.b, a * shown, z.count)
+end
+
+local function header(ui, p, z, x, y, a, outer)
     local C, L, s = T.color, p.L, words()
-    local side = p.sub or (p.loot and p.countText)
-    local back = L.grid and s.fold or nil
-    local room = z.width - z.eight
-    if back then
-        local bw = math.min(math.ceil(T.measure(z.meta, back)), math.floor(room * 0.34))
-        L.backX = z.width - z.four - bw
-        label(ui, T.fit(back, z.meta, bw), x + L.backX, y, bw, z.head, C.text, z.meta, a, "right")
-        room = room - bw - z.left
+    local plateW = round(L.plateW or 0)
+    local side = p.sub or (p.loot and (plateW == 0 or (p.count == 0 and not L.pending)) and p.countText)
+    -- Keep the title centred even when the scroll position or a distant
+    -- search cell is visible at the right edge.
+    local right = z.four
+    if L.scanAt and (L.scanAt < L.first or L.scanAt > L.last) then
+        KnoxSearch.drawCurrent(ui, x + z.width - right - z.cover, y + z.one, z.cover, z.cover, p.scanFrac or 0, a, z.one)
+        right = right + z.gap
     end
     local extra = L.grid and L.position or nil
     if extra then
         local ew = math.ceil(T.measure(z.meta, extra))
-        room = room - ew - z.left
-        label(ui, extra, x + z.four + room, y, ew, z.head, C.accent, z.meta, a, "right")
-        room = room - z.four
+        label(ui, extra, x + z.width - right - ew, y, ew, z.head, C.accent, z.meta, a, "right")
+        right = right + ew + z.left
     end
     local pic = p.tex or p.icon
     local iconW = pic and z.gap or 0
+    local badgeW = plateW > 0 and plateW + z.space or 0
+    local room = math.max(0, z.width - 2 * right - iconW - badgeW)
     local suffix = side and T.fit(side, z.meta, math.floor(room * 0.47))
     local tail = suffix and math.ceil(T.measure(z.meta, suffix)) + z.dot or 0
-    local title = T.fit(p.title or "", z.title, math.max(0, room - tail - iconW))
-    local w = math.ceil(T.measure(z.title, title))
-    local tx = x + (L.grid and z.four or round((z.width - w - tail - iconW) / 2))
+    local title = p.title or ""
+    local w = math.min(math.ceil(T.measure(z.title, title)), math.max(0, room - tail))
+    local span = iconW + w + tail + badgeW
+    L.headLeft = round((z.width - span) / 2)
+    L.headRight = L.headLeft + span
+    local tx = x + L.headLeft
     if pic then
         local tint = not p.tex and C.accent or nil
         ui:drawTextureScaledAspect(pic, tx, y + round((z.head - z.cover) / 2), z.cover, z.cover, a,
             tint and tint.r or 1, tint and tint.g or 1, tint and tint.b or 1)
         tx = tx + iconW
     end
-    label(ui, title, tx, y, w, z.head, C.bright, z.title, a, "left")
+    nameBand(ui, L, "headerSlide", title, tx, y, w, z.head, C.bright, z.title, a, "left", outer)
     if suffix then
         label(ui, s.dot, tx + w, y, z.dot, z.head, C.accent, z.meta, a)
         label(ui, suffix, tx + w + z.dot, y, tail - z.dot, z.head, p.locked and C.badText or C.text, z.meta, a, "left")
+    end
+    if plateW > 0 then
+        foundPlate(ui, L, z, x + L.headRight - plateW, y + round((z.head - z.cover) / 2), plateW, a)
     end
 end
 
@@ -171,6 +360,8 @@ local caps, widths = {}, {}
 local function keys(ui, p, z, x, y, now, a, animated)
     local C, n, used = T.color, p.hintCount, 0
     if n < 1 then return end
+    local waiting = p.L.searchHints
+    if waiting then a, animated = a * 0.55, false end
     local free = z.width - z.dot * (n - 1) - n * z.space
     for i = 1, n do
         local cap = math.max(z.keyW, math.ceil(T.measure(z.key, p.shownKeys[i])) + z.eight)
@@ -201,28 +392,83 @@ local function keys(ui, p, z, x, y, now, a, animated)
         local r = p.pick[p.sel]
         local risk = not p.expanded and r and (r.danger or r.locked) and n == 1
         label(ui, T.fit(p.shownLabels[i], z.verb, w), tx, y, w, z.line, risk and C.badText or C.bright, z.verb, a, "left")
-        p.hintAt[i * 2 - 1], p.hintAt[i * 2] = x, tx + w
+        p.hintAt[i * 2 - 1], p.hintAt[i * 2] = not waiting and x or nil, tx + w
         x = tx + w + z.dot
     end
 end
 
 local fallback, haze
-local function tile(ui, p, z, r, x, y, w, sel, a, now, animated)
+-- Author 2026-12-30. Like the inventory, fade queued moves, but keep
+-- looking through the stack for the item actually moving or in use.
+local function progressOf(p, r, current, delta)
+    if p.ghost or p.pendingAt or not p.src then return nil end
+    if r.index and p.src.actionProgress then
+        local progress = p.src.actionProgress(r.index)
+        if progress and progress > 0 then return progress end
+        return nil
+    end
+    if current == false or not r.items then return nil end
+    local queued = false
+    for _, it in ipairs(r.items) do
+        local progress = p.src.pending(it)
+        if progress then
+            if progress > 0 then return progress, true end
+            queued = true
+        elseif it == current then
+            return delta
+        end
+    end
+    if queued then return 0, true end
+end
+
+local function tile(ui, p, z, r, x, y, b, sel, a, now, animated, current, delta, slot)
     local C = T.color
+    local w, h = b.w, b.h
     local tone = (r.crossed or r.danger or r.locked) and C.badText or C.accent
     local disabled = r.kind == "act" and not (r.on or r.grp or r.locked)
-    if animated and r.enterMs then a = a * M.smooth((now - r.enterMs) / 220) end
+    if animated and r.enterMs and now - r.enterMs < T.TILE_SETTLE_MS then
+        local t = T.anim((now - r.enterMs) / T.TILE_SETTLE_MS, "anim.settle")
+        local dy, opacity = T.tileSettle(t, h)
+        y, a = y - dy, a * opacity
+    end
     if r.parent and animated then
         local state = r.kind == "act" and p.groups[r.parent] or p.bags[r.parent]
         if state then a = a * M.smooth(state.k) end
     end
-    bevel(ui, x, y, w, z.cellH, z.two, C.cell, (sel and 0.76 or 0.56) * a)
-    if sel then
-        T.rect(ui, x, y, w, z.cellH, tone, 0.19 * a)
-        corners(ui, x, y, w, z.cellH, z, tone, a)
+    local progress, moving = progressOf(p, r, current, delta)
+    -- The wheel frame remains visible while an incoming row fades in.
+    local travelling = p.L.frameAt or p.L.wrapK
+    if sel and travelling then p.L.frameAlpha = moving and a * 0.4 or a end
+    a = a * (b.opacity or 1)
+    local overlay = a
+    if moving then a = a * 0.4 end
+    -- Author 2026-12-30. Item names live in the detail area only. Use
+    -- the inventory's fill, including stacks, bottles and Crossed.
+    local item = itemTile(r)
+    if item then
+        if p.src and p.src.appearance and (not r.inkAt or now - r.inkAt >= 500) then
+            p.src.appearance(r)
+            r.inkAt = now
+        elseif not r.cat and p.src and p.src.category then
+            r.cat = T.category[p.src.category(r.item)]
+        end
+        local cat = r.crossed and KnoxCrossed and KnoxCrossed.color or r.cat or T.category.misc
+        T.tileFill(ui, x, y, w, h, r.level, cat, a)
+    else
+        T.rect(ui, x, y, w, h, C.cell, (sel and 0.76 or 0.56) * a)
+        if sel then T.rect(ui, x, y, w, h, tone, 0.19 * a) end
     end
-    local size = sel and z.ic + round((z.big - z.ic) * p.L.focus) or z.ic
-    local ix, iy = x + round((w - size) / 2), y + z.icY - round(size / 2)
+    -- Same solid selection frame as KnoxGridView, including frozen items (author, 2026-12-30).
+    local edge = (moving or (sel and not travelling)) and C.accent or (item and r.frozen and T.FROZEN_FRAME or C.tileFrame)
+    T.tileFrame(ui, x, y, w, h, edge, moving and 0.9 * overlay or a, ITEM_FRAME)
+    local size = item and math.floor(w * 0.85) or (sel and z.ic + round((z.big - z.ic) * p.L.focus) or z.ic)
+    local ix, iy = x + round((w - size) / 2), y + round((h - size) / 2)
+    -- Author 2026-12-30. Follow the actual queue, even after the wheel
+    -- moves to another stack. A queued transfer has zero progress.
+    if progress and animated then
+        local dx, dy = T.itemShake(now, slot % 5, math.floor(slot / 5))
+        ix, iy = ix + dx, iy + dy
+    end
     local ia = disabled and a * 0.55 or a
     if r.picture then
         ui:drawTextureScaledAspect(r.picture, ix, iy, size, size, ia, 1, 1, 1)
@@ -237,28 +483,20 @@ local function tile(ui, p, z, r, x, y, w, sel, a, now, animated)
         local tint = (sel or r.danger or r.locked) and tone or C.bright
         if image then ui:drawTextureScaledAspect(image, ix, iy, size, size, ia, tint.r, tint.g, tint.b) end
     end
-    if r.crossed and KnoxCrossed then KnoxCrossed.draw(ui, ix + size - z.six, iy - z.five, z.mark, a) end
-    if r.ntext then
-        local tw = math.min(w - z.four, math.max(z.pill, math.ceil(T.measure(z.caption, r.ntext)) + z.four))
-        local tx, ty = math.min(ix + size - z.left, x + w - z.two - tw), iy + size - z.eight
-        bevel(ui, tx, ty, tw, z.tabH, z.two, C.cell, a * 0.91)
-        label(ui, T.fit(r.ntext, z.caption, tw), tx, ty, tw, z.tabH, C.bright, z.caption, a)
+    if moving then
+        if progress > 0 then T.progress(ui, x, y, w, h, progress, overlay) end
+    elseif progress then
+        T.inUse(ui, x, y, w, h, progress, ITEM_FRAME, overlay)
     end
+    if r.crossed and KnoxCrossed then KnoxCrossed.draw(ui, x + w - z.itemMark - z.two, y + z.two, z.itemMark, a) end
     if r.parent then
-        bevel(ui, ix - z.five, iy - z.two, z.five, z.five, z.two, C.accent, a)
+        bevel(ui, x + z.two, y + z.two, z.five, z.five, z.two, C.accent, a)
     end
     if r.grp or r.bag then
         local st = r.grp and p.groups[r.grp] or p.bags[r.bag]
-        T.rect(ui, ix + size, iy + z.two, z.six, z.one, C.accent, a)
-        if not (st and st.to) then T.rect(ui, ix + size + z.three, iy, z.one, z.six, C.accent, a) end
-    end
-    local col = (sel or r.crossed or r.danger or r.locked) and tone or C.text
-    label(ui, T.fit(r.name, z.caption, w - z.two), x + z.one, y + z.captionY, w - z.two, z.small, col, z.caption, ia)
-    if r.index and not p.ghost and not p.pendingAt and p.src.actionProgress then
-        local progress = p.src.actionProgress(r.index)
-        if progress and progress > 0 then
-            T.rect(ui, x, y + z.cellH - z.two, round(w * math.min(1, progress)), z.two, C.accent, a)
-        end
+        local bx, by = x + w - z.eight, y + h - z.eight
+        T.rect(ui, bx, by + z.two, z.six, z.one, C.accent, a)
+        if not (st and st.to) then T.rect(ui, bx + z.three, by, z.one, z.six, C.accent, a) end
     end
 end
 
@@ -291,7 +529,7 @@ local function detail(p, r)
         local suffix
         if key then suffix = getText("IGUI_Knox_VPHoldBag", key) end
         local prefix = r.crossed and s.risk or r.inside
-        r.meta = (prefix and prefix .. s.join or "") .. r.wtext .. (suffix and s.join .. suffix or "")
+        r.meta = (prefix and prefix .. s.join or "") .. (r.ntext and r.ntext .. s.join or "") .. r.wtext .. (suffix and s.join .. suffix or "")
         r.binding = key
     end
     local st = r.bag and p.bags[r.bag]
@@ -299,65 +537,77 @@ local function detail(p, r)
     return r.meta, r.crossed and C.badText or C.text
 end
 
-local function caption(ui, p, z, x, y, r, a)
+local function caption(ui, p, z, x, y, r, a, outer)
     if not r then return end
     local C = T.color
     local meta, color = detail(p, r)
     local offset = (meta or r.req) and 0 or z.eight
-    local title = T.fit(r.name, z.detail, z.width)
     local tone = (r.crossed or r.danger or r.locked) and C.badText or C.bright
-    label(ui, title, x, y + offset + round(z.three * (1 - p.L.focus)), z.width, z.heading,
-        tone, z.detail, a * (0.82 + 0.18 * p.L.focus))
+    nameBand(ui, p.L, "detailSlide", r.name, x, y + offset + round(z.three * (1 - p.L.focus)), z.width, z.heading,
+        tone, z.detail, a * (0.82 + 0.18 * p.L.focus), "centre", outer)
     if r.req then requirements(ui, z, r, x, y + z.gap, a)
     elseif meta then label(ui, T.fit(meta, z.meta, z.width), x, y + z.gap, z.width, z.small, color, z.meta, a) end
 end
 
-function M.draw(ui, p, z, x, y, now, a, animated)
+-- Clip the four strokes to their own slot without changing the enclosing
+-- stencil. The far stroke disappears instead of squeezing the square.
+local function framePart(ui, x, y, side, shift, a)
+    local w = side - math.abs(shift)
+    if w <= 0 then return end
+    local c, t = T.color.accent, ITEM_FRAME
+    x = x + math.max(0, shift)
+    T.rect(ui, x, y, w, t, c, a)
+    T.rect(ui, x, y + side - t, w, t, c, a)
+    local left = math.min(w, t + math.min(0, shift))
+    local right = math.min(w, t - math.max(0, shift))
+    if left > 0 then T.rect(ui, x, y + t, left, side - 2 * t, c, a) end
+    if right > 0 then T.rect(ui, x + w - right, y + t, right, side - 2 * t, c, a) end
+end
+
+function M.draw(ui, p, z, x, y, now, a, animated, outer)
     if a < 0.01 then return end
     local C, L = T.color, p.L
-    y, a = y + L.lift, a * (0.7 + 0.3 * L.open)
     if haze == nil then haze = getTexture("media/ui/firstrun/shadow.png") or false end
     if haze then
-        local w = L.grid and z.width + z.vignetteW or round(z.width * 1.14)
-        local h = L.H + (L.grid and z.vignetteH or round(z.vignetteH / 2))
-        ui:drawTextureScaled(haze, x + round((z.width - w) / 2), y + round((L.H - h) / 2), w, h,
-            a * (L.grid and 0.88 or 0.8), 0.024, 0.043, 0.067)
+        local k = L.shadeGrid
+        local w = round(z.width * 1.14 * (1 - k) + (z.width + z.vignetteW) * k)
+        local h = round(L.shadeH + z.vignetteH * (0.5 + 0.5 * k))
+        ui:drawTextureScaled(haze, x + round((z.width - w) / 2), y + round((L.shadeH - h) / 2), w, h,
+            a * (0.8 + 0.08 * k), 0.024, 0.043, 0.067)
     end
-    header(ui, p, z, x, y, a)
+    header(ui, p, z, x, y, a, outer)
+    local headerAlpha = a
     if L.grid then
-        for i = L.first, L.last do
-            local j = i - L.first
-            local left = edge(z, L.cols, j % 5)
-            local w = edge(z, L.cols, j % 5 + 1) - left
-            tile(ui, p, z, p.pick[i], x + left + z.two, y + L.viewY + math.floor(j / 5) * z.row,
-                w - 2 * z.two, p.sel == i, a, now, animated)
+        y, a = y + L.lift, a * L.open
+        local current, delta
+        if p.loot and p.src and p.src.currentItem and not p.ghost and not p.pendingAt then
+            current, delta = p.src.currentItem()
         end
-        caption(ui, p, z, x, y + L.H - z.detailH, p.pick[p.sel], a)
+        for i = L.first, L.last do
+            local b = L.cells[i - L.first + 1]
+            local tx, ty = x + b.x, y + b.y
+            if i == L.scanAt then
+                -- Identical to the active inventory cell (author 2026-12-30).
+                KnoxSearch.drawCurrent(ui, tx, ty, b.w, b.h, p.scanFrac or 0, a, ITEM_FRAME)
+            else
+                local k = L.scanAt and i > L.scanAt and i - 1 or i
+                tile(ui, p, z, p.pick[k], tx, ty, b, p.sel == k, a, now, animated, current, delta, i - 1)
+            end
+        end
+        -- Above every tile so moving left and right looks the same.
+        if L.wrapK then
+            local shift = round(z.itemSide * L.wrapK) * L.wrapDir
+            framePart(ui, x + L.exitX, y + L.exitY, z.itemSide, shift, L.frameAlpha)
+            framePart(ui, x + round(L.frameX), y + round(L.frameY), z.itemSide, shift - L.wrapDir * z.itemSide, L.frameAlpha)
+        elseif L.frameAt then
+            T.tileFrame(ui, x + round(L.frameX), y + round(L.frameY), z.itemSide, z.itemSide, C.accent, L.frameAlpha, ITEM_FRAME)
+        end
+        caption(ui, p, z, x, y + L.H - z.detailH, p.pick[p.sel], a, outer)
     elseif L.more then
         label(ui, T.fit(words().more, z.meta, z.width), x, y + L.H - z.line, z.width, z.small, C.accent, z.meta, a)
     end
-    if L.hasFoot then keys(ui, p, z, x, y + L.footY, now, a, animated) end
-end
-
--- Author's concept 05: a held bag marks time around the sight. The first
--- quarter is the hold threshold, the rest is the actual transfer.
-local white
-local ringX, ringY = {}, {}
-for i = 0, 32 do
-    local angle = math.pi * i / 16
-    ringX[i], ringY[i] = math.sin(angle), -math.cos(angle)
-end
-function M.holdRing(ui, z, x, y, progress, a)
-    if white == nil then white = getTexture("media/white.png") or false end
-    if not white then return end
-    local C = T.color
-    local outer, inner = 17 * z.scale, 15 * z.scale
-    for i = 1, 32 do
-        local dx, dy, u, v = ringX[i - 1], ringY[i - 1], ringX[i], ringY[i]
-        local lit = i <= 32 * progress
-        T.quad(ui, white, x + dx * inner, y + dy * inner, x + dx * outer, y + dy * outer,
-            x + u * outer, y + v * outer, x + u * inner, y + v * inner, lit and C.accent or C.cell, lit and a or a * 0.66)
-    end
+    if not L.grid and L.detailSlide then L.detailSlide.text = nil end
+    if L.hasFoot then keys(ui, p, z, x, y + L.footY, now, L.searchHints and headerAlpha or a, animated) end
 end
 
 return KnoxCrosshairLook

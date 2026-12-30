@@ -834,6 +834,7 @@ function KnoxLootPanel:prerender()
         lists = {}
         rowLists[self.playerNum] = lists
     end
+    local quickTargets = KnoxActions.quickLit and KnoxActions.quickLit()
     for i, c in ipairs(self.containers) do
         local r = {0, y, listW, m.rowH}
         table.insert(self.rowRects, {rect = r, entry = c})
@@ -1011,6 +1012,9 @@ function KnoxLootPanel:prerender()
             if L then T.listEnd(L) end
         end
 
+        if quickTargets and quickTargets[c.container] and not c.locked then
+            T.target(self, r[1], r[2], r[3], r[4], T.color.ok, 1, ROW_FRAME)
+        end
         y = y + m.rowH + m.gap
     end
     -- the chosen row's frame on its way from the row chosen before

@@ -5,6 +5,7 @@
 --                                          to another container is a timed action
 --                                          of the game: it has its own sounds)
 --   turned in the hand (R)               - the game's own "rotate" of placing furniture
+--   entering / leaving the inventory     - a matching pair from one worn bag
 --   a bag's window opened / closed       - that bag's own open / close sound (a zip,
 --                                          a rustle), as the game's windows do
 -- Choosing a container in the surroundings already plays its own open sound (the
@@ -32,16 +33,16 @@ local function volume()
     return T.look("ui.sound") / 100
 end
 
-local function emit(name, vol)
+local function emit(name, vol, player)
     if not name or name == "" then return end
     local v = volume() * vol
     if v <= 0 or isGamePaused() then return end
     local now = getTimestampMs()
     if last[name] and now - last[name] < GAP_MS then return end
-    local player = getPlayer()
+    player = player or getPlayer()
     if not player then return end
     last[name] = now
-    SS.play(player, name, v)
+    return SS.play(player, name, v)
 end
 
 --- A thing lifted with the mouse (KnoxDrag.start).
@@ -63,9 +64,41 @@ function U.turn()
     emit("UIObjectMenuObjectRotate", VOL.turn)
 end
 
+local function bagInventory(item)
+    return item and instanceof(item, "InventoryContainer") and item:getInventory()
+end
+
+-- Author 2026-12-30. Prefer the backpack, then another worn bag with
+-- an opening sound. Held bags also have grids, but aren't being worn.
+function U.inventory(player, screen)
+    if not player then return end
+    local back = player:getClothingItem_Back()
+    local inv = bagInventory(back)
+    local name = inv and inv:getOpenSound()
+    if not name or name == "" then
+        local worn = player:getWornItems()
+        for i = 0, worn:size() - 1 do
+            local item = worn:get(i):getItem()
+            inv = item ~= back and bagInventory(item)
+            name = inv and inv:getOpenSound()
+            if name and name ~= "" then break end
+        end
+    end
+    local id = emit(name, VOL.bag, player)
+    -- Author 2026-12-30. Keep just the matching event, even if the player
+    -- changes bags before closing the screen.
+    if screen and id and id ~= 0 then screen.bagCloseSound = inv:getCloseSound() end
+end
+
+function U.closeInventory(player, screen)
+    local name = screen.bagCloseSound
+    screen.bagCloseSound = nil
+    if player and not player:isDead() then emit(name, VOL.bag, player) end
+end
+
 --- A bag's own window opened (true) or closed (false).
 function U.bag(item, open)
-    local inv = item and instanceof(item, "InventoryContainer") and item:getInventory()
+    local inv = bagInventory(item)
     if not inv then return end
     local name
     if open then name = inv:getOpenSound() else name = inv:getCloseSound() or inv:getOpenSound() end   -- (some bags have only the one)

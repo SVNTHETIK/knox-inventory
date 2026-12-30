@@ -120,7 +120,8 @@ public class KnoxModels {
     /** Version of the Java part, for the Lua side to check it is loaded. */
     @LuaMethod(name = "knoxJavaVersion", global = true)
     public static String knoxJavaVersion() {
-        return "240";   // Preview clothing extras on the inventory avatar (author, 2026-12-29)
+        return "242";   // Subpixel Viewpoint titles with fading edges (author, 2026-12-30)
+                        // 240: Preview clothing extras on the inventory avatar (author, 2026-12-29)
                         // 239: Wait for Viewpoint and B42 before showing the click hint
                         // 238: Crossfade the two live outfits
                         // 237: Try on clothing in the inventory avatar

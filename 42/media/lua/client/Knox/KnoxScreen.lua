@@ -1920,6 +1920,9 @@ function KnoxScreen:close()
     T.releaseLists()
     KnoxScreen.closedAt = getTimestampMs()
     knoxSetScreenOpen(false)
+    if self.bagCloseSound and KnoxUISound and KnoxUISound.closeInventory then
+        pcall(KnoxUISound.closeInventory, player, self)
+    end
 end
 
 --- Open the screen (if closed) on a given surroundings container.

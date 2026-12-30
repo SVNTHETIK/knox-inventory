@@ -6,7 +6,10 @@ require = function() end
 
 clock = 1000
 function getTimestampMs() return clock end
-function getText(key) return key end
+function getText(key) return key == "ContextMenu_Wash" and "Wash" or key end
+function getTextOrNull(key)
+    if key == "IGUI_ContainerTitle_fridge" or key == "IGUI_ContainerTitle_freezer" then return key end
+end
 function instanceof(obj, class) return type(obj) == "table" and obj.classes ~= nil and obj.classes[class] == true end
 function getTexture(path) return {path = path} end
 local core = {getScreenWidth = function() return 1920 end, getScreenHeight = function() return 1080 end}
@@ -66,7 +69,7 @@ function knoxVpPanelLoot() return VP.loot end
 function knoxVpPanelSquare() return VP.sq end
 function knoxVpPanelObject() return VP.obj end
 function knoxVpPanelContainers() return VP.containers end
-function knoxVpPanelTitle(c) return c and ("Title " .. c.type) or "Ground" end
+function knoxVpPanelTitle(c) return c and (c.title or ("Title " .. c.type)) or "Ground" end
 function knoxVpPanelActions() return #VP.actions end
 function knoxVpPanelActionLabel(i) return VP.actions[i + 1].label end
 function knoxVpPanelActionOn(i) return VP.actions[i + 1].on end
@@ -77,7 +80,12 @@ ISVehicleMenu = {onOpenDoor = function() end, onCloseDoor = function() end}
 ISDisassembleMenu = {disassemble = function() end}
 ISRadioAndTvMenu = {openRadioPanel = function() end, openTvPanel = function() end}
 ISMoveableSpriteProps = {fromObject = function(obj) return obj and obj.moveName and {name = obj.moveName} or nil end}
-Translator = {getMoveableDisplayName = function(n) return "Named " .. n end}
+Translator = {getMoveableDisplayName = function(n)
+    if n == "White Window Door" then return n end
+    if n == "Moveable object" then return "Generic (move)" end
+    if n == "Scrapable object" then return "Generic (scrap)" end
+    return "Named " .. n
+end}
 function knoxVpPanelActionsVersion() return VP.version or 0 end
 VP.ran = {}
 function knoxVpPanelRun(i) table.insert(VP.ran, i) end
@@ -99,37 +107,100 @@ SWITCHES = {["vp.panel"] = true}
 function T.switch(k) return SWITCHES[k] end
 function T.animOn() return true end
 function T.anim(t) return math.max(0, math.min(1, t)) end
+T.TILE_SETTLE_MS = 160
+function T.tileSettle(t, cell) return math.floor(cell * 0.22 * (1 - t)^2 + 0.5), 0.35 + 0.65 * t end
+function T.offInGame() end
 function T.makeFont(style, size) return {key = style .. size} end
 LOOKS = {}
 function T.look(k) return LOOKS[k] or 100 end
 function T.measure(f, s) return string.len(s or "") * 7 end
 function T.upper(s) return string.upper(s) end
 
-function T.mix(a, b, k) return {r = a.r + (b.r - a.r) * k, g = a.g + (b.g - a.g) * k, b = a.b + (b.b - a.b) * k} end
+function T.mixInto(out, a, b, k)
+    out.r, out.g, out.b = a.r + (b.r - a.r) * k, a.g + (b.g - a.g) * k, a.b + (b.b - a.b) * k
+    return out
+end
+function T.mix(a, b, k) return T.mixInto({}, a, b, k) end
 DRAWN = {rect = 0, label = 0, stencil = 0, unstencil = 0, glows = 0}
 -- Author 2026-12-29. A glance must not draw the contents, and a long
 -- inventory must only paint icons in the current two rows.
 function DRAWN.begin()
+    DRAWN.selectedFrames, DRAWN.selectedX, DRAWN.selectedY = 0, nil, nil
+    DRAWN.edges, DRAWN.bars = {}, {}
+    DRAWN.actionText, DRAWN.slide, DRAWN.soft = false, nil, nil
+    DRAWN.plateColor, DRAWN.plateNumber, DRAWN.plateFrame, DRAWN.esc = nil, nil, nil, nil
+    DRAWN.headerX, DRAWN.plateRight = nil, nil
+    DRAWN.headerY, DRAWN.headerAlpha, DRAWN.numberAlpha, DRAWN.plateAlpha = nil, nil, nil, nil
+    DRAWN.scan, DRAWN.fills, DRAWN.itemText, DRAWN.tileColors = nil, 0, false, {}
+    DRAWN.move, DRAWN.use, DRAWN.overlays = nil, nil, 0
+    DRAWN.shakes, DRAWN.transferFrames = 0, 0
     DRAWN.icons, DRAWN.weights, DRAWN.empty, DRAWN.header = {}, 0, false, nil
     DRAWN.lastWeight, DRAWN.glows = nil, 0
 end
 DRAWN.begin()
 function T.fit(s, font, room)
     if T.measure(font, s) <= room then return s end
-    if string.find(s, "Dog treats", 1, true) then DRAWN.fitted = true end
     return string.sub(s, 1, math.max(0, math.floor(room / 7) - 1)) .. "."
 end
 function T.plate(ui, band, s, o)
     assert(type(s) == "string" and band[3] > 0 and band[4] > 0)
     DRAWN.rect = DRAWN.rect + 1
 end
-function T.rect() DRAWN.rect = DRAWN.rect + 1 end
-function T.quad() DRAWN.quads = (DRAWN.quads or 0) + 1 end
+function T.rect(_, x, y, w, h, color)
+    if color == T.color.accent and KnoxCrosshair.L.wrapK then
+        if not KnoxCrosshair.classic and h == 3 then
+            table.insert(DRAWN.edges, {x = x, y = y, w = w})
+        elseif KnoxCrosshair.classic and w == 2 and x == KnoxCrosshair.box.x + 1 then
+            table.insert(DRAWN.bars, {y = y, h = h})
+        end
+    end
+    if h == 20 and w >= h and (color == T.color.tileEdge or color == T.color.cell or color == T.color.accent) then
+        DRAWN.plateColor, DRAWN.plateRight = color, x + w
+    end
+    DRAWN.rect = DRAWN.rect + 1
+end
+function T.quad()
+    DRAWN.quads = (DRAWN.quads or 0) + 1
+end
+function T.progress(_, x, y, w, h, frac, alpha)
+    DRAWN.move = {x = x, y = y, w = w, h = h, frac = frac, a = alpha}
+    DRAWN.overlays = DRAWN.overlays + 1
+end
+function T.inUse(_, x, y, w, h, frac, thickness, alpha)
+    DRAWN.use = {x = x, y = y, w = w, h = h, frac = frac, thickness = thickness, a = alpha}
+    DRAWN.overlays = DRAWN.overlays + 1
+end
 function T.glowRect() DRAWN.rect = DRAWN.rect + 1 DRAWN.glows = DRAWN.glows + 1 end
+-- A known offset lets the test distinguish moving the icon from moving the frame.
+function T.itemShake(ms, x, y)
+    assert(type(ms) == "number" and type(x) == "number" and type(y) == "number")
+    DRAWN.shakes = DRAWN.shakes + 1
+    return 1, -1
+end
 function T.itemColor(_, c) return c end
 function T.border() DRAWN.rect = DRAWN.rect + 1 end
-function T.tileFrame() DRAWN.rect = DRAWN.rect + 1 end
+function T.tileFrame(_, x, y, w, h, color, a, thickness)
+    DRAWN.rect = DRAWN.rect + 1
+    DRAWN.thickness = thickness
+    if color == T.color.accent and thickness == 3 and h == 20 then
+        DRAWN.plateFrame, DRAWN.plateAlpha = true, a
+    elseif color == T.color.accent and thickness == 3 then
+        if a == 0.9 then DRAWN.transferFrames = DRAWN.transferFrames + 1 end
+        DRAWN.selectedFrames, DRAWN.selectedX, DRAWN.selectedY = DRAWN.selectedFrames + 1, x, y
+    end
+end
+function T.tileFill(_, _, _, _, _, level, color)
+    assert(color)
+    DRAWN.fills = DRAWN.fills + 1
+    DRAWN.tileColors[DRAWN.fills] = color
+    if level then DRAWN.level = level end
+end
+KnoxGridView = {itemAppearance = function(r, it) r.cat, r.level = T.category.misc, it.level end}
+function T.itemIcon(ui, it, x, y, side, a) ISInventoryItem.renderItemIcon(ui, it, x, y, a, side, side) end
 function T.label(ui, s, band, c, o)
+    if string.find(s, "Esc", 1, true) then DRAWN.esc = true end
+    if (s == "Yourself" or s == "Coat" or s == "Wash") and band[3] <= 64 then DRAWN.actionText = true end
+    if s == "Knife" or s == "Backpack" then DRAWN.itemText = true end
     assert(type(s) == "string", "a label of " .. type(s))
     if string.find(s, "IGUI_Knox_Kg", 1, true) and s ~= DRAWN.lastWeight then
         DRAWN.weights, DRAWN.lastWeight = DRAWN.weights + 1, s
@@ -141,9 +212,18 @@ end
 function T.inkOrigin(s, x, y) return x, y end
 function T.inkBox(f, s) return 0, 2, T.measure(f, s), 12 end
 -- (as the real one: clipped to its line, the clip taken off)
-function T.marquee(ui) ui:setStencilRect() DRAWN.label = DRAWN.label + 1 ui:clearStencilRect() end
+function T.marquee(ui, st, s, x, y, w, c, font, a, outer, soft)
+    DRAWN.soft = soft
+    ui:setStencilRect()
+    DRAWN.label, DRAWN.slide, st.text = DRAWN.label + 1, s, s
+    ui:clearStencilRect()
+end
 function T.fontH() return 16 end
-function T.rollNumber(ui, st, s) assert(type(s) == "string") DRAWN.label = DRAWN.label + 1 end
+function T.rollNumber(ui, st, s, x, y, w, h, r, g, b, a)
+    assert(type(s) == "string")
+    if st == KnoxCrosshair.L.counter then DRAWN.plateNumber, DRAWN.numberAlpha = s, a end
+    DRAWN.label = DRAWN.label + 1
+end
 -- (as the real one: one letter's plate as wide as M's, the author 2026-11-08)
 function T.keyW(key, font)
     if key ~= nil and string.len(key) == 1 then return T.measure(font, "M") + 10 end
@@ -157,8 +237,10 @@ end
 
 UI = {}
 function UI:drawRect() DRAWN.rect = DRAWN.rect + 1 end
-function UI:drawTextureScaledAspect(tex, x, y, w, h)
-    if tex == KnoxCrosshair.tex or tex == KnoxCrosshair.icon then DRAWN.header, DRAWN.headerSize = tex, w end
+function UI:drawTextureScaledAspect(tex, x, y, w, h, a)
+    if tex == KnoxCrosshair.tex or tex == KnoxCrosshair.icon then
+        DRAWN.header, DRAWN.headerSize, DRAWN.headerX, DRAWN.headerY, DRAWN.headerAlpha = tex, w, x, y, a
+    end
     DRAWN.rect = DRAWN.rect + 1
 end
 function UI:drawTextureScaled() DRAWN.rect = DRAWN.rect + 1 end
@@ -171,7 +253,7 @@ function UI:repaintStencilRect() if STENCIL.level <= 0 then STENCIL.bad = STENCI
 
 ISInventoryItem = {renderItemIcon = function(ui, it, x, y, a, w, h)
     DRAWN.rect = DRAWN.rect + 1
-    table.insert(DRAWN.icons, {it = it, x = x, y = y, size = w})
+    table.insert(DRAWN.icons, {it = it, x = x, y = y, size = w, a = a})
 end}
 ContainerButtonIcons = {floor = {path = "floor"}}
 -- (an element as the game's: sizes, children, the mouse; it draws as UI does - the news' demo)
@@ -195,8 +277,12 @@ function ISUIElement:getMouseY() return MOUSE.y end
 function isMouseButtonDown(b) return b == 0 and MOUSE.down end
 SOUNDS = 0
 function getSoundManager() return {playUISound = function() SOUNDS = SOUNDS + 1 end} end
-Events = {OnGameStart = {Add = function() end}}
+Events = {OnGameStart = {Add = function() end}, OnPostRender = {Add = function(fn) VP.beforeBar = fn end}}
+VP.bar = {isVisible = function(b) return b.visible end, getY = function(b) return b.y end,
+          getHeight = function() return 30 end, setY = function(b, y) b.y = y end}
+UIManager = {getProgressBar = function() return VP.bar end}
 KnoxCompat = {vpHas = function() return true end, windowOpen = function() return false end,
+              viewpointLooking = function() return not VP.topDown end,
               topDown = function() return VP.topDown == true end}
 -- (by a sub menu's name as the real one: "Wash: Socks" is "use"; "Yourself" has an icon of its own)
 local LOOK = {Wash = "use", Drink = "use", Fill = "use", Disassemble = "build"}
@@ -215,14 +301,17 @@ KnoxGrid = {pending = {}}
 function KnoxGrid.weightOf(it) return it.w end
 function KnoxGrid.pendingOf(it) local p = PENDING[it] if p then return {}, p end return nil end
 function KnoxGrid.build() return {} end
+function KnoxGrid.useDelta(a) return a.delta end
 KnoxSearch = {queue = {}, done = 0, spent = 0, container = nil}
 function KnoxSearch.on() return false end
 function KnoxSearch.busy() return false end
 function KnoxSearch.needs() return false end
 function KnoxSearch.unseen() return false end
 function KnoxSearch.tick() end
-function KnoxSearch.drawCurrent() end
-ISTimedActionQueue = {getTimedActionQueue = function() return {queue = {}} end}
+function KnoxSearch.drawCurrent(_, x, y, w, h, frac)
+    DRAWN.scan = {x = x, y = y, w = w, h = h, frac = frac}
+end
+ISTimedActionQueue = {getTimedActionQueue = function() return {queue = VP.queue or {}} end}
 
 GRABBED = {}
 Knox = {viewpointGrab = function(player, items)

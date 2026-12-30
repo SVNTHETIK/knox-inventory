@@ -1,0 +1,21 @@
+[h1]Knox Inventory 1.0 BETA: a small fix[/h1]
+[b]Viewpoint[/b]
+Open the grid to start searching a container. Fold it away to pause. Empty containers show up as empty right away, and the number beside the name shows how many items you've found.
+
+[list]
+[*]Items and actions now use square slots. The selected name appears below the grid. Long names scroll with soft edges.
+[*]Items keep their place as you search. When you take something, the remaining icons slide into place. Progress, highlighting and movement match the Tab inventory.
+[*]The wheel stops at either end of a short menu. With six or more choices, keep scrolling to go around again. This also works in the classic list.
+[*]Wash only shows available choices. Washing a whole batch requires enough water for every item in it.
+[*]Rest comes first on chairs, benches and sofas. Sleep comes first on beds. Vehicle Mechanics stays on the wheel.
+[*]Fixed object names on doors and windows. The action progress bar now sits above the inspection grid.
+[/list]
+
+[b]Inventory[/b]
+Shift-click an item to move it to a matching stack or a container with the same item. The destination lights up green. Taking something still sends it to your character, and putting it away still sends it to your surroundings.
+
+Opening and closing the inventory now plays the sounds of the bag you're wearing. I also fixed tooltip spacing with Starlit and delayed highlighting and drag icons when using Viewpoint with PZ Opt.
+
+[b]The Java part has changed. If ZombieBuddy asks about KnoxInventoryJava.jar, choose Yes or Allow and confirm.[/b]
+
+Join us on [url=https://discord.gg/HKpREqdDqD]Discord[/url].

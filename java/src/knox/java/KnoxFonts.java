@@ -3,7 +3,9 @@ package knox.java;
 import java.util.concurrent.ConcurrentHashMap;
 
 import se.krka.kahlua.integration.annotations.LuaMethod;
+import zombie.core.SpriteRenderer;
 import zombie.core.fonts.AngelCodeFont;
+import zombie.core.textures.TextureDraw;
 import zombie.ui.TextManager;
 import zombie.ui.UIFont;
 
@@ -104,6 +106,60 @@ public class KnoxFonts {
         } else {
             f.drawString((float) x, (float) y, text, (float) r, (float) g, (float) b, (float) a);
         }
+    }
+
+    // Viewpoint inspection (author 2026-12-30). AngelCodeFont normally snaps
+    // each glyph to a whole pixel. Use the same atlas with floating positions.
+    // TextureDraw calls the consumer synchronously while submitting the quad.
+    private static float bandLeft, bandRight, feather;
+
+    private static void fadeGlyph(TextureDraw q) {
+        float x = q.x0, u = q.u0, du = (q.u1 - u) / (q.x1 - x);
+        if (x < bandLeft) {
+            q.x0 = q.x3 = bandLeft;
+            q.u0 = q.u3 = u + (bandLeft - x) * du;
+        }
+        if (q.x1 > bandRight) {
+            q.x1 = q.x2 = bandRight;
+            q.u1 = q.u2 = u + (bandRight - x) * du;
+        }
+        int rgb = q.col0 & 0x00ffffff, alpha = q.col0 >>> 24;
+        q.col0 = q.col3 = rgb | (Math.round(alpha * edgeAlpha(q.x0)) << 24);
+        q.col1 = q.col2 = rgb | (Math.round(alpha * edgeAlpha(q.x1)) << 24);
+    }
+
+    private static float edgeAlpha(float x) {
+        return Math.min(1f, Math.min(x - bandLeft, bandRight - x) / feather);
+    }
+
+    @LuaMethod(name = "knoxDrawMarquee", global = true)
+    public static boolean knoxDrawMarquee(Object face, double size, String text, double x, double y,
+                                          double width, double fade, double offset,
+                                          double r, double g, double b, double a) {
+        AngelCodeFont f = face instanceof UIFont game ? TextManager.instance.getFontFromEnum(game)
+                : face instanceof String style ? font(style, size) : null;
+        if (f == null || f.chars == null || f.isLoading() || f.isSdf() || text == null || fade <= 0) return false;
+        float scale = face instanceof UIFont ? 1f : scaleOf(size);
+        bandLeft = (float) x;
+        bandRight = (float) (x + width);
+        feather = (float) fade;
+        float pen = (float) (x + fade - offset);
+        AngelCodeFont.CharDef prev = null;
+        for (int i = 0; i < text.length(); i++) {
+            char ch = text.charAt(i);
+            AngelCodeFont.CharDef d = ch < f.chars.length ? f.chars[ch] : null;
+            if (d == null) continue;
+            if (prev != null) pen += prev.getKerning(ch) * scale;
+            float left = pen + d.xoffset * scale, right = left + d.width * scale;
+            if (right > bandLeft && left < bandRight && d.image != null && d.width > 0 && d.height > 0) {
+                SpriteRenderer.instance.render(d.image, left, (float) y + d.yoffset * scale,
+                        d.width * scale, d.height * scale, (float) r, (float) g, (float) b, (float) a,
+                        left < bandLeft + feather || right > bandRight - feather ? KnoxFonts::fadeGlyph : null);
+            }
+            pen += d.xadvance * scale;
+            prev = d;
+        }
+        return true;
     }
 
     /**

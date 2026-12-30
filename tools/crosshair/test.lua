@@ -61,6 +61,9 @@ run("cupboard", function()
     check("glance without a grid", not P.expanded and P.w == 335 and P.L.ph == 22 and P.L.viewH == 0, P.w)
     check("centred below the sight", math.abs(P.box.x + P.w * 0.5 - 960) <= 0.5 and P.box.y == 540 + 26, P.box.y)
     check("container icon", DRAWN.header == P.tex and DRAWN.headerSize == 20)
+    check("known cupboard shows four things, not three stacks", DRAWN.plateColor == KnoxTheme.color.accent
+        and DRAWN.plateNumber == "4" and not DRAWN.plateFrame)
+    check("centred glance header", math.abs(DRAWN.headerX + DRAWN.plateRight - 1920) <= 1)
     check("inspect and take all", P.hintCount == 2 and P.shownLabels[1] == "IGUI_Knox_VPInspect"
         and P.shownLabels[2] == "IGUI_Knox_VPTakeAll", P.hintCount)
     check("no item frames", DRAWN.glows == 0)
@@ -75,12 +78,19 @@ run("take all, inspect and collapse", function()
     frames(2)
     check("take all from the glance", #GRABBED == 4 and not P.expanded, #GRABBED)
     GRABBED, VP.pressed, VP.held = {}, 1, true
+    knife.level = 0.45
     frames(20)
     VP.held = false
     frames(2)
     check("first take opens without grabbing", P.expanded and #GRABBED == 0 and P.hold == nil)
-    check("one centred row", P.L.cols == 3 and P.L.first == 1 and P.L.last == 3 and P.L.viewH == 56 and P.L.H == 163)
+    check("centred expanded header without Esc", not DRAWN.esc
+        and math.abs(DRAWN.headerX + DRAWN.plateRight - 1920) <= 1)
+    check("one centred row", P.L.cols == 3 and P.L.first == 1 and P.L.last == 3 and P.L.viewH == 34 and P.L.H == 141)
     check("three icons and selected weight", #DRAWN.icons == 3 and DRAWN.weights == 1, DRAWN.weights)
+    local cell = P.L.cells[1]
+    check("32 px squares, 3 physical pixels on the frame", cell.w == 32 and cell.h == cell.w
+        and DRAWN.icons[1].size == 27 and DRAWN.thickness == 3)
+    check("category fills without item names on tiles", DRAWN.fills == 3 and not DRAWN.itemText and DRAWN.level == 0.45)
     check("take and all", P.hintCount == 2 and P.shownLabels[1] == "IGUI_Knox_VPTake"
         and P.shownLabels[2] == "IGUI_Knox_VPTakeAll", P.hintCount)
     local oldKeys = Keyboard
@@ -102,12 +112,127 @@ run("wheel", function()
     frames(15)
     check("first wheel reveals only", P.expanded and P.sel == first and #GRABBED == 0)
     local s0 = P.sel
+    local start = DRAWN.selectedX
     VP.wheel = 1
-    frames(2)
+    frames(1)
     check("wheel moves the choice", P.sel == math.min(s0 + 1, #P.pick), P.sel)
+    local finish = P.box.x + P.L.cells[P.sel].x
+    frames(4)
+    check("one solid frame slides between slots", DRAWN.selectedFrames == 1
+        and DRAWN.selectedX > start and DRAWN.selectedX < finish)
     VP.wheel = -10
-    frames(2)
-    check("wheel stops at the top", P.sel == 1)
+    frames(1)
+    check("a long reverse step stops at the first item", P.sel == 1)
+    check("reverse in flight without snapping", DRAWN.selectedFrames == 1
+        and DRAWN.selectedX > start and DRAWN.selectedX < finish)
+    frames(12)
+    check("selection lands on the first slot", DRAWN.selectedFrames == 1 and DRAWN.selectedX == start)
+    VP.wheel = -1
+    frames(3)
+    check("no wrap on a short row", P.sel == 1 and #DRAWN.edges == 0)
+end)
+
+local function checkEdgeWrap(start)
+    local last = P.box.x + P.L.cells[#P.pick].x
+    local side = P.L.cells[1].w
+    VP.wheel = -1
+    frames(5)
+    local leaving, entering = DRAWN.edges[1], DRAWN.edges[3]
+    check("reverse wrap is clipped to the two outer edges", P.sel == #P.pick and DRAWN.selectedFrames == 0
+        and #DRAWN.edges == 4 and leaving.x == start and entering.x + entering.w == last + side
+        and leaving.w + entering.w == side)
+    frames(7)
+    check("back from first to last", P.sel == #P.pick and DRAWN.selectedX == P.box.x + P.L.cells[P.sel].x)
+    VP.wheel = 1
+    frames(5)
+    leaving, entering = DRAWN.edges[1], DRAWN.edges[3]
+    check("forward wrap goes right and enters left", P.sel == 1 and DRAWN.selectedFrames == 0
+        and #DRAWN.edges == 4 and leaving.x + leaving.w == last + side and entering.x == start
+        and leaving.w + entering.w == side)
+    VP.wheel = -1
+    frames(1)
+    check("reverse mid-wrap keeps both parts visible", P.sel == #P.pick and #DRAWN.edges == 4
+        and DRAWN.edges[1].x == start and DRAWN.edges[1].w >= entering.w and DRAWN.edges[1].w < side)
+    VP.wheel = 1
+    frames(12)
+    check("forward from last to first", P.sel == 1 and DRAWN.selectedX == start and #GRABBED == 0)
+end
+
+run("surviving tiles slide with the list", function()
+    local look, z = KnoxCrosshairLook, P.Z.look
+    local a, b, c = {key = "a"}, {key = "b"}, {key = "c"}
+    local p = {L = {}, pick = {a, b, c}, sel = 1, expanded = true, hintCount = 0}
+    look.layout(p, z, 0, true)
+    local L, cells = p.L, p.L.cells
+    local centre, right = cells[2].x, cells[3].x
+    p.pick = {{key = "b"}, {key = "c"}}
+    look.layout(p, z, 10, true)
+    check("identities survive a rebuild", cells[1].x == centre and cells[2].x == right)
+    look.layout(p, z, 82, true)
+    local mid = cells[2].x
+    check("partial step with attached selection", mid < right and mid > right - (z.itemSide + z.two) / 2
+        and L.frameX == cells[1].x and look.tileAt(L, z, mid + 10, cells[2].y + 10) == 2)
+    p.pick = {c}
+    look.layout(p, z, 83, true)
+    check("rapid second take continues in place", cells[1].x == mid)
+    look.layout(p, z, 240, true)
+    check("last item centred", cells[1].x == centre and not cells[1].moveAt)
+    p.pick = {a, b, c}
+    look.layout(p, z, 250, false)
+    check("no motion when disabled", cells[3].x == right and not cells[3].moveAt)
+    p.pick = {a, b, c, {key = "d"}, {key = "e"}, {key = "f"}}
+    look.layout(p, z, 300, false)
+    local edge = cells[5].x
+    table.remove(p.pick, 1)
+    look.layout(p, z, 310, true)
+    look.layout(p, z, 380, true)
+    check("row break enters from the right", cells[5].x > edge and cells[5].y == cells[1].y
+        and cells[5].opacity > 0 and cells[5].opacity < 1)
+    p.expanded = false
+    look.layout(p, z, 390, true)
+    p.expanded = true
+    look.layout(p, z, 400, true)
+    check("no stale movement after folding", cells[5].x == edge and cells[5].opacity == 1)
+    for i = 6, 11 do p.pick[i] = {key = i} end
+    look.layout(p, z, 500, true)
+    local top, bottom = cells[1].y, cells[6].y
+    p.sel, L.wheelTo = 11, 11
+    look.layout(p, z, 510, true)
+    look.layout(p, z, 580, true)
+    check("scrolling keeps the shared row", L.first == 6 and cells[1].y > top and cells[1].y < bottom)
+    look.layout(p, z, 700, true)
+    check("scroll settles on the selected item", cells[1].y == top and cells[6].y == bottom
+        and L.frameY == bottom and cells[6].opacity == 1)
+end)
+
+run("inventory progress follows the queue, not the selection", function()
+    local first, middle, last = DRAWN.icons[1], DRAWN.icons[2], DRAWN.icons[3]
+    PENDING[apple2], PENDING[knife] = 0, 0.6
+    VP.queue = {{item = knife, action = {}, delta = 0.6}}
+    DRAWN.quads = 0
+    frames(1)
+    local icon = DRAWN.icons[3]
+    local move, cell = DRAWN.move, P.L.cells[3]
+    check("only the knife fills, over the whole square", DRAWN.quads == 0 and DRAWN.overlays == 1
+        and move and move.frac == 0.6 and move.w == cell.w and move.h == cell.h
+        and move.x == P.box.x + cell.x and move.y == P.box.y + P.L.lift + cell.y)
+    check("moving and queued items fade like the grid", icon.it == knife and icon.a == 0.4
+        and DRAWN.icons[1].a == 0.4 and DRAWN.icons[2].a == 1)
+    check("both moving stacks have steady bright frames and shaking icons", DRAWN.transferFrames == 2
+        and DRAWN.shakes == 2 and icon.x == last.x + 1 and icon.y == last.y - 1
+        and DRAWN.icons[1].x == first.x + 1 and DRAWN.icons[2].x == middle.x)
+    PENDING[apple2], PENDING[knife] = nil, nil
+    VP.queue = {{item = apple2, action = {}, delta = 0.3}}
+    frames(1)
+    check("using one apple frames its stack at full opacity", DRAWN.use and DRAWN.use.frac == 0.3
+        and DRAWN.use.x == P.box.x + P.L.cells[1].x and DRAWN.use.thickness == 3
+        and DRAWN.icons[1].a == 1 and not DRAWN.move)
+    check("only the stack in use shakes", DRAWN.shakes == 1 and DRAWN.icons[1].y == first.y - 1
+        and DRAWN.icons[3].x == last.x)
+    VP.queue = nil
+    frames(1)
+    check("cancel clears the fill and shake", DRAWN.overlays == 0 and DRAWN.quads == 0 and DRAWN.shakes == 0
+        and DRAWN.transferFrames == 0 and DRAWN.icons[1].y == first.y)
 end)
 
 run("take one", function()
@@ -159,7 +284,11 @@ run("bag hold", function()
     chooseRow(function(r) return r.bag ~= nil end)
     VP.pressed, VP.held = 1, true
     frames(14)   -- 224 ms > 180
-    check("hold progress at sight", DRAWN.quads > 0)
+    PENDING[pack], VP.queue = 0.35, {{item = pack, action = {}, delta = 0.35}}
+    frames(1)
+    check("hold uses the bag's cell only", DRAWN.quads == 0 and DRAWN.overlays == 1
+        and DRAWN.move and DRAWN.move.frac == 0.35 and DRAWN.move.x == P.box.x + P.L.cells[P.sel].x)
+    PENDING[pack], VP.queue = nil, nil
     check("bag taken", #GRABBED == 1 and GRABBED[1] == pack, #GRABBED)
     check("hint: take", P.shownLabels[1] == "IGUI_Knox_VPTake", P.shownLabels[1])
     VP.held = false
@@ -195,7 +324,7 @@ run("Crossed: mixed stack, single take and a wash in place", function()
     VP.obj, VP.containers = {}, jlist({container({dirty, clean, spare}, "crate")})
     frames(30)
     check("clean pair first", #P.pick == 2 and P.pick[1].n == 2 and not P.pick[1].crossed)
-    check("marked coat separate", P.pick[2].item == dirty and P.pick[2].cat == tint and marks > 0)
+    check("marked coat separate", P.pick[2].item == dirty and DRAWN.tileColors[2] == tint and marks > 0)
     GRABBED = {}
     P.sel, VP.pressed = 1, 1
     frames(2)
@@ -213,26 +342,61 @@ run("Crossed: mixed stack, single take and a wash in place", function()
 end)
 KnoxCrossed = previousCrossed
 
+run("the sixth choice enables wrapping", function()
+    local things = {}
+    for i = 1, 6 do things[i] = item("Tile " .. i) end
+    VP.obj, VP.containers, VP.actions, GRABBED = {}, jlist({container(things)}), {}, {}
+    frames(30)
+    reveal()
+    checkEdgeWrap(DRAWN.selectedX)
+    table.remove(things)
+    frames(20)
+    VP.wheel = -1
+    frames(3)
+    check("five choices stop at the start", #P.pick == 5 and P.sel == 1 and not P.L.wrapK)
+    VP.wheel = 11
+    frames(12)
+    check("five choices stop at the end", P.sel == 5 and not P.L.wrapK)
+end)
+
 run("long grid scrolls", function()
     local many = {}
     for i = 1, 30 do table.insert(many, item("Thing " .. string.format("%02d", i), 0.1)) end
     VP.obj, VP.containers = {}, jlist({container(many, "shelf")})
     frames(40)
     reveal()
-    check("two rows of five", P.L.cols == 5 and P.L.viewH == 112 and P.L.H == 219, P.L.H)
+    check("two rows of five", P.L.cols == 5 and P.L.viewH == 68 and P.L.H == 175, P.L.H)
     check("first ten in view", P.L.first == 1 and P.L.last == 10 and #DRAWN.icons == 10, #DRAWN.icons)
     local x, y = P.box.x, P.box.y
     local left, right, lower = DRAWN.icons[1], DRAWN.icons[5], DRAWN.icons[6]
     check("icon layout", left.y < lower.y and left.x < right.x and math.abs(left.x - lower.x) <= 2)
-    VP.wheel = 20
+    VP.wheel = 4
+    frames(12)
+    VP.wheel = 1
+    frames(5)
+    check("selection slides across rows", P.sel == 6 and DRAWN.selectedFrames == 1
+        and DRAWN.selectedY > y + P.L.cells[5].y and DRAWN.selectedY < y + P.L.cells[6].y)
+    VP.wheel = 15
     frames(40)
     check("selection stays visible", P.sel == 21 and P.L.first <= P.sel and P.L.last >= P.sel and P.L.first > 1, P.sel)
+    local dest = P.L.cells[P.sel - P.L.first + 1]
+    check("selection lands in the visible row", DRAWN.selectedFrames == 1
+        and DRAWN.selectedX == x + dest.x and DRAWN.selectedY == y + dest.y)
     check("scrolled one row at a time", (P.L.first - 1) % 5 == 0 and P.L.last - P.L.first == 9)
     check("no header movement on scroll", P.box.y == y and P.box.x == x)
-    VP.wheel = 30
+    VP.wheel = 39
     frames(30)
     check("last item reachable", P.sel == 30 and P.L.last == 30 and P.L.first == 21 and #DRAWN.icons == 10)
     check("last visible icon belongs to last item", DRAWN.icons[10].it == P.pick[30].item)
+    VP.wheel = 1
+    frames(5)
+    check("page wrap leaves the lower row and enters the upper row", #DRAWN.edges == 4
+        and DRAWN.edges[1].y == y + P.L.cells[10].y and DRAWN.edges[3].y == y + P.L.cells[1].y)
+    frames(7)
+    check("wrap brings the first page back", P.sel == 1 and P.L.first == 1 and DRAWN.icons[1].it == P.pick[1].item)
+    VP.wheel = -1
+    frames(12)
+    check("reverse wrap returns to the last page", P.sel == 30 and P.L.first == 21 and P.L.last == 30)
 end)
 
 run("sweep: no roll-up or stale input", function()
@@ -276,6 +440,8 @@ run("actions", function()
     frames(30)
     check("object shares the loot anchor", P.box.y == top and P.firstAt == first and not P.ghost)
     check("action-only heading and icon", P.w == 335 and P.L.ph == 22 and P.icon and DRAWN.header == P.icon)
+    check("centred action heading without loot status", not DRAWN.plateNumber and not DRAWN.esc
+        and math.abs(P.L.headLeft + P.L.headRight - P.w) <= 1)
     check("no item weight or count on window", DRAWN.weights == 0 and not DRAWN.empty)
     local order = {}
     for _, r in ipairs(P.rows) do table.insert(order, r.kind == "act" and r.name or r.kind) end
@@ -309,6 +475,97 @@ end)
 
 -- The first press while changing targets has to use the new list, even
 -- when the meaning of that same key changes (the author, 2026-12-29).
+run("door immediately replaces the window prompt", function()
+    VP.obj, VP.actions = {}, {{label = "Open Door", on = true}}
+    frames(1)
+    check("no stale window action", not P.pendingAt and P.shownLabels[1] == "Open Door")
+    VP.obj, VP.actions = {}, {{label = "Open Window", on = true}}
+    frames(1)
+    check("window on return", P.shownLabels[1] == "Open Window")
+end)
+
+run("mechanics requires deliberate selection", function()
+    VP.obj, VP.actions = {}, {{label = "ContextMenu_VehicleMechanics", on = true}, {label = "Open Trunk", on = true}}
+    frames(12)
+    check("trunk before mechanics", P.shownLabels[1] == "Open Trunk" and P.pick[P.sel].index == 1)
+    VP.obj, VP.actions = {}, {{label = "ContextMenu_VehicleMechanics", on = true}}
+    frames(12)
+    check("no automatic repair", P.sel == 0 and not VP.wants)
+    reveal()
+    check("still on the wheel", P.sel == 1 and P.pick[1].index == 0)
+    glance()
+end)
+
+run("a bench offers rest, sleep stays on the wheel", function()
+    VP.obj = {moveName = "Fancy Outdoors Bench"}
+    VP.actions = {{label = "ContextMenu_Sleep", on = true}, {label = "ContextMenu_Rest", on = true}}
+    frames(12)
+    check("rest on the key", P.shownLabels[1] == "ContextMenu_Rest" and P.pick[P.sel].index == 1)
+    local ran = #VP.ran
+    VP.pressed = 1
+    frames(2)
+    check("rest uses its original index", #VP.ran == ran + 1 and VP.ran[ran + 1] == 1)
+    reveal()
+    VP.wheel = 1
+    frames(3)
+    check("sleep remains selectable", P.pick[P.sel].index == 0)
+    VP.pressed = 1
+    frames(2)
+    check("sleep still works by choice", #VP.ran == ran + 2 and VP.ran[ran + 2] == 0)
+    glance()
+    check("fold back to rest", P.shownLabels[1] == "ContextMenu_Rest")
+    VP.obj = {moveName = "Park Bench"}
+    VP.actions[2].on = false
+    frames(12)
+    check("unavailable rest never defaults to sleep", P.sel == 0 and not VP.wants)
+    VP.actions[2].on = true
+    local props = {has = function(_, k) return k == "CustomName" end, get = function() return "Black Fancy Chair" end}
+    VP.obj = {getProperties = function() return props end}
+    frames(12)
+    check("black fancy chair defaults to rest", P.shownLabels[1] == "ContextMenu_Rest" and P.pick[P.sel].index == 1)
+    VP.pressed = 1
+    frames(2)
+    check("chair key performs rest", #VP.ran == ran + 3 and VP.ran[ran + 3] == 1)
+    VP.obj = {moveName = "Black_Fancy_Chair"}
+    VP.actions[2].on = false
+    frames(12)
+    check("chair never forces sleep when rest is disabled", P.sel == 0 and not VP.wants)
+    VP.obj = {moveName = "Double Bed"}
+    VP.actions[2].on = true
+    frames(12)
+    check("bed order unchanged", P.shownLabels[1] == "ContextMenu_Sleep" and P.pick[P.sel].index == 0)
+end)
+
+run("only beds default to sleep", function()
+    local rest, sleep = {label = "ContextMenu_Rest", on = true}, {label = "ContextMenu_Sleep", on = true}
+    VP.obj, VP.actions = {moveName = "Blue Comfy Couch"}, {sleep, rest}
+    frames(15)
+    check("couch defaults to rest", P.shownLabels[1] == rest.label and P.pick[P.sel].index == 1)
+    reveal()
+    local ran = #VP.ran
+    VP.wheel = -1
+    frames(3)
+    check("first action stops at rest", P.pick[P.sel].index == 1 and #VP.ran == ran)
+    VP.wheel = 1
+    frames(3)
+    check("sleep remains reachable", P.pick[P.sel].index == 0 and #VP.ran == ran)
+    VP.wheel = 1
+    frames(3)
+    check("last action stops at sleep", P.pick[P.sel].index == 0 and #VP.ran == ran)
+    glance()
+    VP.obj, VP.actions = {moveName = "Mod Sofa"}, {sleep}
+    frames(15)
+    check("without rest no automatic sleep", P.sel == 0 and not VP.wants)
+    reveal()
+    VP.wheel = -3
+    frames(3)
+    check("one action remains selectable", P.sel == 1 and P.pick[1].index == 0 and #VP.ran == ran)
+    glance()
+    VP.obj, VP.actions = {moveName = "Bunk_Beds"}, {rest, sleep}
+    frames(15)
+    check("bunk beds prefer sleep regardless of source order", P.shownLabels[1] == sleep.label and P.pick[P.sel].index == 1)
+end)
+
 run("window to mixed container to door", function()
     local first, top, ran = P.firstAt, P.box.y, #VP.ran
     local book = item("Book")
@@ -317,6 +574,12 @@ run("window to mixed container to door", function()
     frames(1)
     check("first press inspects mixed target", P.expanded and #VP.ran == ran and #GRABBED == 0)
     check("both kinds share a grid", rowsOf("item") == 1 and rowsOf("act") == 1 and #P.pick == 2)
+    VP.wheel = 1
+    frames(2)
+    check("item to action", P.pick[P.sel].kind == "act" and #VP.ran == ran)
+    VP.wheel = -1
+    frames(2)
+    check("action to item", P.pick[P.sel].item == book and #GRABBED == 0)
     VP.pressed = 1
     frames(2)
     check("second press takes only the book", #VP.ran == ran and #GRABBED == 1 and GRABBED[1] == book)
@@ -389,7 +652,20 @@ run("glance on a group", function()
     VP.pressed = 1
     frames(25)
     check("group opens its grid", P.expanded and #P.pick == 3 and P.pick[2].name == "Yourself")
+    check("action squares like items", P.L.viewH == 34 and P.L.cells[2].w == 32 and P.L.cells[2].h == 32
+        and DRAWN.thickness == 3 and not DRAWN.actionText)
+    check("same solid selection on actions", DRAWN.selectedFrames == 1
+        and DRAWN.selectedX == P.box.x + P.L.cells[P.sel].x)
     check("opening a group executes no child", #VP.ran == ran)
+    VP.actions[1].p = 0.45
+    frames(1)
+    check("wash uses the inventory action fill", DRAWN.use and DRAWN.use.frac == 0.45
+        and DRAWN.use.thickness == 3 and not DRAWN.move)
+    VP.bar.visible, VP.bar.y = true, 605
+    VP.beforeBar()
+    check("world action above the sight and panel", VP.bar.y + 30 < 540 and VP.bar.y + 30 < P.box.y)
+    VP.bar.visible = false
+    VP.beforeBar()
 end)
 
 -- The actions in the right-click menu's groups: a submenu opens one
@@ -407,12 +683,52 @@ local function rowNamed(n)
     for _, r in ipairs(P.rows) do if r.name == n then return r end end
 end
 
--- a sink with little water (the author, 2026-11-05: the wheel left the list for the rows below)
+run("wash only what the current water supply covers", function()
+    local world, menu, wash, vi = ISWorldObjectContextMenu, ISContextMenu, ISWashClothing, ViewpointInteract
+    local function clothing() end
+    local function stand() end
+    ISWorldObjectContextMenu, ISContextMenu = {onWashClothing = clothing}, {onGetUpAndThen = stand}
+    ISWashClothing = {GetRequiredWater = function(it) return it.cost end}
+    local water = 5
+    local sink = {getFluidAmount = function() return water end}
+    local gloves, coat = item("Gloves"), item("Coat")
+    gloves.cost, coat.cost = 5, 6
+    VP.obj, VP.loot, VP.locked, VP.containers = {}, false, false, jlist({})
+    VP.actions = {{label = "Drink", on = true}, {label = "Wash: All", on = true},
+        {label = "Wash: Yourself", on = true}, {label = "Wash: Coat", on = true},
+        {label = "Wash: Socks", on = false}, {label = "Wash: Gloves", on = true}}
+    ViewpointInteract = {actions = {{},
+        {fn = clothing, args = {{}, sink, {}, {gloves, coat}}}, {},
+        {fn = stand, args = {{}, clothing, {}, sink, {}, nil, coat, n = 7}}, {},
+        {fn = clothing, args = {{}, sink, {}, nil, gloves, n = 5}}}}
+    frames(25)
+    local group = rowNamed("Wash")
+    check("exact amount and original action index", group and #group.kids == 2
+        and group.kids[1].name == "Yourself" and group.kids[2].index == 5)
+    water, VP.version = 6, (VP.version or 0) + 1
+    frames(15)
+    group = rowNamed("Wash")
+    check("enough for either item but not both", group and #group.kids == 3 and group.kids[2].name == "Coat")
+    water, VP.version = 11, VP.version + 1
+    frames(15)
+    group = rowNamed("Wash")
+    check("batch fits exactly", group and #group.kids == 4 and group.kids[1].name == "All")
+    water, VP.version, VP.actions[3].on = 5, VP.version + 1, false
+    frames(15)
+    group = rowNamed("Wash")
+    check("one remaining option keeps its group", group and group.grp and #group.kids == 1 and group.kids[1].index == 5)
+    water, VP.version = 3, VP.version + 1
+    frames(15)
+    check("no empty wash group", #P.pick == 1 and P.pick[1].name == "Drink")
+    ISWorldObjectContextMenu, ISContextMenu, ISWashClothing, ViewpointInteract = world, menu, wash, vi
+end)
+
+-- Outside Wash, disabled options are still readable with the wheel.
 run("a list with grey rows", function()
     VP.obj, VP.loot, VP.locked, VP.containers = {}, false, false, jlist({})
-    VP.actions = {{label = "Drink", on = true}, {label = "Wash: Yourself", on = true}, {label = "Wash: All", on = false}}
-    for i = 1, 7 do table.insert(VP.actions, {label = "Wash: Coat " .. i, on = false}) end
-    table.insert(VP.actions, {label = "Fill: Bottle", on = true})
+    VP.actions = {{label = "Drink", on = true}, {label = "Fill: Jug", on = true}, {label = "Fill: All", on = false}}
+    for i = 1, 7 do table.insert(VP.actions, {label = "Fill: Bottle " .. i, on = false}) end
+    table.insert(VP.actions, {label = "Wash: Shirt", on = true})
     ViewpointInteract = {actions = {}}
     VP.version = (VP.version or 0) + 1
     P.groups = {}
@@ -420,12 +736,12 @@ run("a list with grey rows", function()
     local function find(name)
         for _, r in ipairs(P.rows) do if r.name == name then return r end end
     end
-    chooseRow(function(r) return r.name == "Wash" end)
+    chooseRow(function(r) return r.name == "Fill" end)
     frames(2)
     VP.pressed = 1
     frames(30)
     local before = #VP.ran
-    chooseRow(function(r) return r.name == "Yourself" end)
+    chooseRow(function(r) return r.name == "Jug" end)
     frames(2)
     VP.wheel = 1
     frames(3)
@@ -436,25 +752,25 @@ run("a list with grey rows", function()
     check("a grey row runs nothing", #VP.ran == before, #VP.ran)
     VP.wheel = 7
     frames(10)
-    local last = find("Coat 7")
+    local last = find("Bottle 7")
     check("the grid follows along them", P.pick[P.sel] == last and P.L.first <= P.sel and P.L.last >= P.sel,
         P.pick[P.sel] and P.pick[P.sel].name)
     VP.wheel = 1
     frames(3)
-    check("past its end: the rows below", P.pick[P.sel] and P.pick[P.sel].name == "Fill: Bottle", P.pick[P.sel] and P.pick[P.sel].name)
-    -- "Yourself" gone once clean: the choice stays on its own row
-    chooseRow(function(r) return r.name == "Coat 3" end)
+    check("past its end: the rows below", P.pick[P.sel] and P.pick[P.sel].name == "Wash: Shirt", P.pick[P.sel] and P.pick[P.sel].name)
+    -- Removing the jug does not lose the selection.
+    chooseRow(function(r) return r.name == "Bottle 3" end)
     frames(2)
     table.remove(VP.actions, 2)
     VP.version = VP.version + 1
     frames(10)
-    check("the choice stays by its name", P.pick[P.sel] and P.pick[P.sel].name == "Coat 3", P.pick[P.sel] and P.pick[P.sel].name)
+    check("the choice stays by its name", P.pick[P.sel] and P.pick[P.sel].name == "Bottle 3", P.pick[P.sel] and P.pick[P.sel].name)
     -- all of a list grey: it still opens, to be read
-    VP.actions = {{label = "Drink", on = true}, {label = "Wash: A", on = false}, {label = "Wash: B", on = false}}
+    VP.actions = {{label = "Drink", on = true}, {label = "Fill: A", on = false}, {label = "Fill: B", on = false}}
     VP.version = VP.version + 1
     P.groups = {}
     frames(30)
-    check("a grey list can be chosen", chooseRow(function(r) return r.name == "Wash" end) ~= nil)
+    check("a grey list can be chosen", chooseRow(function(r) return r.name == "Fill" end) ~= nil)
     frames(2)
     VP.pressed = 1
     frames(30)
@@ -525,7 +841,7 @@ run("groups", function()
     end
     check("unfolded", kids == 8, kids)
     check("children use the same grid", shown > 0 and shown <= 8, shown)
-    check("no second viewport", P.L.viewH == 2 * 56 and P.L.last - P.L.first == 9 and rowsOf("gstrip") == 0)
+    check("no second viewport", P.L.viewH == 2 * 34 and P.L.last - P.L.first == 9 and rowsOf("gstrip") == 0)
     check("hint: fold", P.shownLabels[1] == "IGUI_Knox_VPFold", P.shownLabels[1])
     check("own names", rowNamed("Yourself") ~= nil and rowNamed("Socks 6") ~= nil)
     check("own icon", rowNamed("Yourself").icon and rowNamed("Yourself").icon.path == "self")
@@ -671,6 +987,119 @@ run("disassemble", function()
     VP.title, ViewpointInteract = nil, nil
 end)
 
+run("a broken window with only the climb action", function()
+    VP.title, VP.loot, VP.containers = "Window", false, jlist({})
+    VP.actions = {{label = "Climb Through", on = true}}
+    ViewpointInteract = {actions = {{group = "Window", first = true}}}
+    local function aim(obj, title)
+        VP.obj = obj
+        VP.version = (VP.version or 0) + 1
+        frames(25)
+        check(title, P.title == title and P.pick[P.sel].index == 0, P.title)
+    end
+    aim({moveName = "Moveable object", classes = {IsoWindow = true}}, "ContextMenu_Window")
+    aim({moveName = "Moveable object", isWindow = function() return true end}, "ContextMenu_Window")
+    aim({moveName = "Scrapable object", classes = {IsoThumpable = true},
+        isDoor = function() return false end, isWindow = function() return true end}, "ContextMenu_Window")
+    aim({moveName = "Moveable object", classes = {IsoWindowFrame = true},
+        hasWindow = function() return false end}, "ContextMenu_Windows_Frame")
+    aim({moveName = "Shop Window", classes = {IsoWindow = true}}, "Named Shop Window")
+    VP.title, ViewpointInteract = nil, nil
+end)
+
+run("a door's header is not the generic salvage name", function()
+    VP.obj = {moveName = "Scrapable object", classes = {IsoDoor = true}}
+    VP.title, VP.loot, VP.containers = "Disassemble", false, jlist({})
+    VP.actions = {{label = "Open Door", on = true}, {label = "Door", on = true}}
+    ViewpointInteract = {actions = {{first = true}, {group = "Disassemble", fn = ISDisassembleMenu.disassemble}}}
+    VP.version = (VP.version or 0) + 1
+    frames(25)
+    check("door before salvage", P.title == "ContextMenu_Door_option" and P.pick[P.sel].index == 0)
+    VP.obj = {moveName = "Scrapable object", classes = {IsoThumpable = true}, isDoor = function() return true end}
+    VP.version = VP.version + 1
+    frames(12)
+    check("built doors too", P.title == "ContextMenu_Door_option")
+    VP.obj = {moveName = "Oak Door", classes = {IsoDoor = true}}
+    VP.version = VP.version + 1
+    frames(12)
+    check("named door kept", P.title == "Named Oak Door")
+    VP.title, ViewpointInteract = nil, nil
+end)
+
+run("a door keeps its title when the submenu disappears", function()
+    local props = {has = function() return true end,
+        get = function(_, k) return k == "GroupName" and "White Window" or "Door" end}
+    local openSprite = {getProperties = function() return props end}
+    VP.obj = {classes = {IsoDoor = true}, moveName = "Scrapable object", getOpenSprite = function() return openSprite end}
+    VP.title, VP.actions = "Door", {{label = "Open Door", on = true}}
+    ViewpointInteract = {actions = {{group = "Door", first = true}}}
+    frames(25)
+    check("closed title localized", P.title == "ContextMenu_Door_option", P.title)
+    VP.obj.moveName, VP.title = "White Window Door", "White Window Door"
+    VP.actions, ViewpointInteract = {{label = "Close Door", on = true}}, nil
+    VP.version = VP.version + 1
+    frames(12)
+    check("open title localized and action changed", P.title == "ContextMenu_Door_option"
+        and P.pick[P.sel].name == "Close Door", P.title)
+    VP.title = nil
+end)
+
+run("generic sprite names stay out of Viewpoint", function()
+    VP.loot, VP.locked, VP.containers = false, false, jlist({})
+    VP.actions = {{label = "Generic (move): Use", on = true}}
+    local function aim(obj, title, expected)
+        VP.obj, VP.title = obj, title
+        VP.version = VP.version + 1
+        frames(25)
+        check(expected, P.title == expected, P.title)
+    end
+    aim({moveName = "Scrapable object", classes = {IsoGenerator = true}}, "Generic (move)", "ContextMenu_Generator")
+    local use = rowNamed("Use")
+    check("only the displayed label changes", use and use.index == 0 and use.label == VP.actions[1].label, names())
+    aim({moveName = "Garden Moveable object", isHoppable = function() return true end},
+        "Generic (scrap)", "ContextMenu_MetalFence")
+    aim({isWall = function() return true end}, "Moveable Object", "IGUI_Knox_VPWall")
+    aim({moveName = "Scrapable object", getTileName = function() return "Oil Lantern" end},
+        "Generic (scrap)", "Oil Lantern")
+    aim({getContainer = function() return container({}, "fridge") end}, "Generic (move)", "IGUI_ContainerTitle_fridge")
+    aim({moveName = "Scrapable object"}, "Generic (move)", "IGUI_Controller_Interact")
+    aim({moveName = "Scrapable object"}, "Modded pump", "Modded pump")
+    aim({moveName = "Wooden Counter"}, "Scrapable object", "Named Wooden Counter")
+    VP.actions = {{label = "Generic (move)", on = true}, {label = "Generic (scrap)", on = true}}
+    local function scrap(obj)
+        return {group = "Disassemble", fn = ISDisassembleMenu.disassemble, args = {{}, {object = obj}}}
+    end
+    ViewpointInteract = {actions = {scrap({moveName = "Chair"}), scrap({classes = {IsoCurtain = true}})}}
+    aim({moveName = "Bookcase"}, "Disassemble", "Named Bookcase")
+    local group = rowNamed("Disassemble")
+    check("two salvage options", group and group.kids and #group.kids == 2, names())
+    if group and group.kids then
+        P.groups[group.key] = {k = 1, to = true, top = 0}
+        VP.version = VP.version + 1
+        frames(25)
+        local chair, curtain = rowNamed("Named Chair"), rowNamed("ContextMenu_Curtain")
+        check("separate targets with original indices", chair and chair.index == 0 and curtain and curtain.index == 1, names())
+        P.groups[group.key] = nil
+    end
+    VP.title, ViewpointInteract = nil, nil
+end)
+
+run("loot and actions: name each compartment, including a locked one", function()
+    local fridge, freezer = container({}, "fridge"), container({}, "freezer")
+    fridge.title, freezer.title = "Generic (move)", "Scrapable object"
+    VP.loot, VP.locked, VP.containers, VP.obj = true, false, jlist({fridge, freezer}), {}
+    VP.actions = {{label = "Use", on = true}}
+    VP.version = VP.version + 1
+    frames(25)
+    check("header and sections", P.title == "IGUI_ContainerTitle_fridge" and string.find(names(), "IGUI_ContainerTitle_fridge")
+        and string.find(names(), "IGUI_ContainerTitle_freezer"), names())
+    fridge.getCustomName = function() return "Pantry" end
+    VP.locked, VP.version = true, VP.version + 1
+    frames(25)
+    check("custom container name", P.title == "Pantry", P.title)
+    VP.loot, VP.locked, VP.containers = false, false, jlist({})
+end)
+
 -- a fence, "Disassemble" greyed out: nothing chosen - the take key the game's, F held climbs it
 -- (the author, 2026-10-29); can be done - the panel's
 run("take key", function()
@@ -701,6 +1130,7 @@ run("locked", function()
     frames(30)
     check("no things when locked", rowsOf("item") == 0)
     check("sub line locked", P.sub == "IGUI_Knox_VPLocked")
+    check("locked count stays hidden", not DRAWN.plateNumber and not DRAWN.plateColor)
     GRABBED = {}
     VP.pressed = 2
     frames(2)
@@ -735,7 +1165,7 @@ run("switch off", function()
     SWITCHES["vp.panel"] = true
 end)
 
-run("a long name fits above the selected weight", function()
+run("a long name scrolls above the selected weight", function()
     local long = item(string.rep("Dog treats, a book ", 6), 0.5)
     local shelf = container({long, item("Apple", 0.2)}, "crate")
     VP.shown, VP.kind, VP.obj, VP.containers = true, 3, {}, jlist({shelf})
@@ -743,7 +1173,10 @@ run("a long name fits above the selected weight", function()
     reveal()
     local r = chooseRow(function(q) return q.kind == "item" and q.items and q.items[1] == long end)
     frames(40)
-    check("name fitted", r ~= nil and DRAWN.fitted and DRAWN.weights == 1)
+    check("full title reaches the soft marquee", r ~= nil and DRAWN.slide == long.name and DRAWN.soft and DRAWN.weights == 1)
+    chooseRow(function(q) return q.name == "Apple" end)
+    frames(8)
+    check("short name stops and resets the slide", not DRAWN.slide and P.L.detailSlide and not P.L.detailSlide.text)
 end)
 
 -- The news' demo (KnoxCrosshairDemo, "@vp" / "@vp fridge"): the panel on a pretend world,
@@ -780,7 +1213,8 @@ run("news demo: fridge", function()
     -- Same height, different columns (the old list hit test only used y).
     local n0 = demoCount(d)
     local b, L = d.st.box, d.st.L
-    local x, y = b.x + b.W * 0.3, b.y + L.viewY + L.viewH * 0.25
+    local cell = L.cells[2]
+    local x, y = b.x + cell.x + cell.w / 2, b.y + L.lift + cell.y + cell.h / 2
     d.st.sel = 1
     d:onMouseDown(x, y)
     d:onMouseUp(x, y)
@@ -1085,25 +1519,104 @@ run("panel size", function()
 end)
 
 run("inspect during search before the first result", function()
+    local useKey = VP.useKey
+    VP.useKey = true
+    frames(1, 1001)
     local needs, unseen = KnoxSearch.needs, KnoxSearch.unseen
+    local search, ticks = P.LIVE.search, 0
+    glance()
+    P.LIVE.search = function() ticks = ticks + 1 return 0.4, apple1, cup, 3 end
     KnoxSearch.needs = function() return true end
     KnoxSearch.unseen = function() return true end
+    VP.obj, VP.containers, VP.loot, VP.actions = {}, jlist({container({})}), true, {}
+    frames(20)
+    VP.pressed, VP.wheel = 1, 1
+    frames(15)
+    check("unmarked empty box needs no inspection", not P.scan and not P.expanded and not VP.wants
+        and P.hintCount == 0 and P.countText == "IGUI_Knox_VPEmpty" and ticks == 0)
     VP.obj, VP.containers, VP.loot, VP.actions = {}, jlist({cup}), true, {}
     frames(16)
     glance()
     check("search accepts an early take key", P.scan and P.count == 0 and VP.wants and P.hintCount == 1)
+    check("no search on a glance", ticks == 0 and not DRAWN.scan)
+    check("unsearched plate is blank", DRAWN.plateColor == KnoxTheme.color.tileEdge and not DRAWN.plateNumber)
+    local hx, hy, alpha = DRAWN.headerX, DRAWN.headerY, DRAWN.headerAlpha
     GRABBED, VP.pressed = {}, 1
     frames(3)
+    check("only the grid lifts and fades in", hx and hy and hx == DRAWN.headerX and hy == DRAWN.headerY
+        and alpha == DRAWN.headerAlpha and P.L.open > 0 and P.L.open < 1)
     check("waiting for the first item", P.expanded and P.count == 0 and #GRABBED == 0)
+    check("search keeps the controls before the first tick", P.L.hasFoot and P.L.searchHints and P.hintCount == 3
+        and P.shownLabels[1] == "IGUI_Knox_VPTake" and P.shownLabels[2] == "IGUI_Knox_MenuUse"
+        and P.shownLabels[3] == "IGUI_Knox_VPTakeAll")
+    frames(15)
+    check("square search cell without a choice", ticks > 0 and DRAWN.scan and DRAWN.scan.w == DRAWN.scan.h
+        and DRAWN.scan.frac == 0.4 and #P.pick == 0)
+    check("search starts with an outlined zero", DRAWN.plateFrame and DRAWN.plateNumber == "0")
+    check("waiting hints neither bind nor leak an item", P.L.searchHints and not P.hintAt[1] and not VP.wants
+        and not VP.uses and not VP.places and not P.useWord and DRAWN.shakes == 0)
+    check("zero and frame fade together", DRAWN.numberAlpha > 0 and DRAWN.numberAlpha < alpha
+        and DRAWN.numberAlpha == DRAWN.plateAlpha)
+    local before = ticks
+    glance()
+    check("no search after fold", not DRAWN.scan and ticks == before)
+    reveal()
+    check("wheel resumes search", ticks > before)
+    P.LIVE.search = search
     KnoxSearch.needs, KnoxSearch.unseen = needs, unseen
     frames(20)
     check("first find appears in the grid without grabbing", P.L.grid and #P.pick > 0 and #GRABBED == 0)
+    check("first find enables actual hints", not P.L.searchHints and P.hintAt[1] and VP.wants)
+    VP.useKey = useKey
+end)
+
+run("search replaces the current tile in discovery order", function()
+    local needs, unseen, search = KnoxSearch.needs, KnoxSearch.unseen, P.LIVE.search
+    local z, a, a2, b = item("Zulu"), item("Apple"), item("Apple"), item("Book")
+    local box = container({a, a2, b, z})
+    local nextItem, hidden = z, {[a] = true, [a2] = true, [b] = true, [z] = true}
+    glance()
+    KnoxSearch.needs = function(c) return c == box and nextItem ~= nil end
+    KnoxSearch.unseen = function(it) return hidden[it] end
+    P.LIVE.search = function() if nextItem then return 0.4, nextItem, box end end
+    VP.obj, VP.containers, VP.loot, VP.actions = {}, jlist({box}), true, {{label = "Use", on = true}}
+    frames(15)
+    VP.pressed = 1
+    frames(3)
+    local x = P.L.cells[1].x
+    check("three stacks and an action reserved before the first tick", P.L.cols == 4 and P.L.scanAt == 1
+        and #P.pick == 1 and P.pick[1].kind == "act")
+    frames(15)
+    check("no jump when search begins", P.L.scanAt == 1 and P.L.cells[1].x == x)
+    hidden[z], nextItem = nil, a
+    frames(3)
+    check("the next find waits after Z", P.pick[1].item == z and P.L.scanAt == 2 and P.L.cells[1].x == x)
+    check("only the first find counts", DRAWN.plateFrame and DRAWN.plateNumber == "1")
+    glance()
+    check("partial count stays outlined when folded", DRAWN.plateFrame and DRAWN.plateNumber == "1")
+    reveal()
+    local chosenAt = P.L.chosenAt
+    hidden[a], hidden[a2], nextItem = nil, nil, b
+    frames(3)
+    check("a later find leaves the selected item alone", P.L.chosenAt == chosenAt)
+    check("A stays after Z and stacks", P.pick[1].item == z and P.pick[2].n == 2
+        and P.L.scanAt == 3 and P.L.cells[1].x == x)
+    hidden[b], nextItem = nil, nil
+    frames(3)
+    check("the frame fades into the finished count", DRAWN.plateAlpha > 0 and DRAWN.plateAlpha < DRAWN.numberAlpha)
+    frames(22)
+    check("no final resort", not P.L.scanAt and P.pick[1].item == z and P.pick[2].item == a
+        and P.pick[3].item == b and P.L.cells[1].x == x)
+    check("finished plate counts both apples and excludes actions", DRAWN.plateColor == KnoxTheme.color.accent
+        and not DRAWN.plateFrame and DRAWN.plateNumber == "4")
+    KnoxSearch.needs, KnoxSearch.unseen, P.LIVE.search = needs, unseen, search
+    glance()
 end)
 
 run("classic and inspect on the same target", function()
     local hat, book = item("Beret", 0.1), item("Book", 0.5)
     local satchel = bag("Satchel", {book})
-    VP.obj, VP.containers, VP.left = {}, jlist({container({hat, satchel}, "crate")}), true
+    VP.obj, VP.containers, VP.left, VP.actions = {}, jlist({container({hat, satchel}, "crate")}), true, {}
     frames(25)
     reveal()
     check("starts with the grid", P.expanded and P.L.grid)
@@ -1112,6 +1625,16 @@ run("classic and inspect on the same target", function()
     check("original side and immediate list", P.classic and not P.expanded and P.box.x + P.box.W < 960
         and not P.L.grid and DRAWN.glows == 3 and P.countText == "2") -- header and two items
     check("take without inspect", P.shownLabels[1] == "IGUI_Knox_VPTake")
+    VP.wheel = -1
+    frames(5)
+    check("classic stops on the hat", P.pick[P.sel].item == hat and not P.L.wrapK)
+    VP.wheel = 1
+    frames(2)
+    VP.wheel = 1
+    frames(2)
+    check("classic stops on the bag", P.pick[P.sel].bag == satchel and not P.L.wrapK)
+    VP.wheel = -1
+    frames(2)
     GRABBED, VP.pressed = {}, 1
     frames(3)
     check("first key takes the item", #GRABBED == 1 and GRABBED[1] == hat)
@@ -1156,7 +1679,7 @@ run("classic Crossed warning and wash", function()
         draw = function() marks = marks + 1 end,
     }
     SWITCHES["vp.classic"] = true
-    VP.obj, VP.containers = {}, jlist({container({dirty, clean}, "crate")})
+    VP.obj, VP.containers, VP.actions = {}, jlist({container({dirty, clean}, "crate")}), {}
     frames(25)
     check("classic separates and marks", #P.pick == 2 and P.pick[2].crossed and marks > 0)
     dirty.risk, KnoxCrossed.revision = false, 2

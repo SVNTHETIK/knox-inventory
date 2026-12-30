@@ -10,8 +10,8 @@
 --   * one short prompt below the sight and an inspection grid on request
 --     (author, 2026-12-29, vp_concepts 05). Up to five tiles across, two rows;
 --   * Knox's search inside the panel: "Searching..." while a thing is looked
---     for, the things found open into the list one by one (it starts by itself:
---     the author, 2026-10-25);
+--     for, the things found open into the list one by one after inspection
+--     starts (author, 2026-12-30). The classic list is open from the start;
 --   * a bag looked into right in the list: a short press of the take key opens
 --     or folds it, a held one takes the bag (the author, 2026-10-25);
 --   * world actions after the items, dangerous ones marked in red;
@@ -30,6 +30,7 @@ local P = KnoxCrosshair
 local T, M = KnoxTheme, KnoxCrosshairLook
 local Classic = {}   -- Steam side panel. Both styles use the same targets, transfers and input owner.
 local GRP_MAX = 6   -- a group's rows shown at most; more scroll between two strips (as Knox's menu)
+local WRAP_MIN = 6  -- Author 2026-12-30. Stop at the ends of short menus.
 
 local TIMES = string.char(215)   -- (the game reads Lua as single bytes)
 
@@ -47,7 +48,7 @@ local function sizes(fitScale)
     -- the live panel only, the news' demo of it keeps its frame)
     local k = fitScale or (P.src and P.src.fitScale) or ((P.src and P.src.live and T.look) and T.look("vp.scale") / 100 or 1)
     local c = T.cell * k
-    if Z.cell == c and Z.java == T.javaFonts and Z.font == T.fontText and Z.unified then return end
+    if Z.cell == c and Z.java == T.javaFonts and Z.font == T.fontText and Z.unified and Z.look and Z.look.itemSide then return end
     Z.cell, Z.java, Z.font, Z.unified = c, T.javaFonts, T.fontText, true
     local s = c / 48
     Z.look = Z.look or {}
@@ -70,9 +71,12 @@ local function strings()
         searching = getText("IGUI_Knox_VPSearching"), unsearched = getText("IGUI_Knox_VPUnsearched"),
         scan = getText("IGUI_Knox_VPScan"), inspect = getText("IGUI_Knox_VPInspect"),
         use = getText("IGUI_Knox_VPUse"), fold = getText("IGUI_Knox_VPFold"),
+        useItem = getText("IGUI_Knox_MenuUse"),
         unfold = getText("IGUI_Knox_VPUnfold"),
         empty = getText("IGUI_Knox_VPEmpty"), locked = getText("IGUI_Knox_VPLocked"),
         keyHere = getText("IGUI_Knox_VPKeyHere"),
+        mechanics = getText("ContextMenu_VehicleMechanics"), disassemble = getText("ContextMenu_Disassemble"),
+        rest = getText("ContextMenu_Rest"), sleep = getText("ContextMenu_Sleep"), wash = getText("ContextMenu_Wash"),
         inside = getText("IGUI_Knox_VPInside"), actions = getText("IGUI_Knox_MenuActions"),
         kg = getText("IGUI_Knox_Kg"), plural = getText("IGUI_Knox_VPPlural"),
         thing1 = getText("IGUI_Knox_VPThing1"), thing2 = getText("IGUI_Knox_VPThing2"), thing5 = getText("IGUI_Knox_VPThing5"),
@@ -82,6 +86,10 @@ local function strings()
         lockedTail = " [" .. getText("EC_Locked") .. "]",
     }
     STR.lockedCaps = T.upper(STR.locked)
+    if Translator and Translator.getMoveableDisplayName then
+        STR.moveable = Translator.getMoveableDisplayName("Moveable object")
+        STR.scrapable = Translator.getMoveableDisplayName("Scrapable object")
+    end
     -- Viewpoint's use key (0.1.7-rc3): what it does, by the game's text key it gives - Knox's
     -- own short words, the plate keeps its width (the author 2026-11-08, variant C)
     local hands = getText("IGUI_Knox_VPUseHands")
@@ -138,7 +146,8 @@ local function keys(now)
     if knoxVpPanelPlaceKey and knoxVpPanelPlaceKey() == true then
         KEYS.place = keyName("keys.lootPlace", "Z")
     end
-    if knoxVpPanelUseKey and knoxVpPanelUseKey() == true then
+    KEYS.hasUse = knoxVpPanelUseKey and knoxVpPanelUseKey() == true
+    if KEYS.hasUse then
         KEYS.use = keyName("keys.lootUse", "G")
     end
 end
@@ -163,7 +172,6 @@ function LIVE.containers() return knoxVpPanelContainers() end
 function LIVE.loot() return knoxVpPanelLoot() end
 function LIVE.locked() return knoxVpPanelLocked() end
 function LIVE.square() return knoxVpPanelSquare() end
-function LIVE.title(c) return knoxVpPanelTitle(c) end
 function LIVE.actions() return knoxVpPanelActions() end
 function LIVE.actionLabel(i) return knoxVpPanelActionLabel(i) end
 function LIVE.actionOn(i) return knoxVpPanelActionOn(i) end
@@ -265,16 +273,143 @@ function LIVE.scrapNeeds(i)
     end
     return #out > 0 and out or nil
 end
--- (the thing looked at by its name, as the game names a piece of furniture: the header, when
--- Viewpoint named the panel after a sub menu - "Disassemble")
-function LIVE.objectName()
+-- Author 2026-12-30. Moveables invents these names for *any* unnamed
+-- sprite. They can arrive raw, translated or after a group name.
+local function realName(name)
+    if type(name) ~= "string" or name == "" then return nil end
+    local s = strings()
+    if string.find(name, "Moveable[ _][Oo]bject") or string.find(name, "Scrapable[ _][Oo]bject")
+        or (s.moveable and s.moveable ~= "" and string.find(name, s.moveable, 1, true))
+        or (s.scrapable and s.scrapable ~= "" and string.find(name, s.scrapable, 1, true)) then return nil end
+    return name
+end
+
+local function containerName(c)
+    if not c then return nil end
+    local name = c.getCustomName and realName(c:getCustomName())
+    if name then return name end
+    local kind = c:getType()
+    name = kind and realName(getTextOrNull("IGUI_ContainerTitle_" .. kind))
+    if name then return name end
+    local display = c.getDisplayType and c:getDisplayType()
+    if display and display ~= kind then return realName(getTextOrNull("IGUI_ContainerTitle_" .. display)) end
+end
+
+local function moveProps(obj)
+    if not obj or not ISMoveableSpriteProps then return nil end
+    local ok, props = pcall(ISMoveableSpriteProps.fromObject, obj)
+    return ok and props or nil
+end
+
+-- Author 2026-12-30. Only beds default to sleep. BedType also describes
+-- seats, so match the untranslated furniture name (including bunk beds).
+function LIVE.isBed()
     local obj = knoxVpPanelObject()
-    if not obj or not ISMoveableSpriteProps or not Translator then return nil end
-    local ok, name = pcall(function()
-        local props = ISMoveableSpriteProps.fromObject(obj)
-        return props and props.name and Translator.getMoveableDisplayName(props.name)
-    end)
-    return ok and type(name) == "string" and name ~= "" and name or nil
+    local sprite = obj and obj.getProperties and obj:getProperties()
+    local name = sprite and sprite:has("CustomName") and sprite:get("CustomName")
+    if not name then
+        local props = moveProps(obj)
+        name = props and props.name
+    end
+    if type(name) ~= "string" then return false end
+    local kind = string.match(name, "([^ _]+)$")
+    return kind == "Bed" or kind == "Beds"
+end
+
+-- Author 2026-12-30. Viewpoint can switch from a submenu title to the
+-- current sprite's English name on opening. Use one sprite in both states
+-- and the game's localized "Door" when that model has no translation.
+local function doorName(obj)
+    if not obj or not (instanceof(obj, "IsoDoor") or (instanceof(obj, "IsoThumpable") and obj:isDoor())) then return nil end
+    local sprite = obj.getOpenSprite and obj:getOpenSprite()
+    local props = sprite and sprite:getProperties()
+    local raw
+    if props and props:has("CustomName") then
+        raw = props:get("CustomName")
+        if props:has("GroupName") then raw = props:get("GroupName") .. " " .. raw end
+    elseif not sprite then
+        local move = moveProps(obj)
+        raw = move and move.name
+    end
+    local name = raw and Translator and realName(Translator.getMoveableDisplayName(raw))
+    if name and name ~= raw then return name end
+    return getText("ContextMenu_Door_option")
+end
+
+function LIVE.doorTitle()
+    return doorName(knoxVpPanelObject())
+end
+
+local function objectName(obj)
+    local door = doorName(obj)
+    if door then return door end
+    local props = moveProps(obj)
+    local raw = props and props.name
+    local name = raw and raw ~= "" and Translator and realName(Translator.getMoveableDisplayName(raw))
+    if name then return name end
+    -- Check openings before the wall or fence flags on the same sprite.
+    if instanceof(obj, "IsoWindowFrame") then
+        return getText(obj:hasWindow() and "ContextMenu_Window" or "ContextMenu_Windows_Frame")
+    end
+    if instanceof(obj, "IsoWindow") or (obj.isWindow and obj:isWindow()) then return getText("ContextMenu_Window") end
+    name = obj.getTileName and realName(obj:getTileName())
+    if name then return name end
+    if instanceof(obj, "IsoWorldInventoryObject") then
+        local item = obj:getItem()
+        name = item and realName(item:getName())
+        if name then return name end
+    end
+    if instanceof(obj, "IsoWaveSignal") then
+        local data = obj:getDeviceData()
+        name = data and realName(data:getDeviceName())
+        if name and name ~= "WaveSignalDevice" then return name end
+    end
+    name = obj.getContainer and containerName(obj:getContainer())
+    if name then return name end
+    if instanceof(obj, "IsoCurtain") then return getText("ContextMenu_Curtain") end
+    if instanceof(obj, "IsoGenerator") then return getText("ContextMenu_Generator") end
+    if instanceof(obj, "IsoBarbecue") then return getText("ContextMenu_BBQ") end
+    if instanceof(obj, "IsoFireplace") then return getText("ContextMenu_Fireplace") end
+    if instanceof(obj, "IsoCompost") then return getText("ContextMenu_Composter") end
+    if instanceof(obj, "IsoHutch") then return getText("ContextMenu_Hutch") end
+    if instanceof(obj, "IsoTrap") then return getText("ContextMenu_Trap") end
+    if instanceof(obj, "IsoMannequin") then return Translator.getMoveableDisplayName("Mannequin") end
+    if instanceof(obj, "IsoTelevision") then return getText("IGUI_Knox_VPTV") end
+    if instanceof(obj, "IsoRadio") then return getText("IGUI_ItemType_Radio") end
+    if instanceof(obj, "IsoLightSwitch") then return Translator.getMoveableDisplayName("Light Switch") end
+    if instanceof(obj, "IsoBrokenGlass") then return Translator.getMoveableDisplayName("Broken Glass") end
+    if instanceof(obj, "IsoDeadBody") then return getText("IGUI_ItemCat_Corpse") end
+    if instanceof(obj, "IsoTree") then return getText("IGUI_Knox_VPTree") end
+    if instanceof(obj, "IsoBarricade") then return getText("IGUI_Knox_VPBarricade") end
+    local sprite = props and props.spriteProps
+    if sprite and sprite:has("fuelAmount") then return getText("IGUI_GasPump") end
+    if sprite and IsoFlagType and sprite:has(IsoFlagType.bed) then return getText("ContextMenu_Bed") end
+    local fluid = obj.getFluidContainer and obj:getFluidContainer()
+    name = fluid and realName(fluid:getTranslatedContainerName())
+    if name then return name end
+    if props and props.isWaterCollector then return getText("ContextMenu_WaterSource") end
+    if props and props.isTable then return getText("IGUI_Knox_VPTable") end
+    if obj.isStairsObject and obj:isStairsObject() then return getText("ContextMenu_Stairs") end
+    if (obj.isHoppable and obj:isHoppable()) or (obj.isTallHoppable and obj:isTallHoppable()) then
+        return getText("ContextMenu_MetalFence")
+    end
+    if obj.isWall and obj:isWall() then return getText("IGUI_Knox_VPWall") end
+    if obj.isFloor and obj:isFloor() then return getText("ContextMenu_Floor") end
+end
+
+function LIVE.objectName(obj)
+    obj = obj or knoxVpPanelObject()
+    if not obj then return nil end
+    local ok, name = pcall(objectName, obj)
+    return ok and realName(name) or nil
+end
+
+-- Used by the header (also when locked) and every compartment in the list.
+function LIVE.title(c)
+    local title = realName(knoxVpPanelTitle(c))
+    if title then return title end
+    if not c then return getText("IGUI_ContainerTitle_floor") end
+    return containerName(c) or LIVE.objectName(c.getParent and c:getParent()) or getText("IGUI_ItemType_Container")
 end
 -- (the thing of the player's an action is done to - "Wash: T-Shirt" - for its picture on the
 -- row, as the right-click menu shows it; nil when none)
@@ -296,6 +431,16 @@ local runOf = {}
 local function queueNow()
     local q = ISTimedActionQueue.getTimedActionQueue(getSpecificPlayer(0))
     return q and q.queue or nil
+end
+-- Use/equip can go through the game's own queue without a Knox transfer.
+-- Read the active item once, independently of the wheel (author 2026-12-30).
+function LIVE.currentItem()
+    local q = queueNow()
+    local cur = q and q[1]
+    if not cur then return false end   -- skip walking stacks on idle frames
+    if runOf[cur] or not cur.action then return nil end
+    local it = cur.item or cur.food or cur.clothing or cur.weapon
+    if it then return it, KnoxGrid.useDelta(cur) end
 end
 function LIVE.actionProgress(i)
     local q = queueNow()
@@ -338,7 +483,13 @@ function LIVE.weight(it) return KnoxGrid.weightOf(it) end
 function LIVE.category(it) return T.categoryOf(it) end
 -- (frozen, cooking, hot: the tile's colour as the inventory's - the author 2026-11-14)
 function LIVE.color(it, c) return T.itemColor(it, c) end
-function LIVE.icon(ui, it, x, y, a, s) ISInventoryItem.renderItemIcon(ui, it, x, y, a, s, s) end
+function LIVE.icon(ui, it, x, y, a, s)
+    if not P.classic then return T.itemIcon(ui, it, x, y, s, a) end
+    ISInventoryItem.renderItemIcon(ui, it, x, y, a, s, s)
+end
+function LIVE.appearance(r)
+    KnoxGridView.itemAppearance(r, r.item, r.items)
+end
 
 function LIVE.containerIcon(c)
     if not c then return (ContainerButtonIcons and ContainerButtonIcons.floor) or getTexture("media/ui/Container_Floor.png") end
@@ -365,7 +516,10 @@ end
 -- Knox's search (KnoxSearch): not seen yet, being searched, waiting its turn
 function LIVE.unseen(it) return KnoxSearch ~= nil and T.on("inventory") and KnoxSearch.unseen(it) == true end
 function LIVE.busy(c) return KnoxSearch ~= nil and T.on("inventory") and KnoxSearch.busy(c) end
-function LIVE.needs(c) return KnoxSearch ~= nil and T.on("inventory") and KnoxSearch.needs(c) end
+function LIVE.needs(c)
+    return KnoxSearch ~= nil and T.on("inventory") and KnoxSearch.needs(c)
+        and (P.classic or c:getItems():size() > 0)
+end
 --- How far the thing being looked for in c is found (0..1).
 function LIVE.searchFrac(c)
     local q = KnoxSearch.queue[1]
@@ -384,11 +538,11 @@ function LIVE.search(player)
     if not KnoxSearch or not T.on("inventory") or not KnoxSearch.on() then return end
     local want = nil
     for bag, st in pairs(P.bags) do
-        if st.to and bag:getInventory() and KnoxSearch.needs(bag:getInventory()) then want = bag:getInventory() break end
+        if st.to and bag:getInventory() and LIVE.needs(bag:getInventory()) then want = bag:getInventory() break end
     end
     if not want then
         for _, c in ipairs(P.containers) do
-            if KnoxSearch.needs(c) then want = c break end
+            if LIVE.needs(c) then want = c break end
         end
     end
     if not want then return end
@@ -396,7 +550,14 @@ function LIVE.search(player)
         -- (its grid, for the order things are found in: built once, when it starts)
         searchLayout, searchFor = KnoxGrid.build(want, player), want
     end
+    if not P.classic and not P.scanItem and KnoxSearch.container == want then
+        -- Resuming a paused search must not charge time spent folded.
+        KnoxSearch.lastMs = getTimestampMs()
+    end
     KnoxSearch.tick(want, searchLayout)
+    if not P.classic and KnoxSearch.busy(want) and KnoxSearch.queue[1] then
+        return LIVE.searchFrac(want), KnoxSearch.queue[1].items[1], want
+    end
 end
 
 -- Knox's transfers: a thing on its way (0..1), taken, stopped
@@ -468,7 +629,8 @@ local function unseen(item)
 end
 
 --- The things of a list, a row per kind (by name, as Viewpoint's), a bag a row
---- of its own; sorted by name. `parent`: the bag they lie in (depth 1) or nil.
+--- of its own. A search keeps the order of reveals for this visit.
+--- `parent`: the bag they lie in (depth 1) or nil.
 local function itemRows(out, items, container, depth, parent, player)
     local byName, list = {}, {}
     -- Author, 2026-12-29: take/use work on the first available item of a
@@ -477,35 +639,57 @@ local function itemRows(out, items, container, depth, parent, player)
     local marked
     for i = 0, items:size() - 1 do
         local it = items:get(i)
-        if it and not it:isHidden() and not unseen(it) then
+        local shown = it and not it:isHidden()
+        local unknown = shown and unseen(it)
+        if shown and (not unknown or (P.expanded and not P.classic and P.scanSlots + #list < 5)) then
             local bag = depth == 0 and P.src.isBag(it)
             local name = it:getName(player) or "?"
             local risk
             if cross then risk = cross.tileRisk(it) end
             if risk and not bag and not marked then marked = {} end
             local group = risk and marked or byName
-            local r = (not bag) and group[name] or nil
-            if not r then
-                r = {kind = "item", name = name, items = {}, n = 0, w = 0, item = it, depth = depth,
-                     container = container, parent = parent, region = "list", lower = string.lower(name)}
-                -- (the key a row is known by while things come and go)
-                r.key = bag and it or ((parent and tostring(parent:getID()) or "") .. "|" .. tostring(container) .. "|" .. name)
-                if bag then
-                    r.bag = it
-                else
-                    if risk then r.key = "crossed|" .. r.key end
-                    group[name] = r
+            if unknown then
+                -- Reserve the final width before the first tick. Count each
+                -- stack once, without creating a row the player could pick.
+                if bag or group[name] == nil then
+                    P.scanSlots = P.scanSlots + 1
+                    if not bag then group[name] = false end
                 end
-                if risk then r.crossed = true end
-                table.insert(list, r)
+            else
+                local r = (not bag) and group[name]
+                if not r then
+                    if not bag and r == false then P.scanSlots = P.scanSlots - 1 end
+                    r = {kind = "item", name = name, items = {}, n = 0, w = 0, item = it, depth = depth,
+                         container = container, parent = parent, region = "list", lower = string.lower(name)}
+                    -- (the key a row is known by while things come and go)
+                    r.key = bag and it or ((parent and tostring(parent:getID()) or "") .. "|" .. tostring(container) .. "|" .. name)
+                    if bag then
+                        r.bag = it
+                    else
+                        if risk then r.key = "crossed|" .. r.key end
+                        group[name] = r
+                    end
+                    if risk then r.crossed = true end
+                    table.insert(list, r)
+                end
+                if risk ~= nil then r.crossWatch = true end
+                table.insert(r.items, it)
+                r.n = r.n + 1
+                r.w = r.w + P.src.weight(it)
             end
-            if risk ~= nil then r.crossWatch = true end
-            table.insert(r.items, it)
-            r.n = r.n + 1
-            r.w = r.w + P.src.weight(it)
         end
     end
+    local order = container and P.findOrder and P.findOrder[container]
     table.sort(list, function(a, b)
+        if order then
+            local ai, bi = order[a.key], order[b.key]
+            if ai ~= bi then return bi == nil or (ai ~= nil and ai < bi) end
+            -- Two reveals can share a tick. The active cell goes first.
+            if a.item ~= b.item and order.current then
+                if a.item == order.current then return true end
+                if b.item == order.current then return false end
+            end
+        end
         if a.lower == b.lower then return not a.crossed and b.crossed == true end
         return a.lower < b.lower
     end)
@@ -521,10 +705,10 @@ local function itemRows(out, items, container, depth, parent, player)
                 local mark = #out
                 itemRows(out, inv:getItems(), inv, 1, r.bag, player)
                 -- (a bag closing: its things fold with it and can't be chosen)
+                P.searchRows(out, inv, 1, r.bag, #out == mark)
                 for j = mark + 1, #out do
                     if not st.to then out[j].closing = true end
                 end
-                P.searchRows(out, inv, 1, r.bag, #out == mark)
             end
         end
     end
@@ -534,12 +718,23 @@ end
 --- its turn (not searched yet) - or "empty" when there is nothing at all.
 function P.searchRows(out, container, depth, parent, none)
     local key = "search|" .. tostring(container)
-    if container and P.src.busy(container) then
+    -- An empty compartment is known at a glance, even if it has no
+    -- search mark yet or its last item just left (author 2026-12-30).
+    local canSearch = container and (P.classic or container:getItems():size() > 0)
+    if canSearch and P.src.busy(container) then
         table.insert(out, {kind = "searching", key = key, depth = depth, parent = parent, container = container, region = "list"})
-    elseif container and P.src.needs(container) then
-        table.insert(out, {kind = "unsearched", key = key .. "|w", depth = depth, parent = parent, region = "list"})
-    elseif none then
-        table.insert(out, {kind = "empty", key = "empty|" .. tostring(container), depth = depth, parent = parent, region = "list"})
+    elseif canSearch and P.src.needs(container) then
+        table.insert(out, {kind = "unsearched", key = key .. "|w", depth = depth, parent = parent, container = container, region = "list"})
+    else
+        if none then
+            table.insert(out, {kind = "empty", key = "empty|" .. tostring(container), depth = depth, parent = parent, region = "list"})
+        end
+        return
+    end
+    if not P.classic then
+        P.findOrder = P.findOrder or {}
+        P.findOrder[container] = P.findOrder[container] or {n = 0}
+        P.findOrder[container].current = P.scanContainer == container and P.scanItem or nil
     end
 end
 
@@ -636,6 +831,56 @@ local function addGroup(rows, gr)
     if many then table.insert(rows, {kind = "gstrip", up = false, parent = gr.key, key = gr.key .. "|down", region = "acts"}) end
 end
 
+-- Keep the original label, key and index for selection and execution.
+-- A dismantling submenu can refer to several objects on the same square.
+local function actionName(r)
+    if realName(r.name) then return r.name end
+    local head, rest = string.match(r.name, "^(.-): (.+)$")
+    if realName(rest) then return rest end
+    local act = r.scrap and vpAction(r.index)
+    local target = act and act.args and act.args[2]
+    local obj = type(target) == "table" and target.object or nil
+    local name = P.src.objectName and P.src.objectName(obj)
+    if realName(head) then return name and (head .. ": " .. name) or head end
+    if r.scrap then
+        if r.parent and name then return name end
+        return strings().disassemble
+    end
+    return name or (r.grp and strings().actions or strings().use)
+end
+
+-- Author 2026-12-30. Filter before grouping, keeping Viewpoint's original
+-- indices. A batch needs enough water for every item, even if the menu
+-- allows starting it. Other handlers keep the game's availability check.
+local function washBlocked(i, fn, named, on)
+    if named and not on then return true end
+    local world = ISWorldObjectContextMenu
+    if not fn or not world or P.src ~= LIVE then return false end
+    local wrapped = ISContextMenu and fn == ISContextMenu.onGetUpAndThen
+    if not wrapped and fn ~= world.onWashClothing and fn ~= world.onWashYourself then return false end
+    local act = vpAction(i)
+    local args = act and act.args
+    local offset = wrapped and 2 or 0
+    if wrapped then fn = type(args) == "table" and args[2] end
+    if not fn then return false end
+    if fn == world.onWashYourself then return not on end
+    if fn ~= world.onWashClothing then return false end
+    if not on then return true end
+    if type(args) ~= "table" or not (ISWashClothing and ISWashClothing.GetRequiredWater) then return false end
+    local sink, list, item = args[offset + 2], args[offset + 4], args[offset + 5]
+    if not sink or not sink.getFluidAmount then return false end
+    local water = sink:getFluidAmount()
+    if type(list) == "table" then
+        for _, it in ipairs(list) do
+            water = water - ISWashClothing.GetRequiredWater(it)
+            if water < 0 then return true end
+        end
+    elseif item then
+        return water < ISWashClothing.GetRequiredWater(item)
+    end
+    return false
+end
+
 --- The actions' rows, as the right-click menu groups a thing's options (the author,
 --- 2026-10-29: the mockup .claude/mockups/vp_groups_v1.html, without counts): titles
 --- with two groups or more, "Other" then one row that unfolds, under a line; a sub
@@ -645,6 +890,7 @@ local function actionRows(rows, na, titled)
     local s = strings()
     local firstAct = #rows + 1
     local tops, heads, bad, firsts = {}, {}, {}, {}
+    local mechanics, bed, filteredWash
     local title = P.src.actionsTitle()
     P.titleIsGroup = false
     -- (the sub menu is an action - "Disassemble" - not the thing itself: its name back on its
@@ -680,8 +926,27 @@ local function actionRows(rows, na, titled)
         r.scrap = fn ~= nil and ISDisassembleMenu ~= nil and fn == ISDisassembleMenu.disassemble
         if r.scrap and P.src.scrapNeeds then r.req = reqParts(P.src.scrapNeeds(i), r.on) end
         local head, rest = string.match(label, "^(.-): (.+)$")
-        if r.danger then
+        -- Outside beds leave Sleep to the wheel, even without a Rest row.
+        -- A seated player's handler can be wrapped by onGetUpAndThen.
+        local world = ISWorldObjectContextMenu
+        local isRest = (fn and world and fn == world.onRest) or (rest or label) == s.rest
+        local isSleep = (fn and world and fn == world.onSleep) or (rest or label) == s.sleep
+        if bed == nil and (isRest or isSleep) then bed = P.src.isBed and P.src.isBed() or false end
+        if washBlocked(i, fn, grp == s.wash or head == s.wash, r.on) then
+            filteredWash = true
+        elseif not mechanics and (label == s.mechanics or (fn and ISVehicleMenu and fn == ISVehicleMenu.onMechanic)) then
+            -- Author 2026-12-30. Prefer the door, seat or trunk to mechanics.
+            r.deliberate, mechanics = true, r
+        elseif r.danger then
             table.insert(bad, r)
+        elseif isRest or isSleep then
+            r.name = rest or label
+            if isSleep and not bed then r.deliberate = true end
+            if (bed and isSleep) or (not bed and isRest) then
+                table.insert(firsts, 1, r)
+            else
+                table.insert(firsts, r)
+            end
         elseif device or (P.src.actionFirst and P.src.actionFirst(i)) then
             table.insert(firsts, r)
         elseif head then
@@ -697,11 +962,13 @@ local function actionRows(rows, na, titled)
             table.insert(tops, r)
         end
     end
-    -- (a sub menu of one option stays a row of its own, by its whole name)
+    if #tops == 0 and #firsts == 0 and #bad == 0 and not mechanics then return end
+    -- Keep a filtered Wash submenu even with one child. Its open key
+    -- must not silently turn into a wash when the water level drops.
     local byGroup, present = {}, 0
     for j, e in ipairs(tops) do
         if e.kids then
-            if #e.kids == 1 then
+            if #e.kids == 1 and not (filteredWash and e.head == s.wash) then
                 e = e.kids[1]
                 -- ("Disassemble: TV" - the thing looked at itself: "Disassemble", as the menu has it)
                 e.name = e.scrap and e.label ~= e.name and string.sub(e.label, 1, #e.label - #e.name - 2) or e.label
@@ -765,9 +1032,14 @@ local function actionRows(rows, na, titled)
             end
         end
     end
+    if mechanics then table.insert(rows, mechanics) end
     if #bad > 0 then
         if #rows >= firstAct then table.insert(rows, {kind = "sep", key = "sep", region = "acts"}) end
         for _, r in ipairs(bad) do table.insert(rows, r) end
+    end
+    for j = firstAct, #rows do
+        local r = rows[j]
+        if r.kind == "act" then r.name = actionName(r) end
     end
 end
 
@@ -783,6 +1055,7 @@ end
 function P.build(player)
     local loot = P.src.loot()
     P.loot = loot
+    P.scanSlots = 0
     sizes()
     P.crossRevision = P.src.live and KnoxCrossed and KnoxCrossed.revision
     local old = P.rows
@@ -863,14 +1136,29 @@ function P.build(player)
     local was = oldChoice and oldChoice.label
     P.pick = {}
     local at = 0
+    -- Author 2026-12-30. The current cell follows the finds of its
+    -- compartment from the first frame, even before the search starts.
+    P.scanAt = nil
+    local waiting
     for _, r in ipairs(rows) do
         local active = selectable(r)
+        if active and r.kind == "item" and r.container and P.findOrder then
+            local order = P.findOrder[r.container]
+            if order and not order[r.key] then
+                order.n = order.n + 1
+                order[r.key] = order.n
+            end
+        elseif not r.leaveMs and not r.closing and (r.kind == "searching" or r.kind == "unsearched") then
+            waiting = waiting or #P.pick + 1
+            if r.container == P.scanContainer then P.scanAt = #P.pick + 1 end
+        end
         r.inspect = not P.classic and r.kind == "act" and not r.closing and not (r.on or r.grp or r.locked)
         if active or r.inspect then
             table.insert(P.pick, r)
             if r.key == key then at = #P.pick end
         end
     end
+    P.scanAt = P.scanAt or waiting
     -- (a row gone from above - "Yourself" once clean: the rest are numbered anew, the choice
     -- stays on its own by the name; the author, 2026-11-05)
     if at == 0 and was then
@@ -899,6 +1187,7 @@ function P.build(player)
         end
     end
     P.sel = at
+    if #P.pick < WRAP_MIN then P.L.wrapAt, P.L.wheelWrap, P.L.wrapK = nil, nil, nil end
 end
 
 -- (where a text's letters start and end, by their pixels - the dot set between them as the mockup's)
@@ -995,8 +1284,13 @@ function P.head()
         P.title = P.src.title(c1) or (c1 and P.src.title(nil)) or ""
         P.tex = P.src.containerIcon(c1)
     else
-        P.title = P.src.actionsTitle() or getText("IGUI_Controller_Interact")
-        if P.titleIsGroup and P.src.objectName then P.title = P.src.objectName() or P.title end
+        local title = P.src.doorTitle and P.src.doorTitle()
+        if not title then
+            title = realName(P.src.actionsTitle())
+            if title == s.disassemble then title = nil end
+            if (P.titleIsGroup or not title) and P.src.objectName then title = P.src.objectName() or title end
+        end
+        P.title = title or getText("IGUI_Controller_Interact")
         local first = nil
         for _, r in ipairs(P.rows) do if r.kind == "act" then first = r break end end
         P.icon = (first and first.icon) or texOf("here")
@@ -1117,6 +1411,7 @@ end
 
 local function expand(now)
     P.expanded, P.openGridAt = true, now
+    if P.scan then P.dirty = true end
     if P.sel == 0 and #P.pick > 0 then P.sel = 1 end
 end
 
@@ -1126,8 +1421,7 @@ local function input(player, now, wheel, pressed)
     if pressed == 1 or pressed == 2 or pressed == 4 then P.lastPress, P.pressAt = pressed, now end
     if not P.classic and not P.expanded and not P.hold then
         local first = chosen()
-        -- A search can already be in progress before its first item exists.
-        -- Remember the intent to inspect, even on a stove with actions.
+        -- Inspect before the first find, even on a stove with actions.
         if wheel ~= 0 and (#P.pick > 0 or P.scan) then
             expand(now)
             return
@@ -1142,7 +1436,22 @@ local function input(player, now, wheel, pressed)
         end
     end
     if wheel ~= 0 and not P.hold and #P.pick > 0 then
-        P.sel = math.max(1, math.min(#P.pick, P.sel + wheel))
+        -- Author 2026-12-30. Only wrap at six selectable entries or more.
+        -- Zero means no default choice. A search placeholder never counts.
+        local before, n = P.sel, #P.pick
+        local start = before == 0 and wheel < 0 and n + 1 or before
+        if n < WRAP_MIN then
+            P.sel = math.max(1, math.min(n, start + wheel))
+        else
+            P.sel = 1 + (start - 1 + n + (wheel % n)) % n
+        end
+        if P.sel ~= before then
+            P.L.wheelTo = P.sel
+            -- Only a real crossing needs the two-edge animation. Ordinary
+            -- reverse steps and whole laps keep their usual motion.
+            if before > 0 and wheel > 0 and P.sel < before then P.L.wheelWrap = 1
+            elseif before > 0 and wheel < 0 and P.sel > before then P.L.wheelWrap = -1 end
+        end
     end
     -- the take key held on a bag: past HOLD_MS the bag is taken; let go sooner,
     -- the bag opens (or folds)
@@ -1303,9 +1612,16 @@ local function hints()
     local shown = P.expanded and r or nil
     P.placeKey(shown)
     P.useKey(shown)
+    -- Author 2026-12-30. Keep the controls visible while waiting for
+    -- a find. Never bind a key or read a verb from an undiscovered item.
+    P.L.searchHints = P.expanded and not P.locked and P.loot and P.scan and not r
     if not P.locked and not P.expanded and P.loot and (P.count > 0 or P.scan) then
         n = addHint(n, KEYS.take, s.inspect)
         if P.count > 0 then n = addHint(n, KEYS.all, s.all) end
+    elseif P.L.searchHints then
+        n = addHint(n, KEYS.take, s.take)
+        if KEYS.hasUse then n = addHint(n, KEYS.use, s.useItem) end
+        n = addHint(n, KEYS.all, s.all)
     elseif not P.locked and r and r.kind == "item" and P.expanded then
         if r.bag and r.depth == 0 then
             local st = P.bags[r.bag]
@@ -1331,7 +1647,7 @@ local function draw(ui, ox, oy, now)
     if a <= 0.005 then return end
     if P.changedAt and (now - P.changedAt >= SWITCH_MS or not T.animOn("anim.vp")) then P.changedAt = nil end
     local ink = P.changedAt and 0.74 + 0.26 * M.smooth((now - P.changedAt) / SWITCH_MS) or 1
-    M.draw(ui, P, z, ox, oy, now, a * ink, T.animOn("anim.vp"))
+    M.draw(ui, P, z, ox, oy, now, a * ink, T.animOn("anim.vp"), stencil[depth])
 end
 
 --- (for a news demo: its clips are a level inside its view's)
@@ -1354,7 +1670,8 @@ P.box = nil
 P.STATE = {"rows", "pick", "sel", "bags", "groups", "seen", "L", "w", "hold",
     "hintCount", "shownKeys", "shownLabels", "hintAt",
     "useWord", "useRow", "useMs", "uses", "placeRow", "places", "car", "carKey", "keyHere",
-    "expanded", "openGridAt", "lastPress", "pressAt", "scan", "openMs", "firstAt", "changedAt", "pendingAt", "sigMs", "dirty",
+    "expanded", "openGridAt", "lastPress", "pressAt", "scan", "scanFrac", "openMs", "firstAt", "changedAt", "pendingAt", "sigMs", "dirty",
+    "scanItem", "scanContainer", "scanAt", "scanSlots", "findOrder",
     "visible", "ghost", "box", "tobj", "tsq", "tkind", "target", "builtFor", "locked", "loot", "titleIsGroup",
     "containers", "cover", "tex", "icon", "badge", "title", "caps", "sub", "count", "countText", "needW", "alpha",
     "classic", "grow", "shownW", "retract", "hintsMs", "prevCount", "prevKeys", "prevLabels", "shownSlots", "prevSlots",
@@ -1387,6 +1704,8 @@ local function reset(now)
     P.shownKeys, P.shownLabels, P.hintAt = {}, {}, {}
     P.useWord, P.useRow, P.useMs = nil, nil, 0
     P.expanded, P.openGridAt, P.lastPress, P.pressAt, P.scan = false, nil, nil, nil, nil
+    P.scanFrac = nil
+    P.scanItem, P.scanContainer, P.scanAt, P.scanSlots, P.findOrder = nil, nil, nil, 0, nil
     P.firstAt, P.changedAt, P.pendingAt = now, nil, nil
     P.ghost, P.box = nil, nil
     P.openMs = now
@@ -1438,17 +1757,25 @@ end
 
 local function sumUp()
     local n, w, scanning = 0, 0, false
+    local pending, busy = false, false
     for _, r in ipairs(P.rows) do
-        if not r.leaveMs and r.depth == 0 then
-            if r.kind == "item" then n, w = n + r.n, w + r.w
-            elseif r.kind == "searching" or r.kind == "unsearched" then scanning = true end
+        if not r.leaveMs and not r.closing then
+            if r.depth == 0 and r.kind == "item" then n, w = n + r.n, w + r.w
+            elseif r.kind == "searching" or r.kind == "unsearched" then
+                scanning = true
+                -- A bag opened inside a searched cupboard has its own search.
+                if r.depth == 0 then
+                    pending = true
+                    if r.kind == "searching" then busy = true end
+                end
+            end
         end
     end
     P.count, P.scan = n, scanning
     if P.classic then P.sumW, P.countText = w, tostring(n) return end
+    P.L.pendingSearch, P.L.busySearch = pending, busy
     P.countText = P.locked and strings().locked or (n > 0 and (n .. " " .. thingsWord(n)))
         or (scanning and strings().scan or strings().empty)
-    if n > 0 and scanning then P.countText = P.countText .. " " .. strings().dot1 .. " " .. strings().scan end
 end
 
 P.failed = false
@@ -1638,6 +1965,7 @@ function Classic.measureNeed()
         elseif r.kind == "label" then
             need = math.max(need, Z.L + T.measure(Z.fTile, T.upper(r.text)) + Z.P40 + Z.L)
         elseif r.kind == "searching" or r.kind == "unsearched" or r.kind == "empty" then
+            if r.kind ~= "empty" then hasItem = true end
             need = math.max(need, Z.TX + T.measure(Z.fText, s[r.kind]) + Z.L)
         end
     end
@@ -1662,6 +1990,7 @@ function Classic.measureNeed()
         local col1 = math.max(P.hintW(KEYS.take, s.take), P.hintW(KEYS.place, s.place))
         if useKey then
             -- (as wide as its longest word: the plate doesn't widen as the choice moves)
+            col1 = math.max(col1, P.hintW(KEYS.use, s.useItem))
             for _, w in pairs(s.useOf) do col1 = math.max(col1, P.hintW(KEYS.use, w)) end
         end
         if hasBag then col1 = math.max(col1, P.hintW(KEYS.take, s.peek), P.hintW(KEYS.take, s.fold)) end
@@ -1912,6 +2241,10 @@ local function drawRow(ui, r, x0, y, W, sel, taking, a, inset)
     local C = T.color
     local s = strings()
     local RH = r.kind == "item" and r.full or Z.ROW
+    local dx, dy = 0, 0
+    if taking and not r.leaveMs and not (P.retract and P.retract.key == r.key) and T.animOn("anim.vp") then
+        dx, dy = T.itemShake(getTimestampMs(), r.index or 0, r.y)
+    end
     if r.kind == "label" then
         local cap = T.upper(r.text)
         local w = label(ui, cap, x0 + Z.L, y + Z.P10, W, Z.LABEL - Z.P10 * 2 + 2, C.dim, Z.fTile, 0.8 * a)
@@ -1933,7 +2266,7 @@ local function drawRow(ui, r, x0, y, W, sel, taking, a, inset)
         local ccx, ccy = x0 + Z.L + Z.CELL / 2, y + RH / 2
         local fx, fy = math.floor(ccx - cs / 2 + 0.5), math.floor(ccy - cs / 2 + 0.5)
         T.glowRect(ui, fx, fy, cs, cs, r.cat, a, 1)   -- (the category's glow, as a tile's - the author 2026-11-14)
-        P.src.icon(ui, r.item, math.floor(ccx - is / 2 + 0.5), math.floor(ccy - is / 2 + 0.5), a, is)
+        P.src.icon(ui, r.item, math.floor(ccx - is / 2 + 0.5) + dx, math.floor(ccy - is / 2 + 0.5) + dy, a, is)
         -- (the frame over the picture; sand while it is being taken)
         T.border(ui, fx, fy, cs, cs, taking and C.accent or tileEdge(r.cat), a)
         if r.crossed and KnoxCrossed then
@@ -1976,12 +2309,13 @@ local function drawRow(ui, r, x0, y, W, sel, taking, a, inset)
         -- row's middle - "why is Disassemble not centred", the author 2026-10-29)
         local ny, nh = y, Z.ROW
         if r.req then ny, nh = y + Z.R9, Z.CAP1 end
-        local iy = y + math.floor(((r.req and Z.REQ or Z.ROW) - Z.AIC) / 2)
+        local ix = x0 + Z.L + math.floor((Z.CELL - Z.AIC) / 2) + dx
+        local iy = y + math.floor(((r.req and Z.REQ or Z.ROW) - Z.AIC) / 2) + dy
         if ic then
-            ui:drawTextureScaledAspect(ic, x0 + Z.L + math.floor((Z.CELL - Z.AIC) / 2), iy, Z.AIC, Z.AIC, ia, tint.r, tint.g, tint.b)
+            ui:drawTextureScaledAspect(ic, ix, iy, Z.AIC, Z.AIC, ia, tint.r, tint.g, tint.b)
         elseif r.item then
             -- (a group's row done to a thing of the player's: its picture, as the menu has it)
-            P.src.icon(ui, r.item, x0 + Z.L + math.floor((Z.CELL - Z.AIC) / 2), iy, ia, Z.AIC)
+            P.src.icon(ui, r.item, ix, iy, ia, Z.AIC)
         end
         -- (a locked one can be chosen and tried: as any other - the lock and "LOCKED" say it; the critic, 2026-10-29)
         local col = ((not r.on and not r.locked) and C.dim) or (r.danger and RED) or (sel and C.bright) or C.text
@@ -2046,7 +2380,7 @@ local function drawRow(ui, r, x0, y, W, sel, taking, a, inset)
 end
 
 --- How far the row is being taken (its things on their way), or an action done; nil: neither.
-local function takingOf(r)
+local function takingOf(r, current, delta)
     if r.kind == "act" then
         if not r.index then return nil end   -- (a group's row: done by its rows)
         local p = P.src.actionProgress(r.index)
@@ -2057,6 +2391,7 @@ local function takingOf(r)
     local best = nil
     for _, it in ipairs(r.items) do
         local p = pendingP(it)
+        if not p and it == current then p = delta end
         if p and (not best or p > best) then best = p end
     end
     if not best and P.retract and P.retract.key == r.key then
@@ -2074,7 +2409,13 @@ local function classicHints()
     local s = strings()
     local r = chosen()
     local n = 0
-    if not P.locked and r and r.kind == "item" then
+    local wasWaiting = P.L.searchHints
+    local waiting = P.canOpen() and P.scan and not r
+    P.L.searchHints = waiting
+    if waiting then
+        n = addHint(n, KEYS.take, s.take)
+        n = addHint(n, KEYS.all, s.all)
+    elseif not P.locked and r and r.kind == "item" then
         if r.bag and r.depth == 0 then
             local st = P.bags[r.bag]
             n = addHint(n, KEYS.take, (P.hold and P.hold.started) and s.take or (st and st.to) and s.fold or s.peek)
@@ -2091,8 +2432,8 @@ local function classicHints()
     if P.footTwo and P.places then n = addHint(n, KEYS.place, s.place) end
     P.useKey(r)
     local useAt = 0
-    if P.footRows == 3 and P.useWord then
-        n = addHint(n, KEYS.use, s.useOf[P.useWord] or s.useOf.ContextMenu_Equip_Primary)
+    if P.footRows == 3 and (P.useWord or waiting) then
+        n = addHint(n, KEYS.use, waiting and s.useItem or s.useOf[P.useWord] or s.useOf.ContextMenu_Equip_Primary)
         useAt = n
     end
     if P.canOpen() then n = addHint(n, KEYS.open, s.open) end
@@ -2114,7 +2455,9 @@ local function classicHints()
         if hintKeys[i] ~= P.shownKeys[i] or hintLabels[i] ~= P.shownLabels[i] or hintSlots[i] ~= P.shownSlots[i] then same = false end
     end
     if not same then
-        if P.hintCount > 0 or P.hintsMs then
+        if waiting or wasWaiting then
+            P.hintsMs, P.prevCount = nil, 0
+        elseif P.hintCount > 0 or P.hintsMs then
             for i = 1, P.hintCount do P.prevKeys[i], P.prevLabels[i], P.prevSlots[i] = P.shownKeys[i], P.shownLabels[i], P.shownSlots[i] end
             P.prevCount = P.hintCount
             P.hintsMs = getTimestampMs()
@@ -2135,8 +2478,9 @@ local function drawHints(ui, x, y, ks, ls, n, a)
             x = (slot % 2 == 0) and (x0 + P.col2) or x0
             hy = y + math.floor((slot - 1) / 2) * (Z.KH + Z.HINT_ROW)
         end
-        local x2 = T.keyHint(ui, x, hy, ks[i], ls[i], Z.KH, a, Z.fTile, Z.fText)
-        if at then at[i * 2 - 1], at[i * 2] = x, x2 end
+        local waiting = at and P.L.searchHints and ks[i] ~= KEYS.open
+        local x2 = T.keyHint(ui, x, hy, ks[i], ls[i], Z.KH, waiting and a * 0.55 or a, Z.fTile, Z.fText)
+        if at then at[i * 2 - 1], at[i * 2] = not waiting and x or nil, x2 end
         x = x2 + Z.HINT_GAP
     end
 end
@@ -2278,6 +2622,16 @@ local function groupStrip(ui, ox, oy, W, r, a)
     end
 end
 
+-- The classic highlight wraps vertically, within the two end rows.
+function Classic.highlight(ui, ox, oy, w, y, h, inList, a)
+    if h <= 0 then return end
+    local L = P.L
+    if inList then pushClip(ui, ox, oy + L.viewY, w, L.viewH) end
+    T.rect(ui, ox + 1, oy + y, w - 2, h, HOVER, a)
+    T.rect(ui, ox + 1, oy + y, 2, h, T.color.accent, a)
+    if inList then popClip(ui) end
+end
+
 local function classicDraw(ui, ox, oy, now)
     local C = T.color
     local L = P.L
@@ -2296,11 +2650,15 @@ local function classicDraw(ui, ox, oy, now)
     local r0 = chosen()
     if r0 and P.hiA > 0.02 then
         local by, bh = math.floor(P.hiY + 0.5), math.floor(P.hiH + 0.5)
-        local inList = r0.region == "list"
-        if inList then pushClip(ui, ox, oy + L.viewY, W, L.viewH) end
-        T.rect(ui, ox + 1, oy + by, W - 2, bh, HOVER, P.hiA * a)
-        T.rect(ui, ox + 1, oy + by, 2, bh, C.accent, P.hiA * a)
-        if inList then popClip(ui) end
+        if L.wrapK then
+            local out = math.floor(L.exitH * L.wrapK + 0.5)
+            local visible = math.floor(bh * L.wrapK + 0.5)
+            local y = L.exitY + (L.wrapDir > 0 and out or 0)
+            Classic.highlight(ui, ox, oy, W, y, L.exitH - out, L.exitList, P.hiA * a)
+            if L.wrapDir < 0 then by = by + bh - visible end
+            bh = visible
+        end
+        Classic.highlight(ui, ox, oy, W, by, bh, r0.region == "list", P.hiA * a)
     end
     -- the list, in its window, scrolled to keep the chosen row in sight
     pushClip(ui, ox, oy + L.viewY, W, L.viewH)
@@ -2332,10 +2690,12 @@ local function classicDraw(ui, ox, oy, now)
             end
         end
     end
+    local current, delta
+    if P.loot and P.src.currentItem then current, delta = P.src.currentItem() end
     for _, r in ipairs(P.rows) do
         if r.region == "list" and r.h > 0 and ly + r.y + r.h > oy + L.viewY and ly + r.y < oy + L.viewY + L.viewH then
             local inset = r.depth and r.depth > 0 and Z.IND or 0
-            local tk = takingOf(r)
+            local tk = takingOf(r, current, delta)
             local cut = r.enter or r.leave or (r.depth and r.depth > 0 and bagK(r) < 1)
             if cut then
                 -- (opening or folding: cut to its height, fading)
@@ -2426,10 +2786,20 @@ function Classic.step(now, dt)
     classicHints()
     layout(now, dt)
     -- the scroll aims at the chosen row as it will settle; the highlight follows the row
-    local k = T.animOn("anim.vp") and (1 - math.exp(-dt / 38)) or 1
+    local animated = T.animOn("anim.vp")
+    local k = animated and (1 - math.exp(-dt / 38)) or 1
     local r0 = chosen()
     local L = P.L
+    local dir = animated and r0 and P.hiA >= 0.05 and L.wheelTo == P.sel and L.wheelWrap or nil
+    L.wheelTo, L.wheelWrap = nil, nil
+    if not animated or not r0 then L.wrapAt = nil end
+    L.wrapK = (dir or L.wrapAt) and M.wrapProgress(L, now, dir) or nil
     if r0 then
+        if dir then
+            L.exitY, L.exitH, L.exitList = math.floor(P.hiY + 0.5), math.floor(P.hiH + 0.5), L.hiList
+            k = 1
+        end
+        L.hiList = r0.region == "list"
         local target = scrollFor(r0, P.scroll)
         P.scroll = P.scroll + (target - P.scroll) * k
         local ty = r0.region == "list" and (L.viewY + r0.y - P.scroll) or r0.y
@@ -2519,8 +2889,9 @@ function P.frame(ui)
             local nearby = (P.visible and P.box) or (P.ghost and now - P.ghost.ms < 175)
             local scan = not P.classic and T.animOn("anim.vp") and nearby
             P.hold = nil   -- never carry a held key into another target
-            if scan and P.visible then
-                -- Skip the surfaces crossed in a quick sweep. Read the input
+            if scan and P.visible and (P.loot or P.src.loot()) then
+                -- Never keep a window's prompt once Viewpoint reports a door
+                -- (author 2026-12-30). Keep the debounce for loot. Read the input
                 -- just once: an explicit command commits the new target now.
                 if not P.pendingAt or obj ~= P.nextObj or sq ~= P.nextSq or kind ~= P.nextKind then
                     P.pendingAt, P.nextObj, P.nextSq, P.nextKind = now, obj, sq, kind
@@ -2579,7 +2950,7 @@ function P.frame(ui)
         return
     end
     local ox = math.max(0, math.floor((sw - P.w) / 2))
-    local oy = math.max(0, math.min(cy + (P.expanded and Z.PH or Z.look.gap), sh - P.L.H - Z.look.left))
+    local oy = math.max(0, math.min(cy + Z.look.gap, sh - P.L.H - Z.look.left))
     P.paint(ui, ox, oy, cx, cy, now)
 end
 
@@ -2588,9 +2959,15 @@ end
 function P.step(player, now, dt, wheel, pressed)
     local fresh = P.target ~= P.builtFor
     if not fresh then input(player, now, wheel, pressed) end
-    -- Searching is still tied to time on this target, not to the visual cross-fade.
-    local opened = T.anim((now - P.openMs) / SEARCH_MS, "anim.vp") >= 1
-    if opened and not fresh and P.loot and not P.locked then P.src.search(player) end
+    -- A glance never starts or advances a search (author 2026-12-30).
+    local previous = P.scanItem
+    if (P.classic or P.expanded) and not fresh and P.loot and not P.locked
+            and T.anim((now - (P.openGridAt or P.openMs)) / SEARCH_MS, "anim.vp") >= 1 then
+        P.scanFrac, P.scanItem, P.scanContainer = P.src.search(player)
+    else
+        P.scanFrac, P.scanItem, P.scanContainer = nil, nil, nil
+    end
+    if previous ~= P.scanItem then P.dirty = true end
     if P.dirty or now - P.sigMs > 100 then
         P.sigMs = now
         local sig = signature()
@@ -2633,12 +3010,6 @@ function P.paint(ui, ox, oy, cx, cy, now)
     P.alpha = T.animOn("anim.vp") and M.smooth((now - (P.firstAt or P.openMs)) / IN_MS) or 1
     b.alpha = P.alpha
     draw(ui, ox, oy, now)
-    local h = P.hold
-    if h and h.row and h.row.bag then
-        local progress = h.started and pendingP(h.row.bag)
-        local t = h.started and (0.25 + 0.75 * (progress or 1)) or math.min(0.25, (now - h.ms) / (4 * HOLD_MS))
-        M.holdRing(ui, Z.look, cx, cy, t, P.alpha)
-    end
 end
 
 -- The element it is drawn on: 0 x 0 at the screen's corner - never takes a click
@@ -2693,6 +3064,30 @@ function KnoxCrosshairLayer:render()
     elseif P.errors <= 3 then
         print("[Knox] crosshair panel: an error, Viewpoint's own panel for a second: " .. tostring(err))
     end
+end
+
+-- Author 2026-12-30. Viewpoint positions the game's own bar below the
+-- sight every frame. Mirror it before world UI is drawn, above the grid.
+local raisedBar = false
+local function placeActionBar()
+    if not P.owned or P.failed or P.classic or not Z.look then raisedBar = false return end
+    if not (raisedBar or P.visible or P.ghost) then return end
+    local bar = UIManager.getProgressBar(0)
+    if not bar or not bar:isVisible() or not KnoxCompat.viewpointLooking() then
+        raisedBar = false
+        return
+    end
+    local sh, y, h = getCore():getScreenHeight(), bar:getY(), bar:getHeight()
+    local b = P.box or P.ghost
+    local edge = math.min(sh / 2, b and b.y or sh) - Z.look.left
+    if y + h > edge then
+        bar:setY(math.max(0, math.floor(math.min(sh - y, edge) - h + 0.5)))
+        raisedBar = true
+    end
+end
+if Events.OnPostRender and T.offInGame and knoxVpPanelOwn then
+    Events.OnPostRender.Add(placeActionBar)
+    T.offInGame(Events.OnPostRender, placeActionBar, "inventory")
 end
 
 Events.OnGameStart.Add(function()

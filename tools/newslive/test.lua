@@ -303,6 +303,40 @@ run("an error is a line, and the block goes away", function()
     check("it doesn't come back", W.live == false)
 end)
 
+run("Viewpoint titles start at reading speed and rest at both ends", function()
+    local T, ui, st = KnoxTheme, {}, {}
+    ui.javaObject = ui
+    function ui:getAbsoluteX() return 30 end
+    function ui:getAbsoluteY() return 40 end
+    function ui:getXScroll() return 0 end
+    function ui:getYScroll() return -20 end
+    local oldClock, oldDraw, oldMeasure, oldAnim = getTimestampMs, knoxDrawMarquee, T.measure, T.animOn
+    local time, pos, margin = 0
+    getTimestampMs = function() return time end
+    T.measure = function() return 500 end
+    T.animOn = function() return true end
+    knoxDrawMarquee = function(face, size, s, x, y, w, fade, offset)
+        margin, pos = fade, offset
+        check("soft band in screen coordinates", x == 40 and y == 70 and w == 100 and fade == 17)
+        return true
+    end
+    local function at(ms, expected, title)
+        time = ms
+        T.marquee(ui, st, title or "long title", 10, 50, 100, T.color.text, {style = "title", size = 20}, 1, nil, true)
+        check("offset at " .. ms, pos and math.abs(pos - expected) < 0.001, pos)
+    end
+    at(0, 0)
+    at(1300, 0)
+    at(1308, 0.48)
+    at(1316, 0.96)
+    at(1500, 12)
+    local endAt = 1300 + (400 + 2 * margin) / 0.06
+    at(endAt + 500, 434)
+    at(endAt + 1308, 433.52)
+    at(endAt + 1400, 0, "another title")
+    getTimestampMs, knoxDrawMarquee, T.measure, T.animOn = oldClock, oldDraw, oldMeasure, oldAnim
+end)
+
 -- a long bag name in a scrolled column (the players' "black bars", 2026-11-05)
 run("a sliding name's clip goes with the scroll, no hole left", function()
     local T = KnoxTheme

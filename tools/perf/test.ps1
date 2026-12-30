@@ -20,6 +20,7 @@ try {
 # be at file level - the known ones, each looked at (2026-10-24), are listed here.
 $fileLevel = @(
     'KnoxMain.lua: Events.OnPreUIDraw.Add(viewpointFrame)',     # inside "if Viewpoint is there" at file level
+    'KnoxCrosshair.lua: Events.OnPostRender.Add(placeActionBar)', # file-level Viewpoint guard, paired with T.offInGame
     'KnoxGenerator.lua: if Events.OnClientCommand then Events.OnClientCommand.Add(G.onClientCommand) end',
     'KnoxGenerator.lua: if Events.OnServerCommand then Events.OnServerCommand.Add(G.onServerCommand) end',
     'KnoxRMenu.lua: Events.OnPressReloadButton.Add(function(player, gun)', # inside "if not wrapped yet" at file level

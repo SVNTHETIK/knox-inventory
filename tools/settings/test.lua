@@ -990,6 +990,8 @@ run("cards: loot and bags", function()
     run("Viewpoint panel and classic list are independent", function()
         local saved = 0
         T.saveSettings = function() saved = saved + 1 end
+        T.settings["vp.scale"] = nil
+        check("Viewpoint starts at 150%", T.look("vp.scale") == 150)
         T.settings["vp.panel"], T.settings["vp.classic"], T.settings["vp.scale"] = "1", nil, "80"
         check("old profiles start with the inspection grid", not T.switch("vp.classic"))
         W.scroll, W.target = W:maxScroll(), W:maxScroll()
@@ -1372,10 +1374,14 @@ end)
 run("Viewpoint at 160 percent fits both card sizes with long names and extra rows", function()
     local keepSearch, keepScale = T.settings.search, T.settings["vp.scale"]
     local keepClassic = T.settings["vp.classic"]
+    local oldSearch = KnoxSearch
+    KnoxSearch = {drawCurrent = function(_, _, _, w, h, frac)
+        assert(w > 0 and h > 0 and frac >= 0 and frac <= 1)
+    end}
     T.settings["vp.scale"], T.settings["vp.classic"] = "160", "0"
     local items, order = {}, {}
     for i = 1, 12 do
-        items[i] = {type = "Base.Pop", name = "Item " .. i .. " with an unusually long translated name and a trailing word",
+        items[i] = {type = "Base.Pop", name = "Item " .. i .. string.rep(" with an unusually long translated name", 3) .. " end",
             c = i + 2, kg = 0.3, cat = "food", w = 1, h = 1, use = "drink"}
         order[i] = i
     end
@@ -1383,17 +1389,17 @@ run("Viewpoint at 160 percent fits both card sizes with long names and extra row
     for _, size in ipairs({{565, 352}, {564, maxH}}) do
         local w, h = size[1], size[2]
         local ui = ISPanel:new(0, 0, w, h)
-        local plate, allInside, fitted
+        local plate, allInside, fullName
         ui.drawRect = function(_, x, y, rw, rh, a, r, g, b)
             local c = T.color.cell
             -- The grid has separate tile faces. Ignore the narrow bevels and keycaps.
-            if a > 0.5 and r == c.r and g == c.g and b == c.b and rw > 36 and rh > 30 then
+            if a > 0.5 and r == c.r and g == c.g and b == c.b and rw == rh and rw >= 16 then
                 plate = {x, y, rw, rh}
                 allInside = allInside ~= false and x > 0 and y > 0 and x + rw < w and y + rh < h
             end
         end
         ui.drawText = function(_, s)
-            if string.find(s, "Item ", 1, true) == 1 and string.sub(s, -1) == "." then fitted = true end
+            if string.find(s, "Item ", 1, true) == 1 and string.sub(s, -4) == " end" then fullName = true end
         end
         local state = KnoxFirstRunPics.newVp(true, items, order)
         T.settings.search = "0"
@@ -1403,7 +1409,7 @@ run("Viewpoint at 160 percent fits both card sizes with long names and extra row
         T.settings.search = "1"
         for i = 20, 40 do KnoxFirstRunPics.vp(ui, state, 0, 0, w, h, 1.6, i / 4 + 10, true) end
         check("inspection tiles stay in " .. w .. "x" .. h, plate and allInside and state.L.cols == 5)
-        check("long row names are fitted", fitted)
+        check("long names scroll without truncation", fullName and state.L.detailSlide ~= nil)
         -- Reuse the live card, including its search clock, through both style changes.
         check("grid clips balanced before changing style", ui.stencils == outerClips)
         T.settings["vp.classic"] = "1"
@@ -1427,6 +1433,7 @@ run("Viewpoint at 160 percent fits both card sizes with long names and extra row
         check("stencil balanced", ui.stencils == 0)
     end
     T.settings.search, T.settings["vp.scale"], T.settings["vp.classic"] = keepSearch, keepScale, keepClassic
+    KnoxSearch = oldSearch
 end)
 
 run("a plate catches a key", function()

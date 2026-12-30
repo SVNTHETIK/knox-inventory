@@ -293,5 +293,53 @@ do
     stop()
 end
 
+-- Author 2026-12-30. A matching stack in a closed toolbox, then a different
+-- seat on the way out. The hover and click must agree without changing sides.
+do
+    local screen, search, before = KnoxScreen, KnoxSearch, inv
+    local active, activeFor = A.active, A.activeFor
+    inv = box(5, 5)
+    local bag = inv:add(item("Toolbox"))
+    bag.inv, bag.kind = box(2, 1), "InventoryContainer"
+    bag.inv.owner = bag
+    local stack = bag.inv:add(item("Pins"))
+    stack.data.knoxS = "inside"
+    local seat, other = box(3, 3), box(2, 2)
+    local pins = seat:add(item("Pins"))
+    local book = inv:add(item("Book"))
+    local match = other:add(item("Book"))
+    local own, loot = view(inv), view(seat)
+    function own:getIsVisible() return true end
+    A.active, A.activeFor = nil, p
+    KnoxScreen = {instance = {player = own.player, inventory = {sections = {{view = own}}},
+        loot = {view = loot, containers = {{container = seat}, {container = other}}}}}
+    local function tile(v, it)
+        for _, e in ipairs(v.layout.placed) do if e.item == it then return e end end
+    end
+    local hidden
+    KnoxSearch = {unseen = function(it) return it == hidden end}
+    A.quickHint(tile(loot, pins), loot)
+    local lit = A.quickLit()
+    check("closed toolbox and parent highlighted", lit and lit[bag] and lit[bag.inv] and lit[inv] and not lit[seat])
+    A.quickTransfer(tile(loot, pins), loot, p)
+    check("joins the toolbox stack", #q == 1 and q[1].dest == bag.inv)
+    stop()
+    A.quickHint(tile(own, book), own)
+    lit = A.quickLit()
+    check("a matching non-stackable lights another seat", lit and lit[other] and not lit[seat])
+    A.quickTransfer(tile(own, book), own, p)
+    check("same type outside selected seat", #q == 1 and q[1].dest == other)
+    stop()
+    hidden = match
+    A.quickHint(tile(own, book), own)
+    lit = A.quickLit()
+    check("no disclosure of unsearched seat", not lit or not lit[other])
+    A.quickTransfer(tile(own, book), own, p)
+    check("hidden match leaves regular destination", #q == 1 and q[1].dest == seat)
+    stop()
+    KnoxScreen, KnoxSearch, inv = screen, search, before
+    A.active, A.activeFor = active, activeFor
+end
+
 print("transfers: " .. pass .. " pass, " .. fail .. " fail")
 if fail > 0 then error("transfer regressions") end

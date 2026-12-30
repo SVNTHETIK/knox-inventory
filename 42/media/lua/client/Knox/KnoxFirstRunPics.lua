@@ -342,6 +342,7 @@ function P.words()
     W.classicHead = {}
     W.inspect = getText("IGUI_Knox_VPInspect")
     W.take, W.takeAll = getText("IGUI_Knox_VPTake"), getText("IGUI_Knox_VPTakeAll")
+    W.useItem = getText("IGUI_Knox_MenuUse")
     W.drink, W.hands = getText("IGUI_Knox_VPUseDrink"), getText("IGUI_Knox_VPUseHands")
     W.thing1, W.thing2, W.thing5 = getText("IGUI_Knox_VPThing1"), getText("IGUI_Knox_VPThing2"), getText("IGUI_Knox_VPThing5")
     W.plural = getText("IGUI_Knox_VPPlural")
@@ -973,13 +974,13 @@ local function keyW(k)
     return math.floor(measure(k, VZ.fTile, 600) + 10 + 0.5)
 end
 --- A key's hint (T.keyHint): the key on a small framed plate, what it does beside it.
-local function keyHint(x, y, k, l)
+local function keyHint(x, y, k, l, a)
     local c = T.color
     local kw = keyW(k)
-    box(x, y, kw, VZ.KH, c.header)
-    frame(x, y, kw, VZ.KH, c.tileEdge, 1)
-    txt(k, x + kw / 2, y + VZ.KH / 2, VZ.fTile, 600, c.text, "centre")
-    txt(l, x + kw + 6, y + VZ.KH / 2, VZ.fText, 500, c.dim)
+    box(x, y, kw, VZ.KH, c.header, a)
+    frame(x, y, kw, VZ.KH, c.tileEdge, 1, a)
+    txt(k, x + kw / 2, y + VZ.KH / 2, VZ.fTile, 600, c.text, "centre", a)
+    txt(l, x + kw + 6, y + VZ.KH / 2, VZ.fText, 500, c.dim, nil, a)
 end
 P.previewKeyHint = keyHint
 --- The crosshair: four short strokes round a dot.
@@ -1017,7 +1018,7 @@ local function vpWidth(rows, kTake, kAll, kOpen, kPlace, kUse)
         need = math.max(need, L + VZ.CELL + VZ.P10 + nm + (r.ntext and (VZ.P5 + measure(r.ntext, VZ.fText, 500)) or 0) + 16
             + measure(r.wtext, VZ.fText, 500) + L)
     end
-    local col1 = math.max(hintW(kTake, W.take), hintW(kPlace, W.place), hintW(kUse, W.drink), hintW(kUse, W.hands))
+    local col1 = math.max(hintW(kTake, W.take), hintW(kPlace, W.place), hintW(kUse, W.drink), hintW(kUse, W.hands), hintW(kUse, W.useItem))
     local col2 = math.ceil(col1) + VZ.HINT_GAP
     local foot = L + col2 + math.max(hintW(kAll, W.takeAll), hintW(kOpen, W.open)) + L
     return math.max(VZ.MINW, math.ceil(foot), math.min(VZ.MAXW, math.ceil(need))), col2
@@ -1183,18 +1184,19 @@ local function classicVp(ui, st, x, y, w, h, z, now, fit)
     local footY = yy + VZ.GAP
     box(ox + L, footY, Wp - 2 * L, 1, c.border)
     local ky = footY + 1 + VZ.GAP
-    local use = chosen >= 1 and st.pick[chosen].use or W.drink
-    keyHint(ox + L, ky, kTake, W.take)
-    keyHint(ox + L + col2, ky, kAll, W.takeAll)
-    keyHint(ox + L, ky + VZ.KH + VZ.HINT_ROW, kUse, use)
+    local use = chosen >= 1 and st.pick[chosen].use or W.useItem
+    local opacity = chosen >= 1 and 1 or 0.55
+    keyHint(ox + L, ky, kTake, W.take, opacity)
+    keyHint(ox + L + col2, ky, kAll, W.takeAll, opacity)
+    keyHint(ox + L, ky + VZ.KH + VZ.HINT_ROW, kUse, use, opacity)
     keyHint(ox + L + col2, ky + VZ.KH + VZ.HINT_ROW, kOpen, W.open)
-    keyHint(ox + L, ky + 2 * (VZ.KH + VZ.HINT_ROW), kPlace, W.place)
+    if chosen >= 1 then keyHint(ox + L, ky + 2 * (VZ.KH + VZ.HINT_ROW), kPlace, W.place) end
     T.unclip(ui)
 end
 
 local function gridHeight(n)
     -- The sight, the gap below it and the full two-row grid, at a 48 px cell.
-    return 14 + 26 + 107 + 56 * math.min(2, math.ceil((n or #VPITEMS) / 5))
+    return 14 + 26 + 107 + 34 * math.min(2, math.ceil((n or #VPITEMS) / 5))
 end
 
 local function vpHeight(n)
@@ -1212,24 +1214,26 @@ function P.resetVp(st) st.t0 = nil end
 local function planVp(st, items, names, search, pace)
     local rows = {}
     for i, it in ipairs(items) do
-        rows[i] = {kind = "item", sample = it, name = names[i], picture = iconTex(it.ic), n = it.c,
+        rows[i] = {kind = "item", sample = it, name = names[i], picture = iconTex(it.ic), n = it.c, cat = T.category[it.cat],
             wtext = kgOf(it.kg * it.c), ntext = it.c > 1 and X_ .. num(it.c) or nil,
             use = it.use == "hands" and W.hands or W.drink, found = 0}
     end
-    local finish, first = 0, 0
+    local finish = 0
     if search then
         finish = 0.3
-        for j, i in ipairs(st.order or VP_FIND) do
+        for _, i in ipairs(st.order or VP_FIND) do
             rows[i].start = finish
             finish = finish + findSec(items[i], pace)
             rows[i].found = finish
-            if j == 1 then first = finish end
         end
     end
     table.sort(rows, function(a, b) return a.name < b.name end)
     st.rows, st.words, st.finish = rows, names, finish
-    st.reveal = first + 1.1
-    st.turn = math.max(st.reveal, finish)
+    -- The classic card still reads the original times from the start.
+    -- Inspection waits for the prompt to open (author 2026-12-30).
+    st.reveal = 1.1
+    st.delay = search and st.reveal + 0.17 - 0.3 or 0
+    st.turn = math.max(st.reveal, st.delay + finish)
     st.fold = st.turn + 1.3 * #rows
     st.loot, st.title = true, W.counter
     st.L, st.pick, st.shownKeys, st.shownLabels, st.hintAt = {}, {}, {}, {}, {}
@@ -1268,26 +1272,33 @@ function P.vp(ui, st, x, y, w, h, z, now, fit)
     end
     local t = (now - st.t0) % (st.fold + 0.9)
     local ms = now * 1000
+    local elapsed = t - (st.delay or 0)
+    st.scanFrac, st.scanAt = nil, nil
     local n, count = 0, 0
     for _, r in ipairs(st.rows) do
-        if t >= r.found then
+        if elapsed >= r.found then
             n, count = n + 1, count + r.n
             st.pick[n] = r
-            r.enterMs = ms - (t - r.found) * 1000
+            r.enterMs = ms - (elapsed - r.found) * 1000
+        elseif r.start and elapsed >= r.start then
+            st.scanAt = n + 1
+            st.scanFrac = (elapsed - r.start) / (r.found - r.start)
         end
     end
     for i = #st.pick, n + 1, -1 do st.pick[i] = nil end
-    st.expanded = n > 0 and t >= st.reveal and t < st.fold
+    st.expanded = t >= st.reveal and t < st.fold
     st.openGridAt = st.expanded and ms - (t - st.reveal) * 1000 or nil
     st.sel = st.expanded and math.min(n, 1 + math.max(0, math.floor((t - st.turn) / 1.3))) or math.min(n, 1)
     st.tex = tex("media/ui/Container_Counter.png")
-    st.count, st.countText, st.scan = count, vpHeadText(count), t < st.finish or nil
+    st.count, st.countText, st.scan = count, vpHeadText(count), elapsed < st.finish or nil
+    st.scanLeft = st.scan and #st.rows - n or nil
     local keys = KnoxCrosshair and KnoxCrosshair.keysNow and KnoxCrosshair.keysNow()
     local k, words = st.shownKeys, st.shownLabels
-    st.hintCount = n == 0 and 0 or st.expanded and 3 or 2
+    st.L.searchHints = st.expanded and n == 0 and st.scan
+    st.hintCount = st.expanded and (n > 0 or st.scan) and 3 or (n == 0 and 1 or 2)
     k[1], words[1] = keys and keys.take or "F", st.expanded and W.take or W.inspect
-    if st.expanded then
-        k[2], words[2] = keys and keys.use or "G", st.pick[st.sel].use
+    if st.hintCount == 3 then
+        k[2], words[2] = keys and keys.use or "G", st.L.searchHints and W.useItem or st.pick[st.sel].use
         k[3], words[3] = keys and keys.all or "R", W.takeAll
     else
         k[2], words[2] = keys and keys.all or "R", W.takeAll
@@ -1300,7 +1311,13 @@ function P.vp(ui, st, x, y, w, h, z, now, fit)
     local a = animated and VP.smooth(t / 0.12) or 1
     VP.layout(st, v, ms, animated)
     T.clip(ui, x, y, w, h)
-    VP.draw(ui, st, v, ox, oy, ms, a, animated)
+    local outer = st.vpClip or {}
+    st.vpClip = outer
+    local bound = ui.knoxClipBound
+    outer[1], outer[2] = bound and math.max(x, bound[1]) or x, bound and math.max(y, bound[2]) or y
+    outer[3] = (bound and math.min(x + w, bound[1] + bound[3]) or x + w) - outer[1]
+    outer[4] = (bound and math.min(y + h, bound[2] + bound[4]) or y + h) - outer[2]
+    VP.draw(ui, st, v, ox, oy, ms, a, animated, outer)
     crosshair(sw / 2, 14, 12, 0.85)
     T.unclip(ui)
 end

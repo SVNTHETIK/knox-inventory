@@ -184,6 +184,8 @@ function KnoxContainerWindow:prerender()
     local w, h = self:getWidth(), self:getHeight()
     local hl = self.previewOnly and ACTIVE_DIM or self:highlight()
     KnoxThread.drawWindow(self, w, h, self.headerH, hl)
+    local lit = not self.previewOnly and KnoxActions.quickLit and KnoxActions.quickLit()
+    if lit and lit[inv] then T.tileFrame(self, 0, 0, w, h, T.color.ok, 1, FRAME_PX) end
 
     local cx, cy, cw, ch = self:closeRect()
     local sx, sy, sw, sh = self:sortRect()

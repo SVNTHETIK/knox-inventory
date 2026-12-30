@@ -39,9 +39,20 @@ JoypadState = nil
 Knox.tutorial = true
 check("tutorial", not Knox.forPlayer(0) and ISRadioWindow.activate(p,radio) == "stock")
 Knox.tutorial = nil
+local bagSounds = 0
+KnoxUISound = {inventory = function(player, screen)
+    if player == p then bagSounds = bagSounds + 1 end
+    screen.bagCloseSound = "CloseBag"
+end}
 Events.OnKeyPressed.run(41)
 check("single key recipient", stockKeys == (all and 0 or 1) and modKeys == (all and 1 or 0))
+check("opening the inventory sounds once", bagSounds == (all and 1 or 0))
 if all then
+    local refresh = T.refresh
+    T.refresh = function() end
+    Events.OnResolutionChange.run()
+    T.refresh = refresh
+    check("rebuilding stays quiet and keeps the matching close", bagSounds == 1 and KnoxScreen.instance.bagCloseSound == "CloseBag")
     Events.OnContainerUpdate.run()
     check("container change", KnoxScreen.instance.dirty and KnoxLootPanel.dirty)
     Events.OnPlayerDeath.run({})
@@ -53,6 +64,9 @@ if all then
     loot.forceSelectedContainer = trunk
     loot:setVisible(true)
     check("world/trunk choice", not loot:getIsVisible() and KnoxScreen.instance.target == trunk)
+    check("entering with loot sounds once", bagSounds == 2)
+    Knox.open(0, trunk)
+    check("retargeting an open screen stays quiet", bagSounds == 2)
     local q = ISTimedActionQueue.queues[p].queue
     local function chair()
         return {source = {}, getContainer = function(self) return self.source end}

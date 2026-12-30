@@ -189,14 +189,18 @@ local function makeSrc(w, demo)
         end
         local now = getTimestampMs()
         if want ~= w.cur then w.cur, w.since = want, now end
-        if not want or now - w.since < SEARCH_MS then return end
+        if not want then return end
+        local first, left = nil, 0
         for _, it in ipairs(want.items.t) do
             if not w.seen[it] then
-                w.seen[it], w.found = true, w.found + 1
-                break
+                if now - w.since >= SEARCH_MS then
+                    w.seen[it], w.found, w.since = true, w.found + 1, now
+                else
+                    first, left = first or it, left + 1
+                end
             end
         end
-        w.since = now
+        if first and not P.classic then return src.searchFrac(want), first, want, left end
     end
     function src.pending(it) return it.p end
     function src.grab(player, items)
@@ -321,7 +325,7 @@ function D:demoSize(maxW, maxH, maxScale)
                 maxH / (classicHeight(self.world, Z) + 12)) or 1
         else
             local z = P.Z.look
-            local height = z.above + z.gap + z.extra + 2 * z.row + z.left
+            local height = z.above + z.gap + z.extra + 2 * (z.itemSide + z.two) + z.left
             self.fitScale = math.min(maxScale or 1, maxW / (z.width + 4 * z.left), maxH and maxH / (height + 4) or 1)
         end
     end
@@ -335,7 +339,7 @@ function D:demoSize(maxW, maxH, maxScale)
         local z = P.Z.look
         self.ox = 2 * z.left
         self.cx = self.ox + math.floor(z.width / 2)
-        self.w, self.h = z.width + 2 * self.ox, z.above + z.gap + z.extra + 2 * z.row + z.left
+        self.w, self.h = z.width + 2 * self.ox, z.above + z.gap + z.extra + 2 * (z.itemSide + z.two) + z.left
     end
     P.swap(self.st)
     self:setWidth(self.w)
@@ -410,7 +414,7 @@ function D:frame(now)
         return
     end
     P.step(nil, now, dt)
-    local oy = P.classic and 0 or cy + (P.expanded and Z.PH or Z.look.gap)
+    local oy = P.classic and 0 or cy + Z.look.gap
     P.paint(self, self.ox, oy, self.cx, cy, now)
     P.popClip(self)
 end
@@ -515,7 +519,8 @@ function D:onMouseDown(x, y)
     end
     if not self:onPlate(x, y) then return self:toHost("onMouseDown", x, y) end
     local st = self.st
-    if not st.classic and st.L.grid and x >= st.box.x + st.L.backX and y < st.box.y + st.L.lift + st.L.ph then
+    if not st.classic and st.L.grid and st.L.headLeft and x >= st.box.x + st.L.headLeft
+            and x < st.box.x + st.L.headRight and y >= st.box.y and y < st.box.y + st.L.ph then
         P.swap(st)
         P.collapse()
         P.swap(st)
