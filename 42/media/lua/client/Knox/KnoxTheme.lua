@@ -20,7 +20,7 @@ T.MOD_ID = KnoxModId or "KnoxInventory"
 -- the game is replaced - the player gets the game's own UI and a message.
 -- (raised with every change of the jar: Lua of one release with the jar of
 -- another, both "22", failed on calls the older jar lacked - 0.9.5, 14.10.2026)
-T.JAVA_NEEDED = 263
+T.JAVA_NEEDED = 264
 -- A DEV reload can arrive before a new jar is running. Keep the current
 -- session on its loaded Java and let guarded features wait for the restart.
 function T.refreshJavaAvailability()

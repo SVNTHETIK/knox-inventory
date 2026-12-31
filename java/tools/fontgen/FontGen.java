@@ -103,7 +103,8 @@ public class FontGen {
         sg.dispose();
 
         // pack in rows
-        int atlasW = size <= 16 ? 256 : (size <= 28 ? 512 : 1024);
+        // Large source glyphs for the world-space inspection (author, 2026-12-31).
+        int atlasW = size <= 16 ? 256 : size <= 28 ? 512 : size <= 64 ? 1024 : 2048;
         int x = 1, y = 1, rowH = 0;
         for (Glyph g : glyphs) {
             if (g.img == null) continue;

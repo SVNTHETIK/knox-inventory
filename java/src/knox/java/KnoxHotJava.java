@@ -54,6 +54,28 @@ public final class KnoxHotJava {
 
     static void setHotDir(File dir) {
         hotDir = dir;
+        // Author, 2026-12-31. A world change can replace Lua without restarting
+        // Java. ZombieBuddy scans the jar, not classes added by DEV. Unchanged
+        // bytes won't go through apply() again, but the new Lua needs the globals.
+        if (dir == null || current.isEmpty()) return;
+        File classes = new File(dir, "classes");
+        for (String name : current.keySet()) {
+            if (!new File(classes, name.replace('.', '/') + ".class").isFile()) continue;
+            try {
+                Class<?> c = Class.forName(name, false, KnoxHotJava.class.getClassLoader());
+                for (Method method : c.getDeclaredMethods()) {
+                    LuaMethod a = method.getAnnotation(LuaMethod.class);
+                    if (a == null || !a.global()) continue;
+                    String key = a.name().isEmpty() ? method.getName() : a.name();
+                    if (zombie.Lua.LuaManager.env.rawget(key) != null) continue;
+                    String err = expose(c);
+                    if (err != null) System.out.println("[Knox] DEV: " + name + " Lua restore: " + err);
+                    break;
+                }
+            } catch (ReflectiveOperationException | LinkageError | RuntimeException e) {
+                System.out.println("[Knox] DEV: " + name + " Lua restore: " + e);
+            }
+        }
     }
 
     static Instrumentation instrumentation() {
@@ -420,20 +442,26 @@ public final class KnoxHotJava {
 
         // new classes: defined (the build went in, or nothing loaded changed)
         if (swapped) {
+            List<Class<?>> defined = new ArrayList<>();
             for (String n : newOnes) {
                 byte[] b = changed.get(n);
                 try {
                     Class<?> nc = lookup.defineClass(b);
                     current.put(n, b);
-                    String target = annotationTarget(nc);
-                    out.add("ok\t" + n + "\t" + (target != null ? "new patch (applies when " + target + " loads)" : "defined"));
-                    if (hasLuaMethods(nc)) exposeAgain.add(nc);
+                    defined.add(nc);
                 } catch (LinkageError le) {
                     // (loaded meanwhile by somebody, from the jar: the next build swaps it)
                     out.add("error\t" + n + "\tloaded meanwhile - run java\\hot.ps1 again: " + le);
                 } catch (Throwable t) {
                     out.add("error\t" + n + "\t" + t);
                 }
+            }
+            // Reflection can resolve nested types (KnoxWorldPanel$Capture).
+            // Wait until the whole batch has been defined before inspecting it.
+            for (Class<?> nc : defined) {
+                String target = annotationTarget(nc);
+                out.add("ok\t" + nc.getName() + "\t" + (target != null ? "new patch (applies when " + target + " loads)" : "defined"));
+                if (hasLuaMethods(nc)) exposeAgain.add(nc);
             }
         }
 

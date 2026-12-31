@@ -420,8 +420,9 @@ run("sweep: no roll-up or stale input", function()
     local nextBox = container({item("Apple"), item("New")}, "drawer")
     VP.obj, VP.containers = {}, jlist({nextBox})
     frames(6)
-    check("same anchor after switch", P.box.y == top and P.firstAt == first and not P.ghost)
-    check("new grid with no unfold", P.expanded and P.alpha == 1 and P.chosen() == nextBox and P.sel == 1)
+    -- Author, 2026-12-31. Keep the grid open, but fade each new target in.
+    check("new target, same capture position", P.box.y == top and P.firstAt > first and not P.ghost)
+    check("new grid fades in without folding", P.expanded and P.alpha > 0 and P.alpha < 1 and P.chosen() == nextBox and P.sel == 1)
     VP.obj, VP.containers, VP.wheel = {}, jlist({cup}), 1
     frames(1)
     check("wheel commits the new list once", P.chosen() == cup and P.sel == 2 and VP.wheel == 0)
@@ -429,19 +430,23 @@ run("sweep: no roll-up or stale input", function()
     VP.obj, VP.containers, VP.pressed, GRABBED = {}, jlist({container({target}, "shelf")}), 1, {}
     frames(1)
     check("take belongs to new list", #GRABBED == 1 and GRABBED[1] == target)
+    frames(6)
+    local prior = P.alpha
     VP.shown = false
     frames(3)
     check("brief gap inert", not P.visible and P.ghost and not P.chosen() and not VP.wants and not VP.places)
     VP.shown = true
     frames(1)
-    check("no double exposure", P.expanded and P.firstAt == first and not P.ghost)
+    check("same target resumes its opacity", P.expanded and prior > 0 and P.alpha == prior and not P.ghost)
     VP.shown = false
     frames(16)
     VP.shown = true
     frames(1)
     check("new visit starts fade", P.firstAt ~= first and P.alpha == 0)
-    frames(10)
-    check("fade completed", P.alpha == 1)
+    frames(1, 110)
+    check("halfway through world fade", math.abs(P.alpha - 0.5) < 0.001)
+    frames(1, 110)
+    check("world fade completed at 220 ms", P.alpha == 1)
     check("long absence returns to glance", not P.expanded and P.shownLabels[1] == "IGUI_Knox_VPInspect")
 end)
 
@@ -450,7 +455,7 @@ run("actions", function()
     VP.obj, VP.loot, VP.containers = {}, false, jlist({})
     VP.actions = {{label = "Smash Window", on = true}, {label = "Open Window", on = true}, {label = "Close Curtains", on = false}}
     frames(30)
-    check("object shares the loot anchor", P.box.y == top and P.firstAt == first and not P.ghost)
+    check("actions get a fresh anchor", P.box.y == top and P.firstAt > first and P.alpha == 1 and not P.ghost)
     check("action-only heading and icon", P.w == 335 and P.L.ph == 22 and P.icon and DRAWN.header == P.icon)
     check("centred action heading without loot status", not DRAWN.plateNumber and not DRAWN.esc
         and math.abs(P.L.headLeft + P.L.headRight - P.w) <= 1)
@@ -599,7 +604,7 @@ run("window to mixed container to door", function()
     VP.actions, VP.pressed = {{label = "Open Door", on = true}}, 1
     frames(2)
     check("door once, no extra transfer", #VP.ran == ran + 1 and VP.ran[ran + 1] == 0 and #GRABBED == 1)
-    check("grid level survives the switch", P.expanded and P.firstAt == first and not P.ghost)
+    check("grid stays open as the door fades in", P.expanded and P.firstAt > first and P.alpha < 1 and not P.ghost)
     glance()
     check("same glance anchor", P.box.y == top)
 end)

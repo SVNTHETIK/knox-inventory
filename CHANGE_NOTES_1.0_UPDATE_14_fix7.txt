@@ -1,0 +1,17 @@
+[h1]Knox Inventory 1.0 BETA: a small fix[/h1]
+
+[b]Viewpoint[/b]
+Look at a cupboard, a window or a body. The inspection panel now stays with the object as you move around it. It faces the camera even when you look straight down, and your character won't cover the item name or the controls.
+
+[list]
+[*]The panel fades in when you look at a new target. In first person it stops growing as you get closer, then fades out when you're right up against the object. Window actions stay visible, even at a broken window or an empty frame.
+[*]In third person the panel stays readable at a distance. I also made it easier to target a body near its head or feet.
+[*]I sharpened the text and icons and fixed a rendering issue that could send the panel back to the crosshair.
+[/list]
+
+[b]Inventory[/b]
+The shading at the top and bottom of a scrolling inventory now stays inside the frame. I also adjusted the grid sizes of a few items, including the 9mm ammo box.
+
+[b]The Java part has changed. If ZombieBuddy asks about KnoxInventoryJava.jar, choose Yes or Allow and confirm.[/b]
+
+Join us on [url=https://discord.gg/HKpREqdDqD]Discord[/url].

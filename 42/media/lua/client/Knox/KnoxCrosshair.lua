@@ -7,7 +7,7 @@
 -- and reads its keys - the player's own, set in its options (take, take all,
 -- open the window; the wheel chooses). Knox keeps the rows and the choice and
 -- draws (the Java part: KnoxViewpoint, knoxVpPanel*):
---   * one short prompt below the sight and an inspection grid on request
+--   * one short prompt on the target and an inspection grid on request
 --     (author, 2026-12-29, vp_concepts 05). Up to five tiles across, two rows;
 --   * Knox's search inside the panel: "Searching..." while a thing is looked
 --     for, the things found open into the list one by one after inspection
@@ -16,7 +16,7 @@
 --     or folds it, a held one takes the bag (the author, 2026-10-25);
 --   * world actions after the items, dangerous ones marked in red;
 --   * the keys at the foot, as the player has bound them.
--- Switching objects changes the contents in place, even across a brief gap.
+-- The outgoing inspection stays with its object across a brief gap.
 -- A switch in the settings (T.switch("vp.panel")); off - or anything amiss, one
 -- line in console.txt - Viewpoint's own panel is back.
 
@@ -36,6 +36,7 @@ local TIMES = string.char(215)   -- (the game reads Lua as single bytes)
 
 local SEARCH_MS = 170
 local IN_MS, SWITCH_MS, SETTLE_MS, LINGER_MS, OUT_MS = 120, 82, 62, 85, 105
+local WORLD_IN_MS = 220   -- author 2026-12-31: ease in at each new world anchor
 local LEAVE_MS, BAG_MS = 220, 200
 local HOLD_MS = 180
 -- Sizes at 1080p (a cell of 48), scaled with the cell -------------------------------
@@ -54,6 +55,8 @@ local function sizes(fitScale)
     Z.look = Z.look or {}
     local z = Z.look
     M.sizes(z, s)
+    z.worldScale = k
+    z.surfaceH = z.extra + 2 * (z.itemSide + z.two) + z.vignetteH + z.head
     Z.fText, Z.fTile, Z.DOT_G = z.name, z.count, z.four
     Z.MAXW, Z.MAXV, Z.ROW, Z.PH = z.width, 2, z.row, z.head
     Z.KH, Z.SRC = z.cap, z.sight
@@ -1683,6 +1686,21 @@ local function draw(ui, ox, oy, now)
     if a <= 0.005 then return end
     if P.changedAt and (now - P.changedAt >= SWITCH_MS or not T.animOn("anim.vp")) then P.changedAt = nil end
     local ink = P.changedAt and 0.74 + 0.26 * M.smooth((now - P.changedAt) / SWITCH_MS) or 1
+    -- Author 2026-12-31. Only the live inspection goes into the world.
+    -- Its header is the pivot. Use the same projection for the last frame
+    -- of the old target while the next pick settles, and during fade-out.
+    local b = P.box or P.ghost
+    if b and P.src == LIVE and ui == P.layer and knoxVpSurfaceBegin and knoxVpSurfaceEnd then
+        local freeze = P.pendingAt ~= nil or P.ghost ~= nil
+        if (not freeze or b.world) and knoxVpSurfaceBegin(not b.world, freeze,
+                ox + z.width * 0.5, oy + z.head * 0.5, z.width, z.surfaceH, z.worldScale) then
+            b.world = true
+            local ok, err = pcall(M.draw, ui, P, z, ox, oy, now, a * ink, T.animOn("anim.vp"), stencil[depth])
+            knoxVpSurfaceEnd(ok)
+            if not ok then error(err) end
+            return
+        end
+    end
     M.draw(ui, P, z, ox, oy, now, a * ink, T.animOn("anim.vp"), stencil[depth])
 end
 
@@ -2973,7 +2991,10 @@ function P.frame(ui)
                     return
                 end
             end
-            local first = P.firstAt or P.openMs or now
+            -- A new object starts transparent. When the sight merely
+            -- slips off the same object, resume from its fading opacity.
+            local resume = scan and P.ghost and obj == P.tobj and sq == P.tsq and kind == P.tkind
+                and (P.ghost.alpha or 1) * (1 - M.smooth((now - P.ghost.ms - LINGER_MS) / OUT_MS))
             P.tobj, P.tsq, P.tkind = obj, sq, kind
             P.target = {}
             local keepGrid = not P.classic and nearby and P.expanded
@@ -2982,7 +3003,7 @@ function P.frame(ui)
             reset(now)
             if old then P.ghost = old end
             if keepGrid then P.expanded = true end
-            if scan then P.firstAt, P.changedAt = first, now end
+            if resume then P.box = {fromAlpha = resume} end
             P.visible = true
         end
         P.pendingAt, P.nextObj, P.nextSq, P.nextKind = nil, nil, nil, nil
@@ -3010,7 +3031,8 @@ function P.frame(ui)
     -- F held at a fence with "Disassemble" greyed out climbed nothing, the author 2026-10-29)
     local r = chosen()
     P.wantKey(not P.locked and ((not P.classic and not P.expanded and P.scan) or (r ~= nil and not r.inspect)))
-    -- The prompt and grid share the aiming axis (author's concept 05).
+    -- Keep the original screen coordinates for capture, demos and the
+    -- fallback when this Viewpoint version has no compatible renderer.
     local sw, sh = getCore():getScreenWidth(), getCore():getScreenHeight()
     local cx, cy = math.floor(sw / 2), math.floor(sh / 2)
     if P.classic then
@@ -3094,7 +3116,9 @@ function P.paint(ui, ox, oy, cx, cy, now)
     P.box = P.box or {}
     local b = P.box
     b.x, b.y, b.W, b.H, b.loot = ox, oy, P.w, P.L.H, P.loot
-    P.alpha = T.animOn("anim.vp") and M.smooth((now - (P.firstAt or P.openMs)) / IN_MS) or 1
+    local duration = P.src == LIVE and WORLD_IN_MS or IN_MS
+    P.alpha = T.animOn("anim.vp") and M.smooth((now - (P.firstAt or P.openMs)) / duration) or 1
+    if b.fromAlpha then P.alpha = b.fromAlpha + (1 - b.fromAlpha) * P.alpha end
     b.alpha = P.alpha
     draw(ui, ox, oy, now)
 end
@@ -3159,13 +3183,14 @@ local raisedBar = false
 local function placeActionBar()
     if not P.owned or P.failed or P.classic or not Z.look then raisedBar = false return end
     if not (raisedBar or P.visible or P.ghost) then return end
+    local b = P.box or P.ghost
+    if b and b.world and knoxVpSurfaceFrame then knoxVpSurfaceFrame() end
     local bar = UIManager.getProgressBar(0)
     if not bar or not bar:isVisible() or not KnoxCompat.viewpointLooking() then
         raisedBar = false
         return
     end
     local sh, y, h = getCore():getScreenHeight(), bar:getY(), bar:getHeight()
-    local b = P.box or P.ghost
     local edge = math.min(sh / 2, b and b.y or sh) - Z.look.left
     if y + h > edge then
         bar:setY(math.max(0, math.floor(math.min(sh - y, edge) - h + 0.5)))

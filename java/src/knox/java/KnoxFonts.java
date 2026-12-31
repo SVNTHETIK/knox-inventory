@@ -100,12 +100,48 @@ public class KnoxFonts {
             return;
         }
         float sc = scaleOf(size);
+        if (KnoxWorldPanel.pixelDensity() > 1) {
+            AngelCodeFont detail = worldFont(style);
+            if (detail != null && f.chars != null && text.indexOf('\n') < 0) {
+                drawGlyphs(f, detail, size, sc, text, (float) x, (float) y, false, r, g, b, a);
+                return;
+            }
+        }
         if (sc != 1f) {
             // Scaled AngelCodeFont glyphs bypass SpriteRenderer and its fades.
             f.drawString((float) x, (float) y, sc, text, (float) r, (float) g, (float) b, KnoxUiFade.opacity((float) a));
         } else {
             f.drawString((float) x, (float) y, text, (float) r, (float) g, (float) b, (float) a);
         }
+    }
+
+    // Author 2026-12-31. The three 120 px Fira sources belong to the live
+    // world inspection alone. Keep the original font for all measurements.
+    // Resolve beside an existing atlas: DEV may predate the new file map.
+    private static AngelCodeFont[] worldFonts;
+    private static int unavailable;
+
+    private static AngelCodeFont worldFont(String style) {
+        int i = styleIndex(style);
+        if (i < 0 || (unavailable & (1 << i)) != 0) return null;
+        if (worldFonts == null) worldFonts = new AngelCodeFont[STYLES.length];
+        AngelCodeFont f = worldFonts[i];
+        if (f == null) {
+            try {
+                String known = zombie.ZomboidFileSystem.instance.getString("media/fonts/knox/body_16.fnt");
+                java.io.File file = new java.io.File(new java.io.File(known).getParentFile(), "world_" + style + "_120.fnt");
+                String path = file.getPath().replace('\\', '/');
+                f = new AngelCodeFont(path, path.substring(0, path.length() - 4) + "_0.png");
+                worldFonts[i] = f;
+            } catch (Exception | LinkageError e) {
+                unavailable |= 1 << i;
+                System.out.println("[Knox] inspection using regular " + style + " glyphs: " + e);
+                return null;
+            }
+        }
+        if (f.isLoading() || f.chars == null || f.chars.length <= 'H' || f.chars['H'] == null
+                || f.chars['H'].image == null || !f.chars['H'].image.isReady()) return null;
+        return f;
     }
 
     // Viewpoint inspection (author 2026-12-30). AngelCodeFont normally snaps
@@ -143,23 +179,41 @@ public class KnoxFonts {
         bandLeft = (float) x;
         bandRight = (float) (x + width);
         feather = (float) fade;
-        float pen = (float) (x + fade - offset);
+        AngelCodeFont detail = face instanceof String style && KnoxWorldPanel.pixelDensity() > 1
+                ? worldFont(style) : null;
+        drawGlyphs(f, detail, size, scale, text, (float) (x + fade - offset), (float) y, true, r, g, b, a);
+        return true;
+    }
+
+    private static void drawGlyphs(AngelCodeFont f, AngelCodeFont detail, double size, float scale, String text,
+                                   float pen, float y, boolean clip, double r, double g, double b, double a) {
+        float factor = scale, baseline = y;
+        if (detail != null) {
+            // Both atlas sets have a one-pixel transparent gutter. Align
+            // their baselines once per run, including lowercase descenders.
+            AngelCodeFont.CharDef h = f.chars['H'], big = detail.chars['H'];
+            factor = clampSize(size) * scale / 120f;
+            baseline += (h.yoffset + h.height - 1) * scale - (big.yoffset + big.height - 1) * factor;
+        }
         AngelCodeFont.CharDef prev = null;
         for (int i = 0; i < text.length(); i++) {
             char ch = text.charAt(i);
             AngelCodeFont.CharDef d = ch < f.chars.length ? f.chars[ch] : null;
             if (d == null) continue;
             if (prev != null) pen += prev.getKerning(ch) * scale;
-            float left = pen + d.xoffset * scale, right = left + d.width * scale;
-            if (right > bandLeft && left < bandRight && d.image != null && d.width > 0 && d.height > 0) {
-                SpriteRenderer.instance.render(d.image, left, (float) y + d.yoffset * scale,
-                        d.width * scale, d.height * scale, (float) r, (float) g, (float) b, (float) a,
-                        left < bandLeft + feather || right > bandRight - feather ? KnoxFonts::fadeGlyph : null);
+            AngelCodeFont.CharDef ink = detail != null && ch < detail.chars.length ? detail.chars[ch] : null;
+            boolean large = ink != null && ink.image != null;
+            if (!large) ink = d;
+            float sc = large ? factor : scale;
+            float left = pen + ink.xoffset * sc, right = left + ink.width * sc;
+            if ((!clip || (right > bandLeft && left < bandRight)) && ink.image != null && ink.width > 0 && ink.height > 0) {
+                SpriteRenderer.instance.render(ink.image, left, (large ? baseline : y) + ink.yoffset * sc,
+                        ink.width * sc, ink.height * sc, (float) r, (float) g, (float) b, (float) a,
+                        clip && (left < bandLeft + feather || right > bandRight - feather) ? KnoxFonts::fadeGlyph : null);
             }
             pen += d.xadvance * scale;
             prev = d;
         }
-        return true;
     }
 
     /**

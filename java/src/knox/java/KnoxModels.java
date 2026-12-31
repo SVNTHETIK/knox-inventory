@@ -120,7 +120,15 @@ public class KnoxModels {
     /** Version of the Java part, for the Lua side to check it is loaded. */
     @LuaMethod(name = "knoxJavaVersion", global = true)
     public static String knoxJavaVersion() {
-        return "263";   // Check personal locks throughout mixed stacks (author, 2026-12-30)
+        return "274";   // Restore DEV globals after a Lua reset (author, 2026-12-31)
+                        // 270: limit close-up inspection in first person
+                        // 269: floor the inspection size in third person only
+                        // 268: adaptive inspection resolution and large Fira glyphs
+                        // 267: reserve inspection draw slots on the correct list
+                        // 266: turn the inspection towards the camera
+                        // 265: keep the inspection visible over world geometry
+                        // 264: project the inspection panel into Viewpoint's world
+                        // 263: check personal locks throughout mixed stacks
                         // 259: DEV menu ordering on B42.23
                         // 256: group plain items on opening, reuse the bar texture decoder
                         // 255: keep worn clocks and choke spread, isolate cached panels

@@ -1140,9 +1140,9 @@ end
 --- Where the grids go on past the column's edge (scrolled), they fade into the
 --- column (T.edgeFades; `dt`: ms since the last frame).
 function KnoxInventoryPanel:drawEdgeFades(dt)
-    -- (inside the column's frame: its left and right edges stay as they are; the
-    -- column is as wide as this panel and starts where it does)
-    T.edgeFades(self, self.contentH, 1, self:getWidth() - 2, dt)
+    -- Match KnoxScreen's column frame on both sides (author, 2026-12-31).
+    local frame = 3
+    T.edgeFades(self, self.contentH, frame, self:getWidth() - 2 * frame, dt)
 end
 
 function KnoxInventoryPanel:render()
