@@ -120,7 +120,7 @@ public class KnoxModels {
     /** Version of the Java part, for the Lua side to check it is loaded. */
     @LuaMethod(name = "knoxJavaVersion", global = true)
     public static String knoxJavaVersion() {
-        return "274";   // Restore DEV globals after a Lua reset (author, 2026-12-31)
+        return "275";   // Keep Viewpoint's between-tick frames during inspection (author, 2026-12-31)
                         // 270: limit close-up inspection in first person
                         // 269: floor the inspection size in third person only
                         // 268: adaptive inspection resolution and large Fira glyphs

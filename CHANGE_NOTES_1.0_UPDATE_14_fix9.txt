@@ -1,0 +1,8 @@
+[h1]Knox Inventory 1.0 BETA: a small fix[/h1]
+
+[b]Viewpoint[/b]
+I fixed a drop to 30 FPS when looking at a container or a body with the 3D Loot Menu. You can keep the 3D panel on without losing the frames Viewpoint draws between game ticks.
+
+[b]The Java part has changed. If ZombieBuddy asks about KnoxInventoryJava.jar, choose Yes or Allow and confirm.[/b]
+
+Join us on [url=https://discord.gg/HKpREqdDqD]Discord[/url].

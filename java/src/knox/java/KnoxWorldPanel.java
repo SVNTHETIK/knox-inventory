@@ -1,5 +1,6 @@
 package knox.java;
 
+import me.zed_0xff.zombie_buddy.Patch;
 import se.krka.kahlua.integration.annotations.LuaMethod;
 import zombie.core.Core;
 import zombie.core.SpriteRenderer;
@@ -17,6 +18,7 @@ public final class KnoxWorldPanel {
     private static final Pass[] passes = new Pass[SpriteRenderer.NUM_RENDER_STATES];
     private static Pass pending;
     private static volatile long retryAfter;
+    private static volatile boolean overlaySeen;
 
     // Only the live painter between begin/end may switch glyph sources.
     static int pixelDensity() {
@@ -86,16 +88,22 @@ public final class KnoxWorldPanel {
         pending = null;
         if (p == null || !ok) return;
         try {
-            // PZ draws the offscreen UI BEFORE the world. Queue the composite
-            // on the main list after the world, so even between-tick frames
-            // project with their own eye. With direct UI these
-            // commands simply follow each other in the same list.
+            // PZ draws the offscreen UI BEFORE the world. Viewpoint refuses
+            // between-tick frames if our drawer appears on the world list.
+            // Use its own overlay for the composite (author, 2026-12-31).
             SpriteRenderState state = SpriteRenderer.instance.getPopulatingState();
             state.getActiveState().drawGeneric(p.end);
+            boolean ui = state.stateUi.active;
+            p.overlay = ui && overlaySeen;
+            if (p.overlay) {
+                p.complete = true;
+                return;
+            }
+            // Direct UI (no between-tick frames), or older Viewpoint without
+            // the overlay hook. Keep the original order in these cases.
             // B42.23: SpriteRenderState.CheckSpriteSlots follows stateUi.active
             // even for a direct call on the main list. Reserve and write the
             // SAME slot, then return to the UI list (author, 2026-12-31).
-            boolean ui = state.stateUi.active;
             try {
                 state.stateUi.active = false;
                 state.drawGeneric(p);
@@ -108,13 +116,58 @@ public final class KnoxWorldPanel {
         }
     }
 
+    // Render thread only. UiBetween can populate another UI list with the
+    // same index while the previous texture is still on screen. Keep the
+    // geometry with the pixels, and expire both on the next world frame.
+    private static final Pass projected = new Pass();
+    private static SpriteRenderState world;
+    private static long worldTime;
+
+    static Pass captured(Pass p) {
+        if (!p.overlay) return p;
+        world = SpriteRenderer.instance.states.getRendering();
+        if (world == null) return null;
+        worldTime = world.time;
+        projected.sw = p.sw;
+        projected.sh = p.sh;
+        projected.w = p.w;
+        projected.h = p.h;
+        projected.pivotX = p.pivotX;
+        projected.pivotY = p.pivotY;
+        projected.x = p.x;
+        projected.y = p.y;
+        projected.z = p.z;
+        projected.metres = p.metres;
+        projected.window = p.window;
+        projected.complete = true;
+        return projected;
+    }
+
+    public static void afterWorld() {
+        if (!overlaySeen) overlaySeen = true;
+        if (world == null) return;
+        if (world != SpriteRenderer.instance.states.getRendering() || world.time != worldTime) {
+            world = null;
+            return;
+        }
+        projected.render();
+    }
+
+    @Patch(className = "viewpoint.OverWorldDrawer", methodName = "render")
+    public static class Overlay {
+        @Patch.OnExit
+        public static void exit() {
+            KnoxWorldPanel.afterWorld();
+        }
+    }
+
     // A snapshot per buffered frame. No references to mutable targets or
     // Lua objects reach the rendering thread.
     static final class Pass extends TextureDraw.GenericDrawer {
         final Capture begin = new Capture(this, true), end = new Capture(this, false);
         int sw, sh, w, h, left, bottom, density;
         float x, y, z, metres, pivotX, pivotY;
-        boolean complete, window;
+        boolean complete, window, overlay;
 
         @Override public void render() {
             if (!complete || paused()) return;

@@ -301,18 +301,16 @@ final class KnoxWorldSurface {
         capturing = null;
         glBindFramebuffer(GL_DRAW_FRAMEBUFFER, previousFbo);
         restore();
-        if (textureDensity > 1) {
-            ready = p;
-            return;
+        if (textureDensity <= 1) {
+            int old = glGetInteger(GL_TEXTURE_BINDING_2D);
+            try {
+                glBindTexture(GL_TEXTURE_2D, color);
+                glGenerateMipmap(GL_TEXTURE_2D);
+            } finally {
+                glBindTexture(GL_TEXTURE_2D, old);
+            }
         }
-        int old = glGetInteger(GL_TEXTURE_BINDING_2D);
-        try {
-            glBindTexture(GL_TEXTURE_2D, color);
-            glGenerateMipmap(GL_TEXTURE_2D);
-            ready = p;
-        } finally {
-            glBindTexture(GL_TEXTURE_2D, old);
-        }
+        ready = KnoxWorldPanel.captured(p);
     }
 
     void present(Pass p) throws Throwable {
