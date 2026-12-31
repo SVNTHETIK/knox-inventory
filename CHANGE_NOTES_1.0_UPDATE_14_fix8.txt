@@ -1,0 +1,8 @@
+[h1]Knox Inventory 1.0 BETA: a small fix[/h1]
+
+[b]Viewpoint[/b]
+You can now choose where the inspection panel appears. By default, it stays on the object you're looking at. If you prefer the grid just below your crosshair, open Knox settings, go to [b]Loot and bags[/b] and turn off [b]3D interface[/b] on the [b]Loot Menu[/b] card.
+
+The change takes effect right away. Knox remembers your choice, even if you switch to the classic list and back.
+
+Join us on [url=https://discord.gg/HKpREqdDqD]Discord[/url].

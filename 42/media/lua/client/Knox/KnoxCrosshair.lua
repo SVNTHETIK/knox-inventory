@@ -1690,7 +1690,7 @@ local function draw(ui, ox, oy, now)
     -- Its header is the pivot. Use the same projection for the last frame
     -- of the old target while the next pick settles, and during fade-out.
     local b = P.box or P.ghost
-    if b and P.src == LIVE and ui == P.layer and knoxVpSurfaceBegin and knoxVpSurfaceEnd then
+    if b and P.worldMode and P.src == LIVE and ui == P.layer and knoxVpSurfaceBegin and knoxVpSurfaceEnd then
         local freeze = P.pendingAt ~= nil or P.ghost ~= nil
         if (not freeze or b.world) and knoxVpSurfaceBegin(not b.world, freeze,
                 ox + z.width * 0.5, oy + z.head * 0.5, z.width, z.surfaceH, z.worldScale) then
@@ -2945,6 +2945,12 @@ function P.frame(ui)
     P.ms = now
     local player = getSpecificPlayer(0)
     local classic = T.switch("vp.classic") == true
+    -- Author, 2026-12-31. Placement is independent of the selected item and grid.
+    local worldMode = not classic and T.switch("vp.world")
+    if P.worldMode ~= worldMode then
+        P.worldMode, P.ghost, P.changedAt = worldMode, nil, nil
+        if P.box then P.box.world, P.box.fromAlpha = nil, nil end
+    end
     if P.classic ~= classic then
         -- A held bag, a pending target and an outgoing plate all belong to the previous style.
         local h = P.hold
@@ -2993,7 +2999,8 @@ function P.frame(ui)
             end
             -- A new object starts transparent. When the sight merely
             -- slips off the same object, resume from its fading opacity.
-            local resume = scan and P.ghost and obj == P.tobj and sq == P.tsq and kind == P.tkind
+            local first = scan and not worldMode and (P.firstAt or P.openMs or now)
+            local resume = scan and worldMode and P.ghost and obj == P.tobj and sq == P.tsq and kind == P.tkind
                 and (P.ghost.alpha or 1) * (1 - M.smooth((now - P.ghost.ms - LINGER_MS) / OUT_MS))
             P.tobj, P.tsq, P.tkind = obj, sq, kind
             P.target = {}
@@ -3003,6 +3010,7 @@ function P.frame(ui)
             reset(now)
             if old then P.ghost = old end
             if keepGrid then P.expanded = true end
+            if first then P.firstAt, P.changedAt = first, now end
             if resume then P.box = {fromAlpha = resume} end
             P.visible = true
         end
@@ -3116,7 +3124,7 @@ function P.paint(ui, ox, oy, cx, cy, now)
     P.box = P.box or {}
     local b = P.box
     b.x, b.y, b.W, b.H, b.loot = ox, oy, P.w, P.L.H, P.loot
-    local duration = P.src == LIVE and WORLD_IN_MS or IN_MS
+    local duration = P.src == LIVE and P.worldMode and WORLD_IN_MS or IN_MS
     P.alpha = T.animOn("anim.vp") and M.smooth((now - (P.firstAt or P.openMs)) / duration) or 1
     if b.fromAlpha then P.alpha = b.fromAlpha + (1 - b.fromAlpha) * P.alpha end
     b.alpha = P.alpha
@@ -3184,7 +3192,7 @@ local function placeActionBar()
     if not P.owned or P.failed or P.classic or not Z.look then raisedBar = false return end
     if not (raisedBar or P.visible or P.ghost) then return end
     local b = P.box or P.ghost
-    if b and b.world and knoxVpSurfaceFrame then knoxVpSurfaceFrame() end
+    if b and b.world and T.switch("vp.world") and knoxVpSurfaceFrame then knoxVpSurfaceFrame() end
     local bar = UIManager.getProgressBar(0)
     if not bar or not bar:isVisible() or not KnoxCompat.viewpointLooking() then
         raisedBar = false

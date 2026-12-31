@@ -104,7 +104,7 @@ T.color = {badText = rgb(0.7), accent = rgb(0.8), dim = rgb(0.5), text = rgb(0.8
 T.category = {misc = rgb(0.3), food = rgb(0.3)}
 function T.categoryOf() return "misc" end
 function T.on() return true end
-SWITCHES = {["vp.panel"] = true}
+SWITCHES = {["vp.panel"] = true, ["vp.world"] = true}
 function T.switch(k) return SWITCHES[k] end
 function T.animOn() return true end
 function T.anim(t) return math.max(0, math.min(1, t)) end

@@ -1858,6 +1858,38 @@ run("live inspection key strip", function()
     P.layer, M.keysList = layer, prior
 end)
 
+-- Author, 2026-12-31. Exercise the live layer with a recording world surface.
+run("switch inspection between the target and the crosshair", function()
+    local layer, begin, finish = P.layer, knoxVpSurfaceBegin, knoxVpSurfaceEnd
+    local starts, ends, fresh = 0, 0, false
+    P.layer = UI
+    function knoxVpSurfaceBegin(new, freeze)
+        starts, fresh = starts + 1, new and not freeze
+        return true
+    end
+    function knoxVpSurfaceEnd(ok) if ok then ends = ends + 1 end end
+    frames(1)
+    check("3D capture starts on live target", fresh and P.box.world and starts == 1 and ends == 1)
+    local sel, box, first = P.sel, P.chosen(), P.firstAt
+    SWITCHES["vp.world"] = false
+    frames(2)
+    check("screen mode bypasses the surface", starts == 1 and not P.box.world and P.alpha == 1)
+    check("same grid and selection", P.expanded and P.sel == sel and P.chosen() == box)
+    VP.obj, VP.containers = {}, jlist({cup})
+    frames(7)
+    check("screen mode swaps loot in place", P.firstAt == first and P.alpha == 1 and P.chosen() == cup and starts == 1)
+    VP.shown = false
+    frames(16)
+    VP.shown = true
+    frames(1)
+    frames(1, 120)
+    check("original screen fade and no world ghost", P.alpha == 1 and not P.ghost and starts == 1)
+    SWITCHES["vp.world"] = true
+    frames(1)
+    check("switching back reacquires the anchor", fresh and P.box.world and starts == 2 and ends == 2)
+    P.layer, knoxVpSurfaceBegin, knoxVpSurfaceEnd = layer, begin, finish
+end)
+
 run("all along: no clip left on", function()
     check("left", STENCIL.left == 0, STENCIL.left)
     check("bad", STENCIL.bad == 0, STENCIL.bad)

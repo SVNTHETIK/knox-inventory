@@ -991,16 +991,19 @@ run("cards: loot and bags", function()
     -- Author, 2026-12-29. The style survives a trip to Viewpoint's own panel.
     local compat, save = KnoxCompat, T.saveSettings
     local panel, classic, scale = T.settings["vp.panel"], T.settings["vp.classic"], T.settings["vp.scale"]
+    local world = T.settings["vp.world"]
     run("Viewpoint panel and classic list are independent", function()
         local saved = 0
         T.saveSettings = function() saved = saved + 1 end
-        T.settings["vp.scale"] = nil
+        T.settings["vp.scale"], T.settings["vp.world"] = nil, nil
+        check("old profiles start in 3D", T.switch("vp.world") == true)
         check("Viewpoint starts at 150%", T.look("vp.scale") == 150)
         T.settings["vp.panel"], T.settings["vp.classic"], T.settings["vp.scale"] = "1", nil, "80"
         check("old profiles start with the inspection grid", not T.switch("vp.classic"))
         W.scroll, W.target = W:maxScroll(), W:maxScroll()
         frames(2)
         check("style unavailable without Viewpoint", not C.boxOf("switch", "vp.classic"))
+        check("no placement control without Viewpoint", not C.boxOf("switch", "vp.world"))
         KnoxCompat = {vpHas = function(part) return part == "panel" end}
         frames()
         local function press(key)
@@ -1011,8 +1014,12 @@ run("cards: loot and bags", function()
             W:onMouseUp(r.x + 3, r.y + 3)
             frames()
         end
+        press("vp.world")
+        check("crosshair placement saved independently", saved == 1 and T.settings["vp.world"] == "0"
+            and not T.switch("vp.classic") and T.switch("vp.panel") and T.look("vp.scale") == 80)
         press("vp.classic")
-        check("classic choice saved without changing the panel or scale", saved == 1 and T.switch("vp.classic")
+        check("classic list ignores placement", not C.boxOf("switch", "vp.world"))
+        check("classic choice saved without changing the panel or scale", saved == 2 and T.switch("vp.classic")
             and T.switch("vp.panel") and T.look("vp.scale") == 80 and C.boxOf("slider", "vp.scale"))
         press("vp.panel")
         check("Viewpoint keeps the saved style but disables both controls", not T.switch("vp.panel")
@@ -1020,10 +1027,18 @@ run("cards: loot and bags", function()
         press("vp.panel")
         check("classic choice restored", T.switch("vp.classic") and C.boxOf("slider", "vp.scale"))
         press("vp.classic")
-        check("grid restored without disabling Knox", saved == 4 and T.switch("vp.panel") and not T.switch("vp.classic"))
+        check("grid restored without disabling Knox", saved == 5 and T.switch("vp.panel") and not T.switch("vp.classic"))
+        check("grid remembers crosshair placement", not T.switch("vp.world"))
+        press("vp.world")
+        check("3D placement restored", saved == 6 and T.settings["vp.world"] == "1")
+        press("vp.panel")
+        check("no placement control when Knox panel is off", not C.boxOf("switch", "vp.world"))
+        press("vp.panel")
+        check("3D survives panel toggle", T.switch("vp.world") and C.boxOf("switch", "vp.world"))
     end)
     KnoxCompat, T.saveSettings = compat, save
     T.settings["vp.panel"], T.settings["vp.classic"], T.settings["vp.scale"] = panel, classic, scale
+    T.settings["vp.world"] = world
     check("stencil", W.stencils == 0, W.stencils)
     SCREEN.h = was
     T.refresh()

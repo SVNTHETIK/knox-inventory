@@ -5,6 +5,9 @@ if scenario == "clean" then
     assert(#P.store.list == 1 and fresh[index])
     assert(T.settings.firstrun == nil)
     T.settings.firstrun = "1"
+    -- Author, 2026-12-31. Start in 3D and keep a player's screen placement across worlds.
+    assert(T.switch("vp.world") and not T.switch("vp.classic"))
+    T.settings["vp.world"] = "0"
     T.saveSettings()
     assert(fresh[key])
     local original = fresh[index]

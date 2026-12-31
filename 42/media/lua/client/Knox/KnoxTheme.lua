@@ -326,6 +326,8 @@ T.SWITCHES = {
     {key = "vp.panel", default = true, page = "game", only = "viewpoint"},
     -- Author, 2026-12-29: keep the previous Knox list independently of the panel's master switch.
     {key = "vp.classic", default = false, page = "game", only = "viewpoint"},
+    -- Author, 2026-12-31. The inspection grid can also stay below the crosshair.
+    {key = "vp.world", default = true, page = "game", only = "viewpoint"},
     -- hotbar.hide  the hotbar outside the inventory hides while nothing happens to it and comes
     --              up when the things in hand change, the mouse comes to its place, the interact
     --              key is pressed for nothing (KnoxHotbar; the author, 2026-11-10)
